@@ -8,6 +8,7 @@ import { abandonSignupChallenge, completeCode, verifyCode } from "@/lib/corporat
 import { requestCode, requestReset, resendCode } from "@/lib/corporate/actions";
 import type { CorporateState } from "@/lib/corporate/state";
 import { normalizePassword, PASSWORD_MIN } from "@/lib/corporate/validation";
+import { FLEET } from "@/lib/fleet/vehicles";
 import type { Locale } from "@/lib/i18n/config";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { Honeypot, PasswordInput, Status, ghostClass, submitFullClass } from "./corporate-ui";
@@ -31,6 +32,8 @@ export type AccountFlowCopy = Record<
   | "labelBillingStreet" | "phBillingStreet" | "labelBillingPostcode" | "phBillingPostcode" | "labelBillingCity" | "phBillingCity"
   | "labelPhone" | "labelPhoneCountry" | "phBookerPhone" | "labelBillingVat" | "phBillingVat" | "labelBillingEmail" | "phBillingEmail"
   | "consentLabel" | "privacyNote" | "privacyLink"
+  | "labelPreferredVehicle" | "labelPreferredContact" | "labelPaymentWindow" | "optNoPreference" | "optContactEmail" | "optContactPhone"
+  | "optPayByCard" | "optDays7" | "optDays14" | "optDays30" | "paymentWindowHint"
   | "sendCode" | "sendResetCode" | "sending" | "verifyHeading" | "verifyIntro" | "resetVerifyHeading" | "resetVerifyIntro" | "verifyCta" | "verifying"
   | "passwordHeading" | "passwordIntro" | "resetPasswordHeading" | "resetPasswordIntro"
   | "labelCode" | "phCode" | "labelNewPassword" | "labelConfirmPassword" | "passwordHint" | "createAccountCta" | "creating"
@@ -324,6 +327,32 @@ function RequestForm({
             <Field idPrefix="c" label={t.labelBillingEmail} name="billingEmail" error={err.billingEmail} className="md:col-span-2">
               <input id="c-billingEmail" name="billingEmail" type="text" inputMode="email" maxLength={254} autoComplete="off" placeholder={t.phBillingEmail}
                 defaultValue={v.billingEmail} aria-invalid={!!err.billingEmail} aria-describedby={err.billingEmail ? "c-billingEmail-error" : undefined} className={fieldInput} />
+            </Field>
+            {/* The same details the team keeps on a partner (the client, 28 Nov 2026). Optional; the payment window is a request */}
+            <Field idPrefix="c" label={t.labelPreferredVehicle} name="preferredVehicle">
+              <select id="c-preferredVehicle" name="preferredVehicle" defaultValue={v.preferredVehicle ?? ""} className={`${fieldInput} bg-transparent [&>option]:text-[#0a0a0b]`}>
+                <option value="">{t.optNoPreference}</option>
+                {FLEET.map((car) => (
+                  <option key={car.key} value={car.key}>{car.name}</option>
+                ))}
+              </select>
+            </Field>
+            <Field idPrefix="c" label={t.labelPreferredContact} name="preferredContact">
+              <select id="c-preferredContact" name="preferredContact" defaultValue={v.preferredContact ?? ""} className={`${fieldInput} bg-transparent [&>option]:text-[#0a0a0b]`}>
+                <option value="">{t.optNoPreference}</option>
+                <option value="email">{t.optContactEmail}</option>
+                <option value="phone">{t.optContactPhone}</option>
+                <option value="whatsapp">WhatsApp</option>
+              </select>
+            </Field>
+            <Field idPrefix="c" label={t.labelPaymentWindow} name="requestedPaymentTermsDays" className="md:col-span-2">
+              <select id="c-requestedPaymentTermsDays" name="requestedPaymentTermsDays" defaultValue={v.requestedPaymentTermsDays ?? ""} aria-describedby="c-requestedPaymentTermsDays-hint" className={`${fieldInput} bg-transparent [&>option]:text-[#0a0a0b]`}>
+                <option value="">{t.optPayByCard}</option>
+                <option value="7">{t.optDays7}</option>
+                <option value="14">{t.optDays14}</option>
+                <option value="30">{t.optDays30}</option>
+              </select>
+              <span id="c-requestedPaymentTermsDays-hint" className="block pt-1 text-[12px] font-normal normal-case tracking-normal text-zinc-400">{t.paymentWindowHint}</span>
             </Field>
           </>
         )}

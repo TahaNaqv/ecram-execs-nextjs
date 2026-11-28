@@ -17,7 +17,14 @@ export type ThreadMessage = {
   by: string | null;
 };
 
+/** One of the team's own templates, already filled in with this booking. */
+export type ReplyTemplate = { id: string; name: string; subject: string; body: string };
+
 type Copy = {
+  useTemplate: string;
+  noTemplate: string;
+  subjectLabel: string;
+  subjectHint: string;
   empty: string;
   replyLabel: string;
   replyPlaceholder: string;
@@ -43,11 +50,13 @@ export function MessagesPanel({
   requestId,
   messages,
   unread,
+  templates = [],
   copy: t,
 }: {
   requestId: string;
   messages: ThreadMessage[];
   unread: number;
+  templates?: ReplyTemplate[];
   copy: Copy;
 }) {
   const router = useRouter();
@@ -133,7 +142,7 @@ export function MessagesPanel({
         )}
       </div>
       <div className="shrink-0 border-t border-zinc-100 bg-white px-5 py-3">
-        <ReplyForm requestId={requestId} copy={t} onOptimistic={setPendingBody} />
+        <ReplyForm requestId={requestId} copy={t} templates={templates} onOptimistic={setPendingBody} />
       </div>
     </div>
   );
@@ -143,19 +152,38 @@ export function MessagesPanel({
 export function ReplyForm({
   requestId,
   copy,
+  templates = [],
   onOptimistic,
 }: {
   requestId: string;
-  copy: Pick<Copy, "replyLabel" | "replyPlaceholder" | "send" | "sending" | "sent">;
+  copy: Pick<Copy, "replyLabel" | "replyPlaceholder" | "send" | "sending" | "sent" | "useTemplate" | "noTemplate" | "subjectLabel" | "subjectHint">;
+  templates?: ReplyTemplate[];
   onOptimistic?: (body: string | null) => void;
 }) {
   const [state, action, pending] = useActionState<ReplyState, FormData>(replyToCustomer, {});
   const form = useRef<HTMLFormElement>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  // The team's own templates (28 Nov 2026): picking one fills the message and the email's subject, both still editable
+  // The choice belongs to the reply being written: a successful send (a new `ok` result) clears it, a refused one keeps it
+  const [picked, setPicked] = useState<{ id: string; subject: string; since: ReplyState } | null>(null);
+  // A reply sent since the choice was made used it up (adjusting state while rendering, as React's docs describe)
+  if (picked && state.ok && picked.since !== state) setPicked(null);
+  const active = picked && !(state.ok && picked.since !== state) ? picked : null;
+  const templateId = active?.id ?? "";
+  const subject = active?.subject ?? "";
+  function pick(id: string) {
+    const template = templates.find((t) => t.id === id);
+    setPicked(template ? { id, subject: template.subject, since: state } : null);
+    if (template && bodyRef.current) bodyRef.current.value = template.body;
+  }
   const sentToken = useRef(0);
 
+  // A refused send must not lose the message: the form resets after its action, so the text goes back in
+  const lastBody = useRef("");
   useEffect(() => {
     if (state.error) {
       onOptimistic?.(null);
+      if (bodyRef.current && !bodyRef.current.value) bodyRef.current.value = lastBody.current;
       return;
     }
     if (!state.ok) return;
@@ -170,6 +198,7 @@ export function ReplyForm({
       ref={form}
       action={(fd) => {
         const body = String(fd.get("body") ?? "").trim();
+        lastBody.current = String(fd.get("body") ?? "");
         if (body) onOptimistic?.(body);
         action(fd);
       }}
@@ -179,7 +208,31 @@ export function ReplyForm({
       <label htmlFor="reply-body" className={fieldLabel}>
         {copy.replyLabel}
       </label>
+      {templates.length > 0 ? (
+        <select aria-label={copy.useTemplate} value={templateId} onChange={(event) => pick(event.target.value)} disabled={pending} className={`${field} h-8 py-0 text-[13px]`}>
+          <option value="">{copy.useTemplate}: {copy.noTemplate}</option>
+          {templates.map((template) => (
+            <option key={template.id} value={template.id}>
+              {template.name}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {templateId ? (
+        <input
+          name="subject"
+          aria-label={copy.subjectLabel}
+          title={copy.subjectHint}
+          placeholder={copy.subjectLabel}
+          maxLength={200}
+          value={subject}
+          onChange={(event) => setPicked(active ? { ...active, subject: event.target.value, since: state } : null)}
+          disabled={pending}
+          className={`${field} h-8 text-[13px]`}
+        />
+      ) : null}
       <textarea
+        ref={bodyRef}
         id="reply-body"
         name="body"
         rows={2}

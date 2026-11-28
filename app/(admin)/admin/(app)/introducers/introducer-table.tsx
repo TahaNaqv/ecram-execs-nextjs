@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 import { commissionBasisPoints, COMMISSION_SCHEDULE_BP, anniversary, formatRate } from "@/lib/admin/commission";
 import { fillTemplate } from "@/lib/admin/template-tags";
@@ -31,8 +31,22 @@ export type IntroducerView = {
   monthCommission: string;
   monthCommissionCents: number;
   monthNetCents: number;
-  monthYear: string;
+  /** "November 2026": this month */
+  monthLabel: string;
+  /** This calendar year so far */
+  yearCommission: string;
+  /** The last 12 months, newest first: the live figure, and what was sent in the invoice request if one was */
+  history: HistoryMonth[];
   notified: string | null;
+};
+
+export type HistoryMonth = {
+  month: string;
+  label: string;
+  net: string;
+  commission: string;
+  commissionCents: number;
+  sent: { commission: string; at: string; differs: boolean } | null;
 };
 
 /** A non-archived corporate partner that can be linked to an introducer. */
@@ -70,6 +84,7 @@ export function IntroducerBoard({
   // `key` changes on every open, so the form always starts from the latest saved values.
   const [editor, setEditor] = useState<{ key: number; row: IntroducerView | null } | null>(null);
   const [preview, setPreview] = useState<IntroducerView | null>(null);
+  const [viewing, setViewing] = useState<IntroducerView | null>(null);
   const closeEditor = useCallback(() => setEditor(null), []);
   const open = (row: IntroducerView | null) => setEditor({ key: Date.now(), row });
   const names = useMemo(() => new Map(rows.map((row) => [row.id, row.name])), [rows]);
@@ -99,24 +114,18 @@ export function IntroducerBoard({
       ) : (
         <div className="mt-6 grid gap-4">
           {rows.map((row) => (
-            <IntroducerRow key={row.id} row={row} onEdit={() => open(row)} onEmail={() => setPreview(row)} />
+            <IntroducerRow key={row.id} row={row} onView={() => setViewing(row)} onEdit={() => open(row)} onEmail={() => setPreview(row)} />
           ))}
         </div>
       )}
       {editor ? <IntroducerDialog key={editor.key} row={editor.row} partners={partners} names={names} onClose={closeEditor} /> : null}
-      {preview ? (
-        <InvoicePreview
-          row={preview}
-          subject={fillTemplate(subjectTemplate, { amount: preview.monthCommission, name: preview.name, introducerName: preview.name, monthYear: preview.monthYear, commission: preview.monthCommission, netTotal: preview.monthNet })}
-          body={fillTemplate(bodyTemplate, { amount: preview.monthCommission, name: preview.name, introducerName: preview.name, monthYear: preview.monthYear, commission: preview.monthCommission, netTotal: preview.monthNet })}
-          onClose={() => setPreview(null)}
-        />
-      ) : null}
+      {preview ? <InvoicePreview row={preview} subjectTemplate={subjectTemplate} bodyTemplate={bodyTemplate} onClose={() => setPreview(null)} /> : null}
+      {viewing ? <IntroducerDetails row={viewing} onClose={() => setViewing(null)} /> : null}
     </>
   );
 }
 
-function IntroducerRow({ row, onEdit, onEmail }: { row: IntroducerView; onEdit: () => void; onEmail: () => void }) {
+function IntroducerRow({ row, onView, onEdit, onEmail }: { row: IntroducerView; onView: () => void; onEdit: () => void; onEmail: () => void }) {
   const [confirming, setConfirming] = useState(false);
   return (
     <article className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm">
@@ -175,18 +184,19 @@ function IntroducerRow({ row, onEdit, onEmail }: { row: IntroducerView; onEdit: 
       {row.notes ? <p className="m-0 mt-3 line-clamp-2 text-xs text-zinc-400" title={row.notes}>{row.notes}</p> : null}
       <footer className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 pt-4">
         <div>
-          <p className="m-0 text-[11px] font-medium tracking-wide text-zinc-400 uppercase">Net commission MTD</p>
+          <p className="m-0 text-[11px] font-medium tracking-wide text-zinc-400 uppercase">Commission for {row.monthLabel}</p>
           <p className="m-0 mt-1 text-lg font-semibold tabular-nums text-zinc-950">{row.monthCommission}</p>
           <p className="m-0 mt-0.5 text-xs text-zinc-500">
             {row.monthNet} net, ex. VAT
             {row.tenureYear === 0 ? "" : ` · ${row.rate} · year ${row.tenureYear}`}
           </p>
+          <p className="m-0 mt-0.5 text-xs font-medium text-zinc-700">This year: {row.yearCommission}</p>
           {row.nextChange ? <p className="m-0 mt-0.5 text-xs text-zinc-400">{row.nextChange}</p> : null}
         </div>
         {confirming ? (
           <ActionForm action={deleteIntroducer} tone="delete" success="Introducer removed!" className="flex flex-col items-end gap-2">
             <input type="hidden" name="id" value={row.id} />
-            <p className="m-0 max-w-[15rem] text-right text-xs text-zinc-600">Remove {row.name}? Their partners stay, but are no longer linked.</p>
+            <p className="m-0 max-w-[15rem] text-right text-xs text-zinc-600">Remove {row.name}? Their partners stay, but are no longer linked, and their commission history is deleted.</p>
             <div className="flex gap-2">
               <button type="button" onClick={() => setConfirming(false)} className={`${compact} border border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50`}>
                 Cancel
@@ -197,6 +207,9 @@ function IntroducerRow({ row, onEdit, onEmail }: { row: IntroducerView; onEdit: 
         ) : (
           <div className="flex flex-col items-end gap-2">
             <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={onView} className={`${compact} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}>
+                View
+              </button>
               <button type="button" onClick={onEdit} className={`${compact} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}>
                 <PencilIcon /> Edit
               </button>
@@ -423,10 +436,20 @@ function IntroducerDialog({
   );
 }
 
-function InvoicePreview({ row, subject, body, onClose }: { row: IntroducerView; subject: string; body: string; onClose: () => void }) {
+/**
+ * The invoice request for one month: last month by default, because commission is invoiced the month after (the client,
+ * 28 Nov 2026). The text is filled from the server's figures for the chosen month; the server works them out again on send.
+ */
+function InvoicePreview({ row, subjectTemplate, bodyTemplate, onClose }: { row: IntroducerView; subjectTemplate: string; bodyTemplate: string; onClose: () => void }) {
+  const [month, setMonth] = useState(row.history[1]?.month ?? row.history[0].month);
+  const chosen = row.history.find((h) => h.month === month) ?? row.history[0];
+  const fill = (template: string) =>
+    fillTemplate(template, { amount: chosen.commission, name: row.name, introducerName: row.name, monthYear: chosen.label, commission: chosen.commission, netTotal: chosen.net });
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-zinc-950/40 p-4" role="presentation" onClick={onClose}>
       <ActionForm
+        // A new month refills the text
+        key={month}
         action={emailIntroducer}
         tone="email"
         success="Invoice request email sent!"
@@ -441,15 +464,26 @@ function InvoicePreview({ row, subject, body, onClose }: { row: IntroducerView; 
         <h2 id="invoice-request-title" className="m-0 text-base font-semibold text-zinc-950">Email invoice request</h2>
         <p className="m-0 text-sm text-zinc-600">To {row.email}. bookkeeper@ecramexecs.com is copied.</p>
         <input type="hidden" name="id" value={row.id} />
-        <input type="hidden" name="cents" value={row.monthCommissionCents} />
-        <input type="hidden" name="netCents" value={row.monthNetCents} />
+        <input type="hidden" name="expectedCents" value={chosen.commissionCents} />
+        <label className="text-xs font-medium text-zinc-700">
+          Month
+          <select name="month" value={month} onChange={(event) => setMonth(event.target.value)} className={`${field} mt-1 h-10`}>
+            {row.history.map((h) => (
+              <option key={h.month} value={h.month}>
+                {h.label}: {h.commission}
+                {h.sent ? " (requested)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {chosen.sent ? <p className="m-0 text-xs text-amber-800">A request for {chosen.label} was already sent on {chosen.sent.at} ({chosen.sent.commission}).</p> : null}
         <label className="text-xs font-medium text-zinc-700">
           Subject
-          <input name="subject" required defaultValue={subject} className={`${field} mt-1 h-10`} />
+          <input name="subject" required maxLength={200} defaultValue={fill(subjectTemplate)} className={`${field} mt-1 h-10`} />
         </label>
         <label className="text-xs font-medium text-zinc-700">
           Message
-          <textarea name="body" required rows={6} defaultValue={body} className={`${field} mt-1 py-2`} />
+          <textarea name="body" required rows={6} maxLength={4000} defaultValue={fill(bodyTemplate)} className={`${field} mt-1 py-2`} />
         </label>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onClose} className={`${compact} ${btn.ghost}`}>Cancel</button>
@@ -457,6 +491,69 @@ function InvoicePreview({ row, subject, body, onClose }: { row: IntroducerView; 
         </div>
       </ActionForm>
     </div>
+  );
+}
+
+/** Everything about an introducer, read-only, so nothing can be changed by mistake (the client, 28 Nov 2026). */
+function IntroducerDetails({ row, onClose }: { row: IntroducerView; onClose: () => void }) {
+  const fact = (label: string, value: ReactNode) => (
+    <div className="min-w-0">
+      <dt className="text-[11px] font-medium tracking-wide text-zinc-400 uppercase">{label}</dt>
+      <dd className="m-0 mt-1 text-sm text-zinc-900">{value}</dd>
+    </div>
+  );
+  return (
+    <AdminModal isOpen onClose={onClose} title={row.name} subtitle={row.company ?? undefined}>
+      <div className="grid gap-5">
+        <dl className="m-0 grid gap-4 sm:grid-cols-2">
+          {fact("Email", row.email ?? "—")}
+          {fact("Phone", row.phone ?? "—")}
+          {fact("Status", row.active ? "Active" : "Inactive")}
+          {fact("Started", shortDate(row.startDate))}
+          {fact("Rate now", row.tenureYear === 0 ? row.rate : `${row.rate} (year ${row.tenureYear})`)}
+          {fact("Next change", row.nextChange ?? "—")}
+          {fact("Linked corporate partners", row.partners.length ? row.partners.map((p) => p.name).join(", ") : "None yet")}
+          {fact("This year", row.yearCommission)}
+        </dl>
+        {row.notes ? <p className="m-0 whitespace-pre-wrap rounded-lg bg-zinc-50 px-3 py-2 text-sm text-zinc-700">{row.notes}</p> : null}
+        <CommissionSchedule startDate={row.startDate} />
+        <div>
+          <p className="m-0 text-[13px] font-semibold text-zinc-950">Commission by month</p>
+          <p className="m-0 mt-0.5 text-xs text-zinc-500">Net payments of their partners, ex. VAT. Paid to the introducer mid the following month.</p>
+          <div className="mt-2 overflow-x-auto rounded-lg border border-zinc-200">
+            <table className="w-full text-left text-[13px]">
+              <thead className="bg-zinc-50 text-[11px] text-zinc-500 uppercase">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Month</th>
+                  <th className="px-3 py-2 text-right font-medium">Net</th>
+                  <th className="px-3 py-2 text-right font-medium">Commission</th>
+                  <th className="px-3 py-2 font-medium">Invoice request</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {row.history.map((h) => (
+                  <tr key={h.month}>
+                    <td className="whitespace-nowrap px-3 py-2 text-zinc-900">{h.label}</td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-zinc-600">{h.net}</td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums text-zinc-950">{h.commission}</td>
+                    <td className="px-3 py-2 text-zinc-600">
+                      {h.sent ? (
+                        <>
+                          Sent {h.sent.at}
+                          {h.sent.differs ? <span className="block text-amber-800">Sent for {h.sent.commission}; now {h.commission}</span> : null}
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </AdminModal>
   );
 }
 

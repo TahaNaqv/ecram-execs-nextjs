@@ -109,6 +109,9 @@ export function PartnerProfileClient({ partner, copy }: { partner: any; copy: Hu
             <option value="14">{copy.days14}</option>
             <option value="30">{copy.days30}</option>
           </select>
+          {partner.requestedPaymentTermsDays && !partner.paymentTermsDays ? (
+            <span className="mt-2 block text-xs font-medium normal-case tracking-normal text-amber-800">{interpolate(copy.requestedWindow, { days: partner.requestedPaymentTermsDays })}</span>
+          ) : null}
         </label>
         <button className="inline-flex h-10 items-center justify-center rounded-lg bg-zinc-950 px-4 text-xs font-semibold text-white hover:bg-zinc-800">
           {copy.save}

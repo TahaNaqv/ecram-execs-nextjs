@@ -295,6 +295,13 @@
       "when": 1796100000000,
       "tag": "0041_protection_companies",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796200000000,
+      "tag": "0042_video_items",
+      "breakpoints": true
     }
   ]
 }

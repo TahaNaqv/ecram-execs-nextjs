@@ -587,12 +587,15 @@ export async function emailPartnerBooking({
   to,
   kind,
   message,
+  subject: ownSubject,
 }: {
   request: QuoteRequest;
   to: { email: string; name: string; locale: QuoteRequest["locale"] };
   kind: PartnerEmailKind;
   /** The team's reply, for `reply` */
   message?: string | null;
+  /** For `reply`: the subject of the team's own template (28 Nov 2026), instead of the standard one */
+  subject?: string | null;
 }) {
   const { SITE_URL } = process.env;
   const { email: t } = await getDictionary(spokenLocale(to.locale));
@@ -617,7 +620,8 @@ export async function emailPartnerBooking({
       <p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
-  return send("portal", q.reference, `partner email (${kind})`, { from: mailFrom(), to: [to.email], subject: interpolate(subject, values), html });
+  const chosen = kind === "reply" ? oneLineSubject(ownSubject) : null;
+  return send("portal", q.reference, `partner email (${kind})`, { from: mailFrom(), to: [to.email], subject: chosen ?? interpolate(subject, values), html });
 }
 
 export type EnquiryEmailKind = Exclude<PartnerEmailKind, "invoice">;
@@ -628,7 +632,18 @@ export type EnquiryEmailKind = Exclude<PartnerEmailKind, "invoice">;
  * and the details, and no link to a booking page (they have none): the answer is to reply to the mail or ring. Best-effort:
  * the change has already happened, so a failed send is logged, not shown. (Partners with an account get `emailPartnerBooking`.)
  */
-export async function emailEnquiryStatus({ request: q, kind, message }: { request: QuoteRequest; kind: EnquiryEmailKind; message?: string | null }) {
+export async function emailEnquiryStatus({
+  request: q,
+  kind,
+  message,
+  subject: ownSubject,
+}: {
+  request: QuoteRequest;
+  kind: EnquiryEmailKind;
+  message?: string | null;
+  /** For `reply`: the subject of the team's own template (28 Nov 2026), instead of the standard one */
+  subject?: string | null;
+}) {
   if (!q.email) return false;
   const { phone, email } = siteConfig.contact;
   const d = await getDictionary(spokenLocale(q.locale));
@@ -671,7 +686,7 @@ export async function emailEnquiryStatus({ request: q, kind, message }: { reques
     from: mailFrom(),
     to: [q.email],
     ...(email || process.env.NOTIFY_EMAIL_TO ? { reply_to: email || process.env.NOTIFY_EMAIL_TO!.split(",")[0].trim() } : {}),
-    subject: fillTemplate(subject, values),
+    subject: (kind === "reply" ? oneLineSubject(ownSubject) : null) ?? fillTemplate(subject, values),
     html,
   });
 }
@@ -929,6 +944,12 @@ function logEmail(tag: string, reference: string, kind: string, payload: Payload
       .filter((line) => line !== null)
       .join("\n"),
   );
+}
+
+/** A subject the team typed, as one clean line (a line break could add headers), or null when there is none. */
+function oneLineSubject(value: string | null | undefined): string | null {
+  const line = (value ?? "").replace(/[\r\n\t\x00-\x1f]+/g, " ").trim().slice(0, 200);
+  return line || null;
 }
 
 /** Resolves true only when the provider accepted the message, so a caller that must not leave someone waiting can tell. */

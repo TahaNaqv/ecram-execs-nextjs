@@ -968,7 +968,20 @@
       "payment_notice": "Betaling en restant",
       "booking_alternative": "Alternatief of afgewezen",
       "booking_cancelled": "Boeking geannuleerd",
-      "introducer_commission": "Provisie voor de bemiddelaar"
+      "introducer_commission": "Provisie voor de bemiddelaar",
+      "tagDate": "Ophaaldatum",
+      "builtInTitle": "Boekingsmails",
+      "ownTitle": "Eigen sjablonen",
+      "ownNote": "Uw eigen berichten aan klanten. Kies er een in het antwoordvak van een boeking: de labels worden ingevuld met die boeking, en u kunt de tekst voor het versturen nog aanpassen.",
+      "ownEmpty": "Nog geen eigen sjablonen.",
+      "newTemplate": "Nieuw sjabloon",
+      "name": "Naam van het sjabloon",
+      "message": "Bericht",
+      "create": "Sjabloon toevoegen",
+      "cancel": "Annuleren",
+      "delete": "Verwijderen",
+      "deleteConfirm": "Het sjabloon \"{name}\" verwijderen?",
+      "ownError": "Geef het sjabloon een naam, een onderwerp en een bericht."
     },
     "chats": {
       "title": "Gesprekken",
@@ -1614,7 +1627,8 @@
         "editPageDescription": "Wijzig configuratie, boeker en accountstatus voor ID: {id}",
         "dutchKvk": "Nederlands KvK-nummer",
         "accountStatus": "Accountstatus",
-        "roleExample": "bijv. Executive assistant / travel manager"
+        "roleExample": "bijv. Executive assistant / travel manager",
+        "requestedWindow": "Gevraagd bij aanmelding: factuur, {days} dagen"
       }
     },
     "vehicles": {
@@ -1840,7 +1854,11 @@
       "unreadBadge": "{count} ongelezen",
       "needsPartner": "Koppel deze aanvraag aan een partner om berichten uit te wisselen.",
       "sent": "Reactie verstuurd.",
-      "loadError": "Berichten konden niet worden geladen. De rest van deze boeking staat er nog."
+      "loadError": "Berichten konden niet worden geladen. De rest van deze boeking staat er nog.",
+      "useTemplate": "Sjabloon gebruiken",
+      "noTemplate": "Zelf schrijven",
+      "subjectLabel": "Onderwerp van de e-mail",
+      "subjectHint": "Laat leeg voor het standaardonderwerp."
     },
     "review": {
       "title": "Deze boeking beoordelen",
@@ -2680,7 +2698,18 @@
     "cardNotesHint": "Bijzondere wensen of operationele notities voor het account.",
     "lockedHint": "Ingevuld vanuit uw account",
     "charCount": "{count} / {max}",
-    "submitHint": "Ons dispatchteam beoordeelt elke kennismaking en neemt persoonlijk contact met u op."
+    "submitHint": "Ons dispatchteam beoordeelt elke kennismaking en neemt persoonlijk contact met u op.",
+    "labelPreferredVehicle": "Voorkeursauto (optioneel)",
+    "labelPreferredContact": "Hoe wij u het liefst bereiken (optioneel)",
+    "labelPaymentWindow": "Gewenste betaaltermijn (optioneel)",
+    "optNoPreference": "Geen voorkeur",
+    "optContactEmail": "E-mail",
+    "optContactPhone": "Telefoon",
+    "optPayByCard": "Betalen met kaart bij het boeken",
+    "optDays7": "Factuur, 7 dagen",
+    "optDays14": "Factuur, 14 dagen",
+    "optDays30": "Factuur, 30 dagen",
+    "paymentWindowHint": "Een verzoek: ons team bevestigt uw betaaltermijn nadat uw account is beoordeeld. Tot die tijd betaalt u boekingen met kaart."
   },
   "companySearch": {
     "resultsCount": "{count} bedrijven gevonden",

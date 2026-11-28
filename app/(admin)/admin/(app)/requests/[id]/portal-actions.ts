@@ -4,7 +4,7 @@ import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
-import { requireAdmin } from "@/lib/auth/session";
+import { requireAdmin, requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { emailEnquiryStatus, emailPartnerBooking } from "@/lib/email";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
@@ -62,7 +62,18 @@ export async function detachPartner(formData: FormData) {
 
 export type ReplyState = { ok?: boolean; error?: string };
 
-const replyInput = z.object({ requestId: id, body: z.string().trim().min(1, "Write a reply first.").max(2000, "That reply is too long.") });
+/** A label a template left unfilled, such as "{date}" on a booking without one */
+const UNFILLED = /\{\w+\}/;
+const replyInput = z.object({
+  requestId: id,
+  body: z.string().trim().min(1, "Write a reply first.").max(2000, "That reply is too long.").refine((v) => !UNFILLED.test(v), "Fill in or remove the {…} labels first."),
+  // The subject of the team's own template (28 Nov 2026): one line; empty keeps the standard subject
+  subject: z
+    .string()
+    .optional()
+    .transform((v) => (v ?? "").replace(/[\r\n\t\x00-\x1f]+/g, " ").trim())
+    .pipe(z.string().max(200, "That subject is too long.").refine((v) => !UNFILLED.test(v), "Fill in or remove the {…} labels first.")),
+});
 
 /** The partner a request is linked to, for emailing them; null for a website visitor with no account. */
 async function linkedPartner(contactId: string | null) {
@@ -80,7 +91,8 @@ async function linkedPartner(contactId: string | null) {
  * visitor with no account (emailed with the private link, shown on their booking's page).
  */
 export async function replyToCustomer(_prev: ReplyState, formData: FormData): Promise<ReplyState> {
-  const admin = await requireAdmin();
+  // Emailing a customer is bookings work, not something every sign-in may do
+  const admin = await requireArea("/admin/requests");
   const input = replyInput.safeParse(Object.fromEntries(formData));
   if (!input.success) return { error: input.error.issues[0]?.message ?? "Invalid input." };
 
@@ -92,8 +104,8 @@ export async function replyToCustomer(_prev: ReplyState, formData: FormData): Pr
   await db.insert(schema.bookingMessages).values({ requestId: request.id, authorKind: "team", adminId: admin.id, kind: "message", body: input.data.body });
   after(() =>
     partner
-      ? emailPartnerBooking({ request, to: partner, kind: "reply", message: input.data.body })
-      : emailEnquiryStatus({ request, kind: "reply", message: input.data.body }),
+      ? emailPartnerBooking({ request, to: partner, kind: "reply", message: input.data.body, subject: input.data.subject || null })
+      : emailEnquiryStatus({ request, kind: "reply", message: input.data.body, subject: input.data.subject || null }),
   );
   refresh();
   return { ok: true };
@@ -107,7 +119,7 @@ export type DiscussState = { ok?: boolean; error?: string };
  * status, the first message and the history are written together. The customer is emailed with the message and the link.
  */
 export async function discussBooking(_prev: DiscussState, formData: FormData): Promise<DiscussState> {
-  const admin = await requireAdmin();
+  const admin = await requireArea("/admin/requests");
   const t = (await adminDictionary()).admin.review;
   const input = z
     .object({ requestId: id, seenStatus: z.string(), body: z.string().trim().min(1, t.messageRequired).max(2000, t.messageTooLong) })

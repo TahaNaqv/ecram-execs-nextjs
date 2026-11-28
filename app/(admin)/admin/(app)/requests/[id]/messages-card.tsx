@@ -1,11 +1,33 @@
 import { unstable_rethrow } from "next/navigation";
-import { formatTimestamp } from "@/lib/admin/format";
+import { asc, eq } from "drizzle-orm";
+import { formatEuro, formatPickup, formatTimestamp } from "@/lib/admin/format";
+import { fillTemplate } from "@/lib/admin/template-tags";
+import { db, schema } from "@/lib/db";
+import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { listRequestMessages } from "@/lib/admin/portal";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { ChatIcon } from "../../../_components/icons";
 import { Card, CardHeader } from "../../../_components/ui";
-import { MessagesPanel } from "./messages-panel";
+import { MessagesPanel, type ReplyTemplate } from "./messages-panel";
+
+/**
+ * The team's own templates (the client, 28 Nov 2026), filled in with this booking: the reply box offers them, and the team
+ * can still change the text before sending. A label the booking has nothing for stays as {label}, and sending refuses it.
+ */
+async function replyTemplates(requestId: string): Promise<ReplyTemplate[]> {
+  const q = schema.quoteRequests;
+  const [[booking], templates] = await Promise.all([
+    db.select({ reference: q.reference, name: q.name, pickupAt: q.pickupAt, quotedAmount: q.quotedAmount, priceEstimate: q.priceEstimate }).from(q).where(eq(q.id, requestId)).limit(1),
+    db.select().from(schema.customEmailTemplates).orderBy(asc(schema.customEmailTemplates.name)),
+  ]);
+  if (!booking || templates.length === 0) return [];
+  const total = bookingTotalEuros(booking);
+  const values: Record<string, string> = { reference: booking.reference, name: booking.name };
+  if (total) values.amount = formatEuro(total);
+  if (booking.pickupAt) values.date = formatPickup(booking.pickupAt);
+  return templates.map((t) => ({ id: t.id, name: t.name, subject: fillTemplate(t.subject, values), body: fillTemplate(t.body, values) }));
+}
 
 /**
  * The conversation with the customer about this request: a partner in their portal, or a website visitor on their
@@ -14,9 +36,11 @@ import { MessagesPanel } from "./messages-panel";
 export async function MessagesCard({ requestId, guest }: { requestId: string; guest: boolean }) {
   let messages: Awaited<ReturnType<typeof listRequestMessages>>;
   let admin: Awaited<ReturnType<typeof adminDictionary>>["admin"];
+  let templates: ReplyTemplate[];
   try {
-    const [rows, dictionary] = await Promise.all([listRequestMessages(requestId), adminDictionary()]);
+    const [rows, dictionary, filled] = await Promise.all([listRequestMessages(requestId), adminDictionary(), replyTemplates(requestId)]);
     messages = rows;
+    templates = filled;
     admin = dictionary.admin;
   } catch (error) {
     unstable_rethrow(error);
@@ -72,6 +96,7 @@ export async function MessagesCard({ requestId, guest }: { requestId: string; gu
         requestId={requestId}
         messages={thread}
         unread={unread}
+        templates={templates}
         copy={{
           empty: t.empty,
           replyLabel: t.replyLabel,
@@ -86,6 +111,10 @@ export async function MessagesCard({ requestId, guest }: { requestId: string; gu
           tagCancel: t.tagCancel,
           unseen: t.unseen,
           unreadBadge: t.unreadBadge,
+          useTemplate: t.useTemplate,
+          noTemplate: t.noTemplate,
+          subjectLabel: t.subjectLabel,
+          subjectHint: t.subjectHint,
         }}
       />
     </Card>

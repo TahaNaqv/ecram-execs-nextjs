@@ -31,7 +31,7 @@ import {
 } from "./otp";
 import { endSession, startSession } from "./session";
 import type { CorporateState } from "./state";
-import { PASSWORD_MAX, codeSchema, completeSchema, normalizePassword, type CodeField, type CompleteField } from "./validation";
+import { CONTACT_METHODS, PASSWORD_MAX, PAYMENT_WINDOWS, SIGNUP_VEHICLE_KEYS, codeSchema, completeSchema, normalizePassword, type CodeField, type CompleteField } from "./validation";
 
 const formLocale = (formData: FormData): Locale => {
   const value = String(formData.get("locale") ?? "");
@@ -201,7 +201,16 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
       locale?: "en" | "nl";
       ipHash?: string;
       userAgent?: string | null;
+      preferredVehicle?: string | null;
+      preferredContact?: string | null;
+      requestedPaymentTermsDays?: number | null;
     } | null;
+    // Checked again on the way out of the jsonb: a value the table's checks refuse would undo the whole sign-up
+    const choices = {
+      preferredVehicle: (SIGNUP_VEHICLE_KEYS as readonly string[]).includes(signup?.preferredVehicle ?? "") ? signup!.preferredVehicle! : null,
+      preferredContact: (CONTACT_METHODS as readonly string[]).includes(signup?.preferredContact ?? "") ? signup!.preferredContact! : null,
+      requestedPaymentTermsDays: (PAYMENT_WINDOWS as readonly number[]).includes(Number(signup?.requestedPaymentTermsDays)) ? Number(signup!.requestedPaymentTermsDays) : null,
+    };
     const [linked] = challengeRow.contactId
       ? await db
           .select({ email: schema.corporateContacts.email, hadPassword: sql<boolean>`(${schema.corporateContacts.passwordHash} is not null)` })
@@ -244,6 +253,15 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
         if (existing?.passwordHash) throw new Error("CORPORATE_ALREADY_REGISTERED");
         if (existing) {
           contactId = existing.id;
+          // A contact the team made earlier: their own choices stay; the request and empty preferences are filled in
+          await tx
+            .update(schema.corporateContacts)
+            .set({
+              requestedPaymentTermsDays: choices.requestedPaymentTermsDays,
+              preferredVehicle: sql`coalesce(${schema.corporateContacts.preferredVehicle}, ${choices.preferredVehicle})`,
+              preferredContact: sql`coalesce(${schema.corporateContacts.preferredContact}, ${choices.preferredContact})`,
+            })
+            .where(eq(schema.corporateContacts.id, existing.id));
         } else {
           const [created] = await tx
             .insert(schema.corporateContacts)
@@ -267,6 +285,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
               ipHash: signup.ipHash ?? null,
               userAgent: signup.userAgent ?? null,
               source: "website",
+              ...choices,
             })
             .returning({ id: schema.corporateContacts.id });
           contactId = created?.id ?? null;

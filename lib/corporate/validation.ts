@@ -5,12 +5,17 @@ import type { Dictionary } from "@/lib/i18n/types";
 import { phoneLengthOk } from "@/lib/phone";
 import { capacityProblem, MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS, samePlace } from "@/app/[locale]/_components/booking/trip";
 import { billingCityName, isBillingCity } from "@/lib/places/cities";
+import { VEHICLE_KEYS } from "@/lib/fleet/vehicles";
 
 export const PASSWORD_MIN = 12;
 export const PASSWORD_MAX = 128;
 export const normalizePassword = (value: string) => value.normalize("NFKC");
 
 export const CONTACT_METHODS = ["email", "phone", "whatsapp"] as const;
+/** The payment windows a partner can ask for at sign-up, in days (the admin's choices; corporate_contacts check). */
+export const PAYMENT_WINDOWS = [7, 14, 30] as const;
+/** The fleet keys a partner can name as their preferred vehicle: the same keys the admin stores (lib/fleet/vehicles.ts). */
+export const SIGNUP_VEHICLE_KEYS = VEHICLE_KEYS;
 export const TRIP_TIMES = ["morning", "afternoon", "evening"] as const;
 export const DURATIONS = ["2_4", "2_8", "2_12", "2_24"] as const;
 /** One-way or hourly, matching the two journey kinds in Plan Your Journey. */
@@ -114,6 +119,20 @@ export const requestSchema = (f: FormMessages, c: CorporateMessages) =>
     phone: z.string().trim(),
     marketingConsent: z.preprocess((v) => v === "on", z.boolean()),
     locale: z.enum(LOCALES).catch("en"),
+    // The same choices as the admin's partner panel (the client, 28 Nov 2026). All optional; the payment window is only a
+    // request: the team sets the actual one
+    preferredVehicle: z
+      .string()
+      .trim()
+      .transform((v) => SIGNUP_VEHICLE_KEYS.find((key) => key === v) ?? null),
+    preferredContact: z
+      .string()
+      .trim()
+      .transform((v) => (CONTACT_METHODS as readonly string[]).includes(v) ? (v as (typeof CONTACT_METHODS)[number]) : null),
+    requestedPaymentTermsDays: z
+      .string()
+      .trim()
+      .transform((v) => (PAYMENT_WINDOWS as readonly number[]).includes(Number(v)) ? Number(v) : null),
   }).superRefine((v, ctx) => {
     const digits = v.phone.replace(/\D/g, "");
     if (!/^\d{8,15}$/.test(digits) || !phoneLengthOk(v.phoneCountryCode, digits)) {

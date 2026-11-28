@@ -18,6 +18,7 @@ export function TemplateList({ rows, copy }: { rows: Row[]; copy: TemplateCopy }
     monthYear: copy.tagMonth,
     commission: copy.tagCommission,
     netTotal: copy.tagNet,
+    date: copy.tagDate,
   };
 
   return (

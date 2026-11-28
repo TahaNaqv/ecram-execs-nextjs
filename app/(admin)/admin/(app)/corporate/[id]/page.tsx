@@ -59,6 +59,7 @@ export default async function CorporatePartnerProfilePage({
     billing: p.billing,
     preferredContact: contact.preferredContact ?? "",
     paymentTermsDays: contact.paymentTermsDays ?? "",
+    requestedPaymentTermsDays: contact.requestedPaymentTermsDays ?? null,
     recentBookings: bookings.slice(0, 10).map((b) => ({
       id: b.id,
       reference: b.reference,

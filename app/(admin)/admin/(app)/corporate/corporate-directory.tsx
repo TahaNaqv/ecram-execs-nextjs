@@ -515,6 +515,9 @@ export function CorporateDirectoryHub({
                         <option value="14">{copy.days14}</option>
                         <option value="30">{copy.days30}</option>
                       </select>
+                      {selectedPartner.requestedPaymentTermsDays && !selectedPartner.paymentTermsDays ? (
+                        <p className="m-0 mt-1.5 text-xs font-medium text-amber-800">{interpolate(copy.requestedWindow, { days: selectedPartner.requestedPaymentTermsDays })}</p>
+                      ) : null}
                     </div>
                   </div>
 

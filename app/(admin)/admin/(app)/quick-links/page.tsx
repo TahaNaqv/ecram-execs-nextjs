@@ -5,8 +5,8 @@ import { requireArea } from "@/lib/auth/session";
 import { DEFAULT_LOCALE } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
 import { LinkIcon } from "../../_components/icons";
-import { Card, CardHeader, PageBody, PageHeader } from "../../_components/ui";
-import { QuickLinksEditor } from "./quick-links-editor";
+import Link from "next/link";
+import { btn, PageBody, PageHeader } from "../../_components/ui";
 
 function linkHost(href: string) {
   try {
@@ -31,13 +31,26 @@ export default function QuickLinksPage() {
   );
 }
 
-/** The outside tools the team works in, one click away (moved out of Settings, 27 Nov 2026). Owners edit the list. */
+/**
+ * The outside tools the team works in, one click away. Only for opening them: the list is edited in Settings, so nobody
+ * changes a link by mistake (the client, 28 Nov 2026).
+ */
 async function QuickLinks() {
   const admin = await requireArea("/admin/quick-links");
   const links = await quickLinks();
   return (
     <PageBody>
-      <PageHeader title="Quick Links" description="The outside tools the team works in. Each opens in a new tab." />
+      <PageHeader
+        title="Quick Links"
+        description="The outside tools the team works in. Each opens in a new tab."
+        actions={
+          admin.role === "owner" ? (
+            <Link href="/admin/desk#quick-links" className={`${btn.base} ${btn.secondary} ${btn.md}`}>
+              Edit in Settings
+            </Link>
+          ) : undefined
+        }
+      />
       {links.length === 0 ? (
         <p className="mt-6 text-sm text-zinc-500">No links yet.</p>
       ) : (
@@ -61,12 +74,6 @@ async function QuickLinks() {
             </li>
           ))}
         </ul>
-      )}
-      {admin.role === "owner" && (
-        <Card className="mt-6">
-          <CardHeader title="Edit the links" description="Shown here and on the dashboard to everyone with access to Billing & Financials." />
-          <QuickLinksEditor links={links} />
-        </Card>
       )}
     </PageBody>
   );

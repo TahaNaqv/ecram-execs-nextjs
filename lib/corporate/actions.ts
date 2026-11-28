@@ -30,7 +30,7 @@ import {
 export async function requestCode(_prev: CorporateState, formData: FormData): Promise<CorporateState> {
   const { forms: f, corporatePartner: c } = await dictionaryFromForm(formData);
   const values = Object.fromEntries(
-    ["email", "name", "position", "companyName", "kvkNumber", "signatory", "pointOfCall", "billingStreet", "billingPostcode", "billingCity", "billingCountry", "billingVat", "billingEmail", "phoneCountryCode", "phone", "marketingConsent", "locale"].map((k) => [
+    ["email", "name", "position", "companyName", "kvkNumber", "signatory", "pointOfCall", "billingStreet", "billingPostcode", "billingCity", "billingCountry", "billingVat", "billingEmail", "phoneCountryCode", "phone", "marketingConsent", "locale", "preferredVehicle", "preferredContact", "requestedPaymentTermsDays"].map((k) => [
       k,
       String(formData.get(k) ?? ""),
     ])
@@ -47,7 +47,7 @@ export async function requestCode(_prev: CorporateState, formData: FormData): Pr
     for (const issue of parsed.error.issues) fieldErrors[issue.path[0] as RequestField] ??= issue.message;
     return fail(f.checkHighlighted, fieldErrors);
   }
-  const { email, name, position, companyName, kvkNumber, signatory, pointOfCall, billingStreet, billingPostcode, billingCity, billingCountry, billingVat, billingEmail, phoneCountryCode, phone, marketingConsent, locale } = parsed.data;
+  const { email, name, position, companyName, kvkNumber, signatory, pointOfCall, billingStreet, billingPostcode, billingCity, billingCountry, billingVat, billingEmail, phoneCountryCode, phone, marketingConsent, locale, preferredVehicle, preferredContact, requestedPaymentTermsDays } = parsed.data;
   const storedPhone = `+${phoneCountryCode.replace(/^\+/, "")} ${phone.replace(/\D/g, "")}`;
 
   try {
@@ -86,6 +86,9 @@ export async function requestCode(_prev: CorporateState, formData: FormData): Pr
       marketingConsent,
       ipHash,
       userAgent: userAgent ?? null,
+      preferredVehicle,
+      preferredContact,
+      requestedPaymentTermsDays,
     });
     if (result === "rate") return fail(c.rateLimited);
     if (result === "wait") return fail(c.resendWait);

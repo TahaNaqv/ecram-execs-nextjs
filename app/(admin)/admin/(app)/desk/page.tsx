@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { bookingRules } from "@/lib/admin/booking-rules";
+import { quickLinks } from "@/lib/admin/quick-links";
 import { requireArea } from "@/lib/auth/session";
 import { DEFAULT_LOCALE } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
@@ -8,6 +9,7 @@ import { Card, CardHeader, PageBody, PageHeader } from "../../_components/ui";
 import { saveBookingRules } from "./actions";
 import { BookingRulesForm } from "./booking-rules-form";
 import { LegalEditor } from "./legal-editor";
+import { QuickLinksEditor } from "../quick-links/quick-links-editor";
 import { SITE_ADDRESS, appVersion, emailProvider, legalVersions, moneybirdConnected, paymentsMode, platformCounts } from "./platform";
 
 export const instant = false;
@@ -49,7 +51,7 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 
 async function Desk() {
   await requireArea("/admin/desk");
-  const [rules, terms, privacy, counts, version] = await Promise.all([bookingRules(), legalVersions("terms"), legalVersions("privacy"), platformCounts(), appVersion()]);
+  const [rules, terms, privacy, counts, version, links] = await Promise.all([bookingRules(), legalVersions("terms"), legalVersions("privacy"), platformCounts(), appVersion(), quickLinks()]);
   const payments = paymentsMode();
   const email = emailProvider();
   const moneybird = moneybirdConnected();
@@ -59,7 +61,7 @@ async function Desk() {
 
   return (
     <PageBody>
-      <PageHeader title="Settings" description="How the platform is set up, the booking rules, the Terms & Conditions and the Privacy Policy." />
+      <PageHeader title="Settings" description="How the platform is set up, the booking rules, the quick links, the Terms & Conditions and the Privacy Policy." />
 
       <Card className="mt-6">
         <CardHeader title="Platform" description="What is running now. Keys and passwords are never shown here." />
@@ -112,6 +114,13 @@ async function Desk() {
             <CardHeader title="Booking rules" description="Checked when a booking is made." />
             <BookingRulesForm rules={rules} action={saveBookingRules} />
           </Card>
+          {/* Edited here, not on the Quick Links page, so nobody changes a link by mistake (the client, 28 Nov 2026) */}
+          <div id="quick-links" className="scroll-mt-6">
+            <Card>
+              <CardHeader title="Quick Links" description="The outside tools on the Quick Links page and the dashboard, in this order." />
+              <QuickLinksEditor links={links} />
+            </Card>
+          </div>
         </div>
         <div className="flex flex-col gap-4">
           <Card>

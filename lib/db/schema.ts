@@ -467,6 +467,19 @@ export const emailTemplates = pgTable("email_templates", {
   updatedBy: uuid("updated_by").references(() => adminUsers.id, { onDelete: "set null" }),
 });
 
+/**
+ * Templates the team writes themselves (the client, 28 Nov 2026), unlike the built-in ones above that open a booking email.
+ * Picked in a booking's reply box: the subject and message are filled in from the booking and sent as the reply.
+ */
+export const customEmailTemplates = pgTable("custom_email_templates", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  subject: text("subject").notNull(),
+  body: text("body").notNull(),
+  createdBy: uuid("created_by").references(() => adminUsers.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const adminSessions = pgTable(
   "admin_sessions",
   {
@@ -757,6 +770,8 @@ export const corporateContacts = pgTable(
     marketingConsent: boolean("marketing_consent").notNull().default(false),
     preferredContact: text("preferred_contact"),
     paymentTermsDays: integer("payment_terms_days"),
+    /** The payment window the partner asked for when signing up (28 Nov 2026). Nothing until the team sets paymentTermsDays. */
+    requestedPaymentTermsDays: integer("requested_payment_terms_days"),
     /** Fleet vehicle key the partner prefers, or null when none is assigned. */
     preferredVehicle: text("preferred_vehicle"),
     preferences: text("preferences"),
@@ -781,6 +796,7 @@ export const corporateContacts = pgTable(
     index("corporate_contacts_name_trgm").using("gin", sql`${t.name} gin_trgm_ops`),
     check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (7, 14, 30)`),
     check("corporate_contacts_preferred", sql`${t.preferredContact} is null or ${t.preferredContact} in ('email', 'phone', 'whatsapp')`),
+    check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (7, 14, 30)`),
   ],
 );
 
@@ -805,6 +821,28 @@ export const introducers = pgTable("introducers", {
   lastInvoiceRequestedAt: timestamp("last_invoice_requested_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Each monthly commission invoice request emailed to an introducer, with the figure as it was sent (the client,
+ * 28 Nov 2026: commission is paid mid the following month, so there must be a record). Several for one month are allowed:
+ * the newest counts. The live figure can later differ (a payment that came in late); the history shows both.
+ */
+export const introducerCommissionRequests = pgTable(
+  "introducer_commission_requests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    introducerId: uuid("introducer_id")
+      .notNull()
+      .references(() => introducers.id, { onDelete: "cascade" }),
+    /** YYYY-MM, an Amsterdam calendar month */
+    month: text("month").notNull(),
+    netCents: integer("net_cents").notNull(),
+    commissionCents: integer("commission_cents").notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+    sentBy: uuid("sent_by").references(() => adminUsers.id, { onDelete: "set null" }),
+  },
+  (t) => [index("introducer_commission_requests_month_idx").on(t.introducerId, t.month), index("introducer_commission_requests_sent_by_idx").on(t.sentBy)],
+);
 
 /** Extra people who may book for one corporate partner. The login itself stays on corporate_contacts. */
 export const corporateBookers = pgTable(
@@ -1121,6 +1159,7 @@ export type Driver = typeof drivers.$inferSelect;
 export type DriverShift = typeof driverShifts.$inferSelect;
 export type DriverDocument = typeof driverDocuments.$inferSelect;
 export type ProtectionCompany = typeof protectionCompanies.$inferSelect;
+export type CustomEmailTemplate = typeof customEmailTemplates.$inferSelect;
 export type DriverVehicle = typeof driverVehicles.$inferSelect;
 export type DriverAssignment = typeof driverAssignments.$inferSelect;
 export type DriverBreakBlock = typeof driverBreakBlocks.$inferSelect;

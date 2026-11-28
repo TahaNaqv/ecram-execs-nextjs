@@ -968,7 +968,20 @@
       "payment_notice": "Payment and balance",
       "booking_alternative": "Alternative or declined",
       "booking_cancelled": "Booking cancelled",
-      "introducer_commission": "Introducer commission"
+      "introducer_commission": "Introducer commission",
+      "tagDate": "Pick-up Date",
+      "builtInTitle": "Booking emails",
+      "ownTitle": "Your templates",
+      "ownNote": "Your own messages to customers. Pick one in a booking's reply box: the labels are filled in with that booking, and you can still change the text before sending.",
+      "ownEmpty": "No templates of your own yet.",
+      "newTemplate": "New template",
+      "name": "Template name",
+      "message": "Message",
+      "create": "Add template",
+      "cancel": "Cancel",
+      "delete": "Delete",
+      "deleteConfirm": "Delete the template \"{name}\"?",
+      "ownError": "Give the template a name, a subject and a message."
     },
     "chats": {
       "title": "Chats",
@@ -1614,7 +1627,8 @@
         "editPageDescription": "Modify corporate configuration, primary booker details, and account status for ID: {id}",
         "dutchKvk": "Dutch KVK Number",
         "accountStatus": "Account Status",
-        "roleExample": "e.g. Executive Assistant / Travel Manager"
+        "roleExample": "e.g. Executive Assistant / Travel Manager",
+        "requestedWindow": "Asked for at sign-up: invoice, {days} days"
       }
     },
     "partnerCard": {
@@ -1649,7 +1663,11 @@
       "unreadBadge": "{count} unread",
       "needsPartner": "Link this request to a partner to exchange messages with them.",
       "sent": "Reply sent.",
-      "loadError": "Messages could not be loaded. The rest of this booking is still here."
+      "loadError": "Messages could not be loaded. The rest of this booking is still here.",
+      "useTemplate": "Use a template",
+      "noTemplate": "Write your own",
+      "subjectLabel": "Email subject",
+      "subjectHint": "Leave empty for the standard subject."
     },
     "review": {
       "title": "Review this booking",
@@ -2679,7 +2697,18 @@
     "cardNotesHint": "Custom requests or account operational notes.",
     "lockedHint": "Filled in from your account",
     "charCount": "{count} / {max}",
-    "submitHint": "Our dispatch team reviews every introduction and contacts you personally."
+    "submitHint": "Our dispatch team reviews every introduction and contacts you personally.",
+    "labelPreferredVehicle": "Preferred vehicle (optional)",
+    "labelPreferredContact": "Preferred way to reach you (optional)",
+    "labelPaymentWindow": "Payment window you'd like (optional)",
+    "optNoPreference": "No preference",
+    "optContactEmail": "Email",
+    "optContactPhone": "Phone",
+    "optPayByCard": "Pay by card when booking",
+    "optDays7": "Invoice, 7 days",
+    "optDays14": "Invoice, 14 days",
+    "optDays30": "Invoice, 30 days",
+    "paymentWindowHint": "A request: our team confirms your payment window after reviewing your account. Until then, bookings are paid by card."
   },
   "companySearch": {
     "resultsCount": "{count} companies found",

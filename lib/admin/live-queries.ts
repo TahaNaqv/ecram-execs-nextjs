@@ -355,6 +355,8 @@ export type CorporatePartnerRow = {
   preferredVehicleKey: string | null;
   preferredContact: "email" | "phone" | "whatsapp" | null;
   paymentTermsDays: 7 | 14 | 30 | null;
+  /** What the partner asked for at sign-up; the team decides paymentTermsDays */
+  requestedPaymentTermsDays: number | null;
   introducerId: string | null;
   introducerName: string | null;
   status: "Active" | "Pending 2FA" | "Suspended";
@@ -489,6 +491,7 @@ export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[
       preferredVehicleKey,
       preferredContact: contact.preferredContact === "email" || contact.preferredContact === "phone" || contact.preferredContact === "whatsapp" ? contact.preferredContact : null,
       paymentTermsDays: contact.paymentTermsDays === 7 || contact.paymentTermsDays === 14 || contact.paymentTermsDays === 30 ? contact.paymentTermsDays : null,
+      requestedPaymentTermsDays: contact.requestedPaymentTermsDays ?? null,
       introducerId: contact.introducerId,
       introducerName: contact.introducerId ? (introducerNames.get(contact.introducerId) ?? null) : null,
       status: (contact.lockedUntil && contact.lockedUntil > new Date()
@@ -536,6 +539,7 @@ export const getCorporatePartnerDetail = cache(async (id: string): Promise<Corpo
     preferredVehicleKey: contact.preferredVehicle && vehicleByKey(contact.preferredVehicle) ? contact.preferredVehicle : null,
     preferredContact: contact.preferredContact === "email" || contact.preferredContact === "phone" || contact.preferredContact === "whatsapp" ? contact.preferredContact : null,
     paymentTermsDays: contact.paymentTermsDays === 7 || contact.paymentTermsDays === 14 || contact.paymentTermsDays === 30 ? contact.paymentTermsDays : null,
+    requestedPaymentTermsDays: contact.requestedPaymentTermsDays ?? null,
     introducerId: contact.introducerId,
     introducerName: contact.introducerId
       ? ((await db.select({ name: schema.introducers.name }).from(schema.introducers).where(eq(schema.introducers.id, contact.introducerId)).limit(1))[0]?.name ?? null)

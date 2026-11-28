@@ -42,6 +42,10 @@ export type SignupDraft = {
   marketingConsent: boolean;
   ipHash: string;
   userAgent: string | null;
+  /** Optional (28 Nov 2026): a fleet key, a contact method, and the payment window asked for (the team decides) */
+  preferredVehicle?: string | null;
+  preferredContact?: string | null;
+  requestedPaymentTermsDays?: number | null;
 };
 
 export type IssueResult = "ok" | "rate" | "wait" | "fail";

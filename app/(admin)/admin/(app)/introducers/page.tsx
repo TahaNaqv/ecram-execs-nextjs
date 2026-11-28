@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { asc, isNull, sql } from "drizzle-orm";
 import { formatRate, tenureYear } from "@/lib/admin/commission";
-import { introducerBoard } from "@/lib/admin/introducers";
+import { introducerBoard, monthLabel } from "@/lib/admin/introducers";
 import { amsterdamToday } from "@/lib/drivers/time";
 import { TEMPLATE_DEFAULTS, templateOverride } from "@/lib/admin/templates";
 import { formatTimestamp } from "@/lib/admin/format";
@@ -53,7 +53,6 @@ async function Introducers() {
   ]);
   const template = savedTemplate ?? TEMPLATE_DEFAULTS.introducer_commission;
   const extra = new Map(details.map((row) => [row.id, row]));
-  const monthYear = new Intl.DateTimeFormat("nl-NL", { month: "long", year: "numeric", timeZone: "Europe/Amsterdam" }).format(new Date());
   const views: IntroducerView[] = rows.map((row) => ({
     id: row.id,
     name: row.name,
@@ -71,7 +70,16 @@ async function Introducers() {
     monthCommission: formatCurrency(row.monthCommissionCents / 100),
     monthCommissionCents: row.monthCommissionCents,
     monthNetCents: row.monthNetCents,
-    monthYear,
+    monthLabel: monthLabel(row.history[0].month),
+    yearCommission: formatCurrency(row.yearCommissionCents / 100),
+    history: row.history.map((h) => ({
+      month: h.month,
+      label: monthLabel(h.month),
+      net: formatCurrency(h.netCents / 100),
+      commission: formatCurrency(h.commissionCents / 100),
+      commissionCents: h.commissionCents,
+      sent: h.sent ? { commission: formatCurrency(h.sent.commissionCents / 100), at: formatTimestamp(h.sent.at), differs: h.sent.commissionCents !== h.commissionCents } : null,
+    })),
     notified: row.lastInvoiceRequestedAt ? formatTimestamp(row.lastInvoiceRequestedAt) : null,
   }));
   const partners: PartnerOption[] = partnerRows.map((row) => ({

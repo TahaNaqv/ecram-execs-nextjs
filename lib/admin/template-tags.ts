@@ -9,6 +9,7 @@ const TAGS = [
   { token: "monthYear", labels: ["Month Year", "Maand en jaar"] },
   { token: "commission", labels: ["Calculated Commission", "Berekende commissie"] },
   { token: "netTotal", labels: ["Net Booking Total", "Netto boekingstotaal"] },
+  { token: "date", labels: ["Pick-up Date", "Ophaaldatum"] },
 ] as const;
 
 export type TemplateToken = (typeof TAGS)[number]["token"];

@@ -19,6 +19,7 @@ type Copy = {
   tagMonth: string;
   tagCommission: string;
   tagNet: string;
+  tagDate: string;
 };
 
 const TOKENS: { token: TemplateToken; labelKey: keyof Pick<Copy, "tagReference" | "tagName" | "tagAmount" | "tagIntroducer" | "tagMonth" | "tagCommission" | "tagNet"> }[] = [
@@ -48,6 +49,7 @@ export function TemplateForm({
     monthYear: copy.tagMonth,
     commission: copy.tagCommission,
     netTotal: copy.tagNet,
+    date: copy.tagDate,
   };
   const [subject, setSubject] = useState(() => toFriendly(row.subject, labels));
   const [body, setBody] = useState(() => toFriendly(row.body, labels));
