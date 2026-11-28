@@ -11,7 +11,8 @@ export default async function PartnerBillingPage({ params }: { params: Promise<{
   const detail = await getCorporatePartnerDetail(id);
   if (!detail) notFound();
 
-  const { partner, contact, bookings, totalSpend } = detail;
+  // The bookings stay on the server: their rows hold restricted fields (security notes) this page does not show
+  const { partner, contact, totalSpend } = detail;
   
   const [{ admin }, billing] = await Promise.all([adminDictionary(), billingDetails(id)]);
   return (
@@ -22,7 +23,6 @@ export default async function PartnerBillingPage({ params }: { params: Promise<{
       kvkNumber={partner.kvk}
       kvrNumber={contact.kvkNumber || "—"}
       totalSpend={totalSpend}
-      bookings={bookings}
       copy={admin.corporate.hub}
     />
     {billing && (

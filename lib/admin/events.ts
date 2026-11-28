@@ -21,7 +21,9 @@ export type RequestEventChange =
   /** The luggage trailer taken off the booking by the team, e.g. to resolve a clash (26 Nov 2026) */
   | { kind: "trailer"; to: boolean }
   /** Close protection added after booking (or cancelled), euros, and how it is collected (lib/payments/charges.ts) */
-  | { kind: "closeProtection"; amount: string; billing: "balance" | "separate"; cancelled?: boolean };
+  | { kind: "closeProtection"; amount: string; billing: "balance" | "separate"; cancelled?: boolean }
+  /** The close protection company put on or taken off the booking (28 Nov 2026). No name: the history is seen by all bookings staff */
+  | { kind: "cpCompany"; assigned: boolean };
 
 export type RequestEventParams = {
   /** For `event: "changes"` — several fields can change in one save. */
@@ -113,6 +115,8 @@ export type EventLabels = {
   cpAddedSeparate: string;
   /** Interpolates {amount} */
   cpCancelled: string;
+  cpCompanyAssigned: string;
+  cpCompanyRemoved: string;
   /** Interpolates {reference}: a partner accepted a quote for a car that another confirmed booking already holds */
   carClash: string;
   /** Interpolates {number}: the Moneybird invoice was sent */
@@ -230,6 +234,7 @@ export function renderEvent(
         const template = change.cancelled ? labels.cpCancelled : change.billing === "balance" ? labels.cpAddedBalance : labels.cpAddedSeparate;
         return fill(template, { amount: formatAmount(change.amount) });
       }
+      if (change.kind === "cpCompany") return change.assigned ? labels.cpCompanyAssigned : labels.cpCompanyRemoved;
       return labels.notesUpdated;
     });
     return parts.join(" · ");

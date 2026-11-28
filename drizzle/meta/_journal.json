@@ -288,6 +288,13 @@
       "when": 1796000000000,
       "tag": "0040_driver_profiles",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796100000000,
+      "tag": "0041_protection_companies",
+      "breakpoints": true
     }
   ]
 }

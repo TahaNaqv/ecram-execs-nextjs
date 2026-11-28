@@ -43,7 +43,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     revalidatePath("/admin/corporate");
     revalidatePath("/admin");
     if (result.request.corporateContactId) revalidatePath(`/admin/corporate/${result.request.corporateContactId}`);
-    return NextResponse.json({ ok: true, request: result.request });
+    // Nothing of the booking goes back: the callers only need to know it worked (security notes are restricted)
+    return NextResponse.json({ ok: true });
   } catch (err: unknown) {
     console.error("[authorise] failed", err);
     return NextResponse.json({ error: "Failed to authorise quote" }, { status: 500 });

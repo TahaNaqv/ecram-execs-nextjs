@@ -102,6 +102,8 @@ export const quoteRequests = pgTable(
     closeProtection: boolean("close_protection").notNull().default(false),
     /** Restricted. Shown only to staff allowed to approve bookings. */
     securityNotes: text("security_notes"),
+    /** The close protection company on this booking (28 Nov 2026). Restricted like the security notes. */
+    protectionCompanyId: uuid("protection_company_id").references((): AnyPgColumn => protectionCompanies.id, { onDelete: "set null" }),
     /** Current payment status: "PAID", "OPEN", "UNPAID". Synchronized from online payments and test mode. */
     paymentStatus: text("payment_status").default("OPEN"),
     /** What the customer agreed to pay, in cents, when they ticked the terms: nothing above it is charged by itself. */
@@ -135,6 +137,7 @@ export const quoteRequests = pgTable(
     index("quote_requests_status_created_idx").on(t.status, t.createdAt),
     index("quote_requests_ip_created_idx").on(t.ipHash, t.createdAt),
     index("quote_requests_contact_created_idx").on(t.corporateContactId, t.createdAt),
+    index("quote_requests_protection_company_idx").on(t.protectionCompanyId),
     // Dispatch list: confirmed rides ordered by pick-up. The partial predicate matches that filter.
     index("quote_requests_confirmed_pickup_idx").on(t.pickupAt).where(sql`${t.status} = 'confirmed'`),
     // /admin/financials filters and sorts on this exact expression (pick-up wall time, else created in Amsterdam).
@@ -837,6 +840,20 @@ export const corporateAudit = pgTable(
   (t) => [index("corporate_audit_contact_idx").on(t.contactId, t.createdAt)],
 );
 
+/**
+ * Companies that provide close protection (the client, 28 Nov 2026). One can be put on a booking with close protection.
+ * Seen and changed only by staff allowed to approve bookings, like the security notes.
+ */
+export const protectionCompanies = pgTable("protection_companies", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  contactName: text("contact_name"),
+  email: text("email"),
+  phone: text("phone"),
+  notes: text("notes"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const addonSuppliers = pgTable("addon_suppliers", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
@@ -1103,6 +1120,7 @@ export type VehicleFinancial = typeof vehicleFinancials.$inferSelect;
 export type Driver = typeof drivers.$inferSelect;
 export type DriverShift = typeof driverShifts.$inferSelect;
 export type DriverDocument = typeof driverDocuments.$inferSelect;
+export type ProtectionCompany = typeof protectionCompanies.$inferSelect;
 export type DriverVehicle = typeof driverVehicles.$inferSelect;
 export type DriverAssignment = typeof driverAssignments.$inferSelect;
 export type DriverBreakBlock = typeof driverBreakBlocks.$inferSelect;

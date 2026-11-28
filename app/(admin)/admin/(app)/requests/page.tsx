@@ -3,7 +3,8 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { formatEuro, formatRelative, formatTimestamp, isPast, pickupInstant, pickupParts, STATUS_DOT } from "@/lib/admin/format";
 import { unseenPartnerMessages } from "@/lib/admin/portal";
-import { listRequests, PAGE_SIZE, requestStats, statusCounts } from "@/lib/admin/queries";
+import { EXTRA_FILTERS, listRequests, PAGE_SIZE, requestStats, statusCounts } from "@/lib/admin/queries";
+import { cleanExtras, TRAILER_KEY } from "@/lib/pricing/extras";
 import { ACTIVE_STATUSES } from "@/lib/quotes/constants";
 import { bookingServiceName, isCorporateBooking } from "@/lib/quotes/audience";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
@@ -41,7 +42,7 @@ export async function generateMetadata(): Promise<Metadata> {
   return { title: admin.requests.title };
 }
 
-type Search = { status?: string; q?: string; page?: string; queue?: string };
+type Search = { status?: string; q?: string; page?: string; queue?: string; extra?: string };
 
 async function Heading() {
   const { admin } = await adminDictionary();
@@ -86,6 +87,30 @@ export default function RequestsPage({ searchParams }: PageProps<"/admin/request
         <Requests searchParams={searchParams as Promise<Search>} />
       </Suspense>
     </PageBody>
+  );
+}
+
+/**
+ * What the booking needs besides the car, at a glance (the client, 28 Nov 2026: "I have to go into each booking and scroll
+ * down"): close protection first and in red, then the trailer, then each in-car add-on. Null when there is nothing.
+ */
+function ExtrasChips({ request, labels }: { request: QuoteRequest; labels: { cp: string; trailer: string; short: Record<string, string> } }) {
+  const picks = cleanExtras(request.extras);
+  const trailer = picks.some((p) => p.key === TRAILER_KEY);
+  const inCar = picks.filter((p) => p.key !== TRAILER_KEY);
+  if (!request.closeProtection && !trailer && inCar.length === 0) return null;
+  const chip = "inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset";
+  return (
+    <span className="mt-1.5 flex flex-wrap gap-1 xl:mt-0">
+      {request.closeProtection ? <span className={`${chip} bg-red-50 text-red-800 ring-red-200`}>{labels.cp}</span> : null}
+      {trailer ? <span className={`${chip} bg-sky-50 text-sky-900 ring-sky-200`}>{labels.trailer}</span> : null}
+      {inCar.map((p, i) => (
+        <span key={`${p.key}-${i}`} className={`${chip} bg-amber-50 text-amber-900 ring-amber-200`}>
+          {p.count > 1 ? `${p.count}× ` : ""}
+          {labels.short[p.key] ?? p.key}
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -203,10 +228,12 @@ async function paymentSets(rows: QuoteRequest[]) {
 }
 
 async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
-  const { status, q, page: pageParam, queue } = await searchParams;
+  const { status, q, page: pageParam, queue, extra: extraParam } = await searchParams;
+  // What has to be arranged besides the car (the client, 28 Nov 2026): add-ons, close protection, the trailer
+  const extra = (EXTRA_FILTERS as readonly string[]).includes(extraParam ?? "") ? extraParam : undefined;
   const page = Math.max(1, Number(pageParam) || 1);
   const [{ rows, total }, counts, dict] = await Promise.all([
-    listRequests({ status, search: q?.trim(), page, queue }),
+    listRequests({ status, search: q?.trim(), page, queue, extra }),
     statusCounts(),
     adminDictionary(),
   ]);
@@ -263,7 +290,14 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
     { key: "", label: t.requests.all, n: all, dot: "" },
     ...ACTIVE_STATUSES.map((s) => ({ key: s, label: t.statuses[s], n: counts[s], dot: STATUS_DOT[s] })),
   ];
-  const filtered = Boolean(q || status || queue);
+  const filtered = Boolean(q || status || queue || extra);
+  const extraTabs = [
+    { key: undefined, label: t.requests.extrasAny },
+    { key: "addons", label: t.requests.extrasAddons },
+    { key: "cp", label: t.requests.extrasCp },
+    { key: "trailer", label: t.requests.extrasTrailer },
+  ];
+  const chips = (r: QuoteRequest) => <ExtrasChips request={r} labels={{ cp: t.requests.chipCp, trailer: t.requests.chipTrailer, short: t.requests.extraShort }} />;
   const from = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
   const to = Math.min(total, page * PAGE_SIZE);
 
@@ -275,7 +309,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
           <span className="text-xs font-medium text-zinc-500">{t.requests.streamLabel}</span>
           <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 shadow-xs">
             <Link
-              href={href({ status, q, queue: undefined })}
+              href={href({ status, q, queue: undefined, extra })}
               className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
                 !queue ? "bg-zinc-950 text-white shadow-xs" : "text-zinc-600 hover:text-zinc-950"
               }`}
@@ -283,7 +317,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
               {t.requests.streamAll}
             </Link>
             <Link
-              href={href({ status, q, queue: "corporate" })}
+              href={href({ status, q, queue: "corporate", extra })}
               className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
                 queue === "corporate" ? "bg-zinc-950 text-white shadow-xs" : "text-zinc-600 hover:text-zinc-950"
               }`}
@@ -291,7 +325,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
               {t.requests.streamCorporate}
             </Link>
             <Link
-              href={href({ status, q, queue: "standard" })}
+              href={href({ status, q, queue: "standard", extra })}
               className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
                 queue === "standard" ? "bg-zinc-950 text-white shadow-xs" : "text-zinc-600 hover:text-zinc-950"
               }`}
@@ -300,7 +334,23 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
             </Link>
           </div>
         </div>
-       
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-zinc-500">{t.requests.extrasFilter}</span>
+          <div className="inline-flex flex-wrap rounded-lg border border-zinc-200 bg-white p-0.5 shadow-xs">
+            {extraTabs.map((tab) => (
+              <Link
+                key={tab.key ?? "any"}
+                href={href({ status, q, queue, extra: tab.key })}
+                aria-current={extra === tab.key ? "page" : undefined}
+                className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                  extra === tab.key ? (tab.key === "cp" ? "bg-red-700 text-white shadow-xs" : "bg-zinc-950 text-white shadow-xs") : "text-zinc-600 hover:text-zinc-950"
+                }`}
+              >
+                {tab.label}
+              </Link>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Toolbar */}
@@ -312,7 +362,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
               return (
                 <Link
                   key={t.key || "all"}
-                  href={href({ status: t.key, q, queue })}
+                  href={href({ status: t.key, q, queue, extra })}
                   aria-current={active ? "page" : undefined}
                   className={`flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 text-[13px] font-medium transition ${
                     active ? "bg-white text-zinc-950 shadow-card ring-1 ring-zinc-200/80" : "text-zinc-500 hover:text-zinc-900"
@@ -329,10 +379,13 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
         <form action="/admin/requests" role="search" className="flex w-full gap-2 sm:max-w-md 2xl:w-auto 2xl:max-w-none">
           {status && <input type="hidden" name="status" value={status} />}
           {queue && <input type="hidden" name="queue" value={queue} />}
+          {extra && <input type="hidden" name="extra" value={extra} />}
           <div className="relative min-w-0 flex-1 2xl:w-72 2xl:flex-none">
             <SearchIcon className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
             <LiveSearchInput
               status={status}
+              queue={queue}
+              extra={extra}
               defaultValue={q}
               placeholder={t.requests.searchPlaceholder}
               aria-label={t.requests.searchLabel}
@@ -340,7 +393,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
             />
             {q && (
               <Link
-                href={href({ status, queue })}
+                href={href({ status, queue, extra })}
                 aria-label={t.common.clear}
                 title={t.common.clear}
                 className="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-md text-zinc-950 hover:bg-zinc-100 hover:text-zinc-950"
@@ -410,6 +463,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                           </>
                         )}
                       </p>
+                      {chips(r)}
                       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500">
                         <span className="inline-flex items-center gap-1">
                           <CalendarIcon size={12} />
@@ -440,6 +494,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                   <th scope="col" className="px-3 py-2.5 font-medium">{t.requests.colJourney}</th>
                   <th scope="col" className="px-3 py-2.5 font-medium">{t.requests.colPickup}</th>
                   <th scope="col" className="px-3 py-2.5 font-medium">{t.requests.colService}</th>
+                  <th scope="col" className="px-3 py-2.5 font-medium">{t.requests.colExtras}</th>
                   <th scope="col" className="px-3 py-2.5 text-right font-medium">{t.requests.colQuote}</th>
                   <th scope="col" className="px-3 py-2.5 font-medium">{t.requests.colStatus}</th>
                   <th scope="col" className="py-2.5 pl-3 pr-5 text-right font-medium">{t.requests.colReceived}</th>
@@ -529,6 +584,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                           audience={isCorporateBooking(r) ? t.requests.segmentBusiness : t.requests.segmentPublic}
                         />
                       </td>
+                      <td className="max-w-48 px-3 py-3.5">{chips(r) ?? <span className="text-zinc-300">—</span>}</td>
                       <td className="whitespace-nowrap px-3 py-3.5 text-right tabular-nums text-zinc-900">
                         {amounts.get(r.id) ?? <span className="text-zinc-300">—</span>}
                       </td>
@@ -568,7 +624,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
           </p>
           {pages > 1 && (
             <nav className="flex items-center gap-2" aria-label={t.common.pagination}>
-              <PageLink disabled={page <= 1} href={href({ status, q, queue, page: String(page - 1) })} label={t.common.previousPage}>
+              <PageLink disabled={page <= 1} href={href({ status, q, queue, extra, page: String(page - 1) })} label={t.common.previousPage}>
                 <ChevronLeftIcon />
               </PageLink>
               {pageWindow(page, pages).map((n, i) =>
@@ -579,7 +635,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                 ) : (
                   <Link
                     key={n}
-                    href={href({ status, q, queue, page: n === 1 ? undefined : String(n) })}
+                    href={href({ status, q, queue, extra, page: n === 1 ? undefined : String(n) })}
                     aria-current={n === page ? "page" : undefined}
                     className={`${btn.base} size-8 px-0 tabular-nums ${n === page ? btn.primary : btn.secondary}`}
                   >
@@ -587,7 +643,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                   </Link>
                 ),
               )}
-              <PageLink disabled={page >= pages} href={href({ status, q, queue, page: String(page + 1) })} label={t.common.nextPage}>
+              <PageLink disabled={page >= pages} href={href({ status, q, queue, extra, page: String(page + 1) })} label={t.common.nextPage}>
                 <ChevronRightIcon />
               </PageLink>
             </nav>

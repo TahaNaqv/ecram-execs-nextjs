@@ -1193,7 +1193,21 @@
       "streamStandard": "Plan Your Journey",
       "streamCorporate": "Corporate Bookings",
       "notPaid": "Not paid",
-      "notPaidNote": "To be paid at booking, and nothing has been paid yet"
+      "notPaidNote": "To be paid at booking, and nothing has been paid yet",
+      "colExtras": "Extras",
+      "extrasFilter": "Extras",
+      "extrasAny": "Any",
+      "extrasAddons": "With add-ons",
+      "extrasCp": "Close protection",
+      "extrasTrailer": "Trailer",
+      "chipCp": "Close protection",
+      "chipTrailer": "Trailer",
+      "extraShort": {
+        "champagne": "Champagne",
+        "chocolates": "Chocolates",
+        "flowers": "Flowers",
+        "newspapers": "Newspapers"
+      }
     },
     "requestDetail": {
       "rateCardTitle": "Rate-card price",
@@ -1465,7 +1479,9 @@
       "trailerRemoved": "Luggage trailer removed",
       "cpAddedBalance": "Close protection added: {amount}, collected with the balance",
       "cpAddedSeparate": "Close protection added: {amount}, invoiced separately",
-      "cpCancelled": "Close protection cancelled: {amount}"
+      "cpCancelled": "Close protection cancelled: {amount}",
+      "cpCompanyAssigned": "Close protection company set",
+      "cpCompanyRemoved": "Close protection company removed"
     },
     "corporate": {
       "title": "Corporate contacts",

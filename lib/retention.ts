@@ -98,6 +98,7 @@ const financialToScrub = (sql: Db) => sql`
   and ${lastContact(sql)} < now() - make_interval(months => ${RETENTION.requestMonths})
   and (
     r.notes is not null or r.internal_notes is not null or r.ip_hash is not null or r.user_agent is not null
+    or r.security_notes is not null or r.protection_company_id is not null
     or exists (select 1 from booking_messages m where m.request_id = r.id)
   )`;
 
@@ -170,6 +171,7 @@ export async function erasePartnerAccount(sql: Sql, contactId: string, options: 
       await tx`
         update quote_requests set
           corporate_contact_id = null, notes = null, internal_notes = null, ip_hash = null, user_agent = null,
+          security_notes = null, protection_company_id = null,
           name = coalesce(entity, 'Erased partner'), email = 'erased@invalid', phone = ''
         where id in ${tx(ids)}`;
       await tx`insert into request_events (request_id, event) select id, 'partner_erased' from quote_requests where id in ${tx(ids)}`;
@@ -248,7 +250,7 @@ export async function runRetention({ sql, apply, removeFiles }: { sql: Sql; appl
       if (!row) return false;
       await tx`delete from booking_messages where request_id = ${id}`;
       await tx`delete from concierge_conversations where request_id = ${id}`;
-      await tx`update quote_requests set notes = null, internal_notes = null, ip_hash = null, user_agent = null where id = ${id}`;
+      await tx`update quote_requests set notes = null, internal_notes = null, ip_hash = null, user_agent = null, security_notes = null, protection_company_id = null where id = ${id}`;
       return true;
     });
     if (done) report.scrubbed.push(reference);

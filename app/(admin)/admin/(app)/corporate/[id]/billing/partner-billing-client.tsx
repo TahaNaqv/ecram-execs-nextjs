@@ -21,7 +21,6 @@ export function PartnerBillingClient({
   kvkNumber: string;
   kvrNumber: string;
   totalSpend: number;
-  bookings: any[];
   copy: HubCopy;
 }) {
   return (

@@ -37,14 +37,14 @@ export type SupplierInput = { name: string; email: string | null; phone: string 
 const text = (formData: FormData, key: string) => String(formData.get(key) ?? "").trim();
 
 /** Checks the supplier fields. Returns the cleaned values or the first problem, in words for the admin. */
-export function parseSupplier(formData: FormData): { data: SupplierInput } | { error: string } {
+export function parseSupplier(formData: FormData, label = "Supplier name"): { data: SupplierInput } | { error: string } {
   const name = text(formData, "name").replace(/\s+/g, " ");
   const email = text(formData, "email");
   const phone = text(formData, "phone").replace(/\s+/g, " ");
   const notes = text(formData, "notes");
 
-  if (name.length < LIMITS.nameMin) return { error: `Supplier name needs at least ${LIMITS.nameMin} characters.` };
-  if (name.length > LIMITS.nameMax) return { error: `Supplier name can be at most ${LIMITS.nameMax} characters.` };
+  if (name.length < LIMITS.nameMin) return { error: `${label} needs at least ${LIMITS.nameMin} characters.` };
+  if (name.length > LIMITS.nameMax) return { error: `${label} can be at most ${LIMITS.nameMax} characters.` };
   if (email && (email.length > LIMITS.emailMax || !EMAIL.test(email))) return { error: "Enter a valid email address, like name@company.com." };
   if (phone) {
     const digits = phone.replace(/\D/g, "").length;

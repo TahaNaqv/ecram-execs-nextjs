@@ -38,11 +38,26 @@ function withCustomer<T extends { name: string; email: string; phone: string; pa
   };
 }
 
-export type ListFilters = { status?: string; search?: string; page?: number; queue?: string };
+export type ListFilters = { status?: string; search?: string; page?: number; queue?: string; extra?: string };
 
-export async function listRequests({ status, search, page = 1, queue }: ListFilters) {
+/** The bookings list's quick filters (the client, 28 Nov 2026): what has to be arranged besides the car. */
+export const EXTRA_FILTERS = ["addons", "cp", "trailer"] as const;
+export type ExtraFilter = (typeof EXTRA_FILTERS)[number];
+
+/** Bookings with any add-on (the trailer counts), with close protection, or with the trailer. */
+export function extraCondition(extra: string | undefined): SQL | undefined {
+  // Empty add-ons are stored as null, sometimes as []; never call jsonb_array_length on a non-array
+  if (extra === "addons") return sql`(jsonb_typeof(${q.extras}) = 'array' and ${q.extras} <> '[]'::jsonb)`;
+  if (extra === "cp") return eq(q.closeProtection, true);
+  if (extra === "trailer") return sql`${q.extras} @> ${JSON.stringify([{ key: "trailer" }])}::jsonb`;
+  return undefined;
+}
+
+export async function listRequests({ status, search, page = 1, queue, extra }: ListFilters) {
   await requireAdmin();
   const where: SQL[] = [];
+  const extraFilter = extraCondition(extra);
+  if (extraFilter) where.push(extraFilter);
   if (status && (ACTIVE_STATUSES as readonly string[]).includes(status)) {
     where.push(eq(q.status, status as RequestStatus));
   }

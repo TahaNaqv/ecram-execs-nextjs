@@ -1193,7 +1193,21 @@
       "streamStandard": "Plan uw rit ",
       "streamCorporate": "Zakelijke boekingen ",
       "notPaid": "Niet betaald",
-      "notPaidNote": "Te betalen bij het boeken, en er is nog niets betaald"
+      "notPaidNote": "Te betalen bij het boeken, en er is nog niets betaald",
+      "colExtras": "Extra's",
+      "extrasFilter": "Extra's",
+      "extrasAny": "Alle",
+      "extrasAddons": "Met extra's",
+      "extrasCp": "Persoonsbeveiliging",
+      "extrasTrailer": "Aanhanger",
+      "chipCp": "Persoonsbeveiliging",
+      "chipTrailer": "Aanhanger",
+      "extraShort": {
+        "champagne": "Champagne",
+        "chocolates": "Chocolade",
+        "flowers": "Bloemen",
+        "newspapers": "Kranten"
+      }
     },
     "requestDetail": {
       "rateCardTitle": "Prijs volgens tarief",
@@ -1465,7 +1479,9 @@
       "trailerRemoved": "Bagageaanhanger verwijderd",
       "cpAddedBalance": "Persoonsbeveiliging toegevoegd: {amount}, betaald met het restbedrag",
       "cpAddedSeparate": "Persoonsbeveiliging toegevoegd: {amount}, apart gefactureerd",
-      "cpCancelled": "Persoonsbeveiliging geannuleerd: {amount}"
+      "cpCancelled": "Persoonsbeveiliging geannuleerd: {amount}",
+      "cpCompanyAssigned": "Beveiligingsbedrijf ingesteld",
+      "cpCompanyRemoved": "Beveiligingsbedrijf verwijderd"
     },
     "corporate": {
       "title": "Zakelijke contacten",

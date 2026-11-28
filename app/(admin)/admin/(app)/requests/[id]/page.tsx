@@ -46,6 +46,8 @@ import { invoiceCents } from "@/lib/moneybird/invoice";
 import { mollieConfig } from "@/lib/mollie/config";
 import { can } from "@/lib/admin/access";
 import { requireAdmin } from "@/lib/auth/session";
+import { asc } from "drizzle-orm";
+import { db, schema } from "@/lib/db";
 import { holdConflict } from "@/lib/fleet/availability";
 import { amsterdamDay, BALANCE_DAYS_BEFORE, balanceDueOn, daysBetween, leadNotice, rideDay } from "@/lib/payments/schedule";
 import { chargesFor } from "@/lib/admin/charges";
@@ -150,6 +152,10 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     r.status === "cancelled" || r.status === "completed" ? Promise.resolve([] as string[]) : trailerLicenceGaps(r, parseInstant(r.pickupAt)),
   ]);
   const deleteBlocked = invoiceOpen || paidOnline;
+  // Who protects the guests: restricted like the security notes (28 Nov 2026)
+  const protectionCompanies = can(admin.role, admin.permissions, "approve")
+    ? await db.select({ id: schema.protectionCompanies.id, name: schema.protectionCompanies.name }).from(schema.protectionCompanies).orderBy(asc(schema.protectionCompanies.name))
+    : [];
   const phone = typeof r.phone === "string" ? r.phone : "";
   const email = typeof r.email === "string" ? r.email : "";
   const guestName = typeof r.name === "string" && r.name.trim() ? r.name : "—";
@@ -306,7 +312,8 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
 
       <div className="mt-6">
         <AutoPricingGateway
-          request={r}
+          // A client component: everything passed reaches the browser, so the restricted close protection details stay here
+          request={{ ...r, securityNotes: null, protectionCompanyId: null }}
           copy={d.admin.pricing}
           statuses={d.admin.statuses}
           routeMap={routeMap}
@@ -349,9 +356,22 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
                   <input type="checkbox" name="closeProtection" defaultChecked={r.closeProtection} />
                   This booking includes close protection
                 </label>
+                <p className="m-0 -mt-1 text-xs text-zinc-500">Stays on while a close protection charge is active.</p>
+                <label className="flex flex-col gap-1.5 text-sm text-zinc-800">
+                  Close protection company
+                  <select name="protectionCompanyId" defaultValue={r.protectionCompanyId ?? ""} className={`${field} h-10`}>
+                    <option value="">No company yet</option>
+                    {protectionCompanies.map((company) => (
+                      <option key={company.id} value={company.id}>{company.name}</option>
+                    ))}
+                  </select>
+                  <span className="text-xs text-zinc-500">
+                    {protectionCompanies.length === 0 ? "Add companies on the Add-ons page." : "Kept only while the booking has close protection."}
+                  </span>
+                </label>
                 <textarea name="securityNotes" rows={3} defaultValue={r.securityNotes ?? ""} placeholder="Security notes. Visible only to staff who can approve bookings." className={`${field} py-2`} />
                 <input type="hidden" name="id" value={r.id} />
-                <button className={`${btn.base} ${btn.secondary} ${btn.sm} self-start`}>Save security notes</button>
+                <button className={`${btn.base} ${btn.secondary} ${btn.sm} self-start`}>Save close protection</button>
               </form>
             ) : null}
             {can(admin.role, admin.permissions, "approve") ? (

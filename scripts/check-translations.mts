@@ -18,6 +18,7 @@ const ALLOW_IDENTICAL = new Set([
   "admin.vehicles.labelModelPick", // "Model" is Dutch too
   // Driver profile: IBAN, APK and "Model" are the same in Dutch
   "admin.driverProfile.iban",
+  "admin.requests.extraShort.champagne", // the same word in Dutch
   "admin.driverProfile.model",
   "admin.driverProfile.labels.apk",
   "admin.driverProfile.labels.iban",
