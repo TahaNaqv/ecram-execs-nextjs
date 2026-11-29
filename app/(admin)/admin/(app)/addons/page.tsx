@@ -28,13 +28,23 @@ const OPEN_STATUSES: RequestStatus[] = ["new", "contacted", "quoted", "confirmed
  */
 const upcoming = sql`(${q.pickupAt} is null or greatest(${q.pickupAt}, ${q.returnAt}) >= (now() at time zone 'Europe/Amsterdam')::date)`;
 
-/** Up to 50 open, upcoming bookings matching `extra`, soonest first. Explicit columns: security notes never leave the server. */
-function openBookings(extra: SQL | undefined) {
+/** Over: the pick-up (and the return journey) was before today in Amsterdam. */
+const past = sql<boolean>`(${q.pickupAt} is not null and greatest(${q.pickupAt}, ${q.returnAt}) < (now() at time zone 'Europe/Amsterdam')::date)`;
+
+/** The bookings the lists show: still to come, or in the last 30 days (the client, 29 Nov 2026: a past one vanished). */
+const LISTED_STATUSES: RequestStatus[] = [...OPEN_STATUSES, "completed"];
+const recentOrUpcoming = sql`(${q.pickupAt} is null or greatest(${q.pickupAt}, ${q.returnAt}) >= (now() at time zone 'Europe/Amsterdam')::date - 30)`;
+
+/**
+ * Up to 50 bookings matching `extra`: the ones to come first, soonest first, then the last 30 days, latest first (marked
+ * past). Cancelled ones are left out. Explicit columns: security notes never leave the server.
+ */
+function listedBookings(extra: SQL | undefined) {
   return db
-    .select({ id: q.id, reference: q.reference, name: q.name, entity: q.entity, pickupAt: q.pickupAt, status: q.status, extras: q.extras, closeProtection: q.closeProtection, companyId: q.protectionCompanyId })
+    .select({ id: q.id, reference: q.reference, name: q.name, entity: q.entity, pickupAt: q.pickupAt, status: q.status, extras: q.extras, closeProtection: q.closeProtection, companyId: q.protectionCompanyId, past })
     .from(q)
-    .where(and(inArray(q.status, OPEN_STATUSES), upcoming, extra))
-    .orderBy(sql`${q.pickupAt} asc nulls last`)
+    .where(and(inArray(q.status, LISTED_STATUSES), recentOrUpcoming, extra))
+    .orderBy(sql`${past} asc`, sql`case when ${past} then null else ${q.pickupAt} end asc nulls last`, sql`${q.pickupAt} desc`)
     .limit(50);
 }
 
@@ -69,8 +79,8 @@ async function Addons() {
   const [stock, suppliers, cpBookings, addonBookings, companies, companyLoad] = await Promise.all([
     db.select().from(schema.addonStock),
     db.select().from(schema.addonSuppliers).orderBy(asc(schema.addonSuppliers.name)),
-    openBookings(extraCondition("cp")),
-    openBookings(extraCondition("addons")),
+    listedBookings(extraCondition("cp")),
+    listedBookings(extraCondition("addons")),
     approver ? db.select().from(pc).orderBy(asc(pc.name)) : Promise.resolve([]),
     approver
       ? db.select({ id: q.protectionCompanyId, n: count() }).from(q).where(and(inArray(q.status, OPEN_STATUSES), upcoming, sql`${q.protectionCompanyId} is not null`)).groupBy(q.protectionCompanyId)
@@ -100,18 +110,19 @@ async function Addons() {
       />
       <BookingsCard
         title="Close protection bookings"
-        description="Upcoming bookings that asked for close protection, soonest first."
-        empty="No upcoming bookings with close protection."
+        description="Bookings that asked for close protection: the ones to come first, then the last 30 days."
+        empty="No bookings with close protection in the last 30 days or to come."
         rows={cpBookings.map((b) => ({
           ...b,
           detail: approver ? (b.companyId ? (companyName.get(b.companyId) ?? "—") : "No company yet") : null,
-          missing: approver && !b.companyId,
+          // A past booking without a company is history, not something to arrange
+          missing: approver && !b.companyId && !b.past,
         }))}
       />
       <BookingsCard
         title="Bookings with add-ons"
-        description="Upcoming bookings with in-car add-ons or the trailer, soonest first."
-        empty="No upcoming bookings with add-ons."
+        description="Bookings with in-car add-ons or the trailer: the ones to come first, then the last 30 days."
+        empty="No bookings with add-ons in the last 30 days or to come."
         rows={addonBookings.map((b) => ({ ...b, detail: addonsLine(b.extras), missing: false }))}
       />
       {approver ? (
@@ -132,7 +143,7 @@ function addonsLine(raw: unknown): string {
     .join(" · ");
 }
 
-type BookingRow = { id: string; reference: string; name: string; entity: string | null; pickupAt: string | null; status: RequestStatus; detail: string | null; missing: boolean };
+type BookingRow = { id: string; reference: string; name: string; entity: string | null; pickupAt: string | null; status: RequestStatus; detail: string | null; missing: boolean; past: boolean };
 
 function BookingsCard({ title, description, empty, rows }: { title: string; description: string; empty: string; rows: BookingRow[] }) {
   return (
@@ -152,14 +163,18 @@ function BookingsCard({ title, description, empty, rows }: { title: string; desc
             const pickup = b.pickupAt ? pickupParts(b.pickupAt) : null;
             return (
               <li key={b.id}>
-                <Link href={`/admin/requests/${b.id}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3 text-sm hover:bg-zinc-50">
-                  <span className="w-48 shrink-0 whitespace-nowrap tabular-nums text-zinc-900">{pickup ? `${pickup.date} · ${pickup.time}` : "No date"}</span>
+                <Link href={`/admin/requests/${b.id}`} title="Open the booking" className="group flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3 text-sm hover:bg-zinc-50">
+                  <span className={`w-48 shrink-0 whitespace-nowrap tabular-nums ${b.past ? "text-zinc-400" : "text-zinc-900"}`}>
+                    {pickup ? `${pickup.date} · ${pickup.time}` : "No date"}
+                    {b.past ? <span className="ml-2 rounded-full bg-zinc-100 px-1.5 py-px text-[10px] font-medium text-zinc-500">Past</span> : null}
+                  </span>
                   <span className="min-w-0 flex-1 truncate">
                     <span className="font-medium text-zinc-950">{b.entity || b.name}</span>
                     <span className="ml-2 font-mono text-[11px] text-zinc-400">{b.reference}</span>
                   </span>
                   {b.detail !== null ? <span className={`text-[13px] ${b.missing ? "font-medium text-red-700" : "text-zinc-600"}`}>{b.detail}</span> : null}
                   <StatusBadge status={b.status} />
+                  <span aria-hidden="true" className="text-zinc-300 group-hover:text-zinc-900">→</span>
                 </Link>
               </li>
             );
