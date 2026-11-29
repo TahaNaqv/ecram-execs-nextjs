@@ -2,12 +2,18 @@
 
 import { useState, useTransition } from "react";
 import { pushToast } from "../../../_components/action-feedback";
+import { formatCurrency } from "@/lib/pricing/rates";
+import { CLOSE_PROTECTION_VAT_BP, withVat } from "@/lib/payments/charges";
 import { btn, field, fieldLabel } from "../../../_components/ui";
 import { addCloseProtectionAction, cancelChargeAction } from "./charge-actions";
 
 export type ChargeRow = {
   id: string;
   description: string;
+  /** Excl. VAT, the VAT, and the total incl. VAT, formatted */
+  net: string;
+  vat: string;
+  vatRate: string;
   amount: string;
   billing: "balance" | "separate";
   status: "active" | "cancelled";
@@ -44,6 +50,10 @@ export function CloseProtectionCharges({
   const [credit, setCredit] = useState<string | null>(null);
   const [credited, setCredited] = useState(false);
   const [pending, start] = useTransition();
+  // What the customer will see: the typed amount plus 21% VAT (checked again on the server)
+  const typed = amount.trim().replace(/\s/g, "").replace(",", ".");
+  const net = /^\d{1,6}(\.\d{1,2})?$/.test(typed) ? Math.round(Number(typed) * 100) : null;
+  const preview = net && net >= 100 && net <= 10_000_000 ? { vat: withVat(net, CLOSE_PROTECTION_VAT_BP) - net, total: withVat(net, CLOSE_PROTECTION_VAT_BP) } : null;
 
   function add() {
     const data = new FormData();
@@ -83,7 +93,7 @@ export function CloseProtectionCharges({
             <li key={charge.id} className={`rounded-lg border px-3 py-2.5 text-sm ${charge.status === "cancelled" ? "border-zinc-100 text-zinc-400 line-through" : "border-zinc-200 text-zinc-800"}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium">
-                  {charge.description} · {charge.amount}
+                  {charge.description} · {charge.net} excl. VAT
                 </span>
                 {charge.status === "active" && (
                   <button type="button" disabled={pending} onClick={() => cancel(charge.id)} className={`${btn.base} ${btn.ghost} ${btn.sm} text-red-700`}>
@@ -91,6 +101,9 @@ export function CloseProtectionCharges({
                   </button>
                 )}
               </div>
+              <p className="m-0 mt-0.5 text-xs text-zinc-600 tabular-nums">
+                + {charge.vatRate}% VAT {charge.vat} = {charge.amount} incl. VAT
+              </p>
               {charge.status === "active" && (
                 <p className="m-0 mt-1 text-xs text-zinc-500 no-underline">
                   {charge.billing === "balance"
@@ -132,9 +145,14 @@ export function CloseProtectionCharges({
           <input value={description} maxLength={120} onChange={(event) => setDescription(event.target.value)} className={`${field} h-9`} />
         </label>
         <label className="flex min-w-0 flex-col gap-1">
-          <span className={fieldLabel}>Amount (€, incl. VAT)</span>
+          <span className={fieldLabel}>Amount (€, excl. VAT)</span>
           <input value={amount} inputMode="decimal" placeholder="450.00" onChange={(event) => setAmount(event.target.value)} className={`${field} h-9 max-w-40`} />
         </label>
+        {preview ? (
+          <p className="m-0 text-xs text-zinc-700 tabular-nums" aria-live="polite">
+            + {CLOSE_PROTECTION_VAT_BP / 100}% VAT {formatCurrency(preview.vat / 100)} = <span className="font-semibold">{formatCurrency(preview.total / 100)} incl. VAT</span>, as the customer sees it
+          </p>
+        ) : null}
       </div>
       <p className="m-0 text-xs text-zinc-500">
         {rideSoon

@@ -7,7 +7,7 @@ import type { RequestEventChange } from "@/lib/admin/events";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { mollieConfig } from "@/lib/mollie/config";
-import { chargeBilling } from "@/lib/payments/charges";
+import { CLOSE_PROTECTION_VAT_BP, chargeBilling } from "@/lib/payments/charges";
 import { balanceDueOn } from "@/lib/payments/schedule";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
 
@@ -26,7 +26,7 @@ const c = schema.bookingCharges;
 
 export type ChargeView = Pick<
   BookingCharge,
-  "id" | "description" | "amountCents" | "billing" | "status" | "acceptedAt" | "invoiceNumber" | "invoiceState" | "invoiceUrl" | "paidAt" | "lastError" | "createdAt"
+  "id" | "description" | "amountCents" | "vatBasisPoints" | "billing" | "status" | "acceptedAt" | "invoiceNumber" | "invoiceState" | "invoiceUrl" | "paidAt" | "lastError" | "createdAt"
 >;
 
 export async function chargesFor(requestId: string): Promise<ChargeView[]> {
@@ -35,6 +35,7 @@ export async function chargesFor(requestId: string): Promise<ChargeView[]> {
       id: c.id,
       description: c.description,
       amountCents: c.amountCents,
+      vatBasisPoints: c.vatBasisPoints,
       billing: c.billing,
       status: c.status,
       acceptedAt: c.acceptedAt,
@@ -87,6 +88,7 @@ async function paidCents(requestId: string): Promise<number> {
 
 export type AddResult = { ok: true; billing: "balance" | "separate" } | { error: string };
 
+/** `amountCents` includes the VAT (the team types it excl. VAT; the action adds the 21%). */
 export async function addCloseProtection(input: { requestId: string; amountCents: number; description: string; adminId: string; notify: boolean }): Promise<AddResult> {
   const paid = await paidCents(input.requestId);
   // Paid on its Moneybird invoice by other means (a bank transfer): nothing open there counts as paid in full
@@ -108,7 +110,7 @@ export async function addCloseProtection(input: { requestId: string; amountCents
     });
     const [charge] = await tx
       .insert(c)
-      .values({ requestId: r.id, kind: "close_protection", description: input.description, amountCents: input.amountCents, billing, createdBy: input.adminId })
+      .values({ requestId: r.id, kind: "close_protection", description: input.description, amountCents: input.amountCents, vatBasisPoints: CLOSE_PROTECTION_VAT_BP, billing, createdBy: input.adminId })
       .returning();
     const changes: RequestEventChange[] = [{ kind: "closeProtection", amount: euros(input.amountCents), billing }];
     const set: Partial<typeof q.$inferInsert> = { closeProtection: true, updatedAt: new Date() };

@@ -4,6 +4,7 @@ import { refresh } from "next/cache";
 import { can } from "@/lib/admin/access";
 import { addCloseProtection, cancelCharge } from "@/lib/admin/charges";
 import { requireAdmin } from "@/lib/auth/session";
+import { CLOSE_PROTECTION_VAT_BP, withVat } from "@/lib/payments/charges";
 
 const UUID = /^[0-9a-f-]{36}$/i;
 
@@ -14,9 +15,11 @@ export async function addCloseProtectionAction(formData: FormData): Promise<{ ok
   const requestId = String(formData.get("requestId") ?? "");
   if (!UUID.test(requestId)) return { error: "This booking could not be found." };
   const text = String(formData.get("amount") ?? "").trim().replace(/\s/g, "").replace(",", ".");
-  if (!/^\d{1,6}(\.\d{1,2})?$/.test(text)) return { error: "Enter the amount in euros, including VAT (for example 450 or 450.00)." };
-  const amountCents = Math.round(Number(text) * 100);
-  if (amountCents < 100 || amountCents > 10_000_000) return { error: "Enter an amount from €1 to €100,000." };
+  if (!/^\d{1,6}(\.\d{1,2})?$/.test(text)) return { error: "Enter the amount in euros, excluding VAT (for example 450 or 450.00)." };
+  // Typed excl. VAT (the client, 29 Nov 2026); the 21% is added here and the total incl. VAT is what is stored
+  const netCents = Math.round(Number(text) * 100);
+  if (netCents < 100 || netCents > 10_000_000) return { error: "Enter an amount from €1 to €100,000, excluding VAT." };
+  const amountCents = withVat(netCents, CLOSE_PROTECTION_VAT_BP);
   const description = String(formData.get("description") ?? "").trim().replace(/\s+/g, " ") || "Close protection";
   if (description.length > 120) return { error: "The description can be at most 120 characters." };
   const result = await addCloseProtection({ requestId, amountCents, description, adminId: admin.id, notify: formData.get("notify") === "on" });

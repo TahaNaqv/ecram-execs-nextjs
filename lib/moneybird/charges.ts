@@ -4,6 +4,7 @@ import { db, schema } from "@/lib/db";
 import { CORPORATE_TERM_DAYS, amsterdamToday } from "@/lib/admin/financials-shared";
 import { spokenLocale } from "@/lib/i18n/config";
 import { isCorporateBooking } from "@/lib/quotes/audience";
+import { vatSplit } from "@/lib/payments/charges";
 import { formatCurrency } from "@/lib/pricing/rates";
 import { centsFromMoney, invoiceWorkflows, moneybird, moneyFromCents, salesTaxRates, type MoneybirdSalesInvoice } from "./client";
 import { moneybirdConfig } from "./config";
@@ -20,6 +21,12 @@ import { INVOICE_MAIL } from "./words";
  */
 
 const c = schema.bookingCharges;
+
+/** The charge as typed excl. VAT, with its VAT and total (the invoice itself carries Moneybird's own breakdown). */
+function chargeAmount(charge: { amountCents: number; vatBasisPoints: number }, mail: (typeof INVOICE_MAIL)[keyof typeof INVOICE_MAIL]) {
+  const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
+  return mail.vatSplit(formatCurrency(netCents / 100), String(charge.vatBasisPoints / 100), formatCurrency(vatCents / 100), formatCurrency(charge.amountCents / 100));
+}
 
 export type ChargeResult = { status: "off" | "done" | "busy" | "failed" | "skipped"; error?: string };
 
@@ -122,7 +129,7 @@ export async function issueChargeInvoice(chargeId: string): Promise<ChargeResult
 
     const mail = INVOICE_MAIL[locale];
     const who = partner?.name || r.name;
-    const message = [mail.greeting(who), "", mail.intro, "", `${mail.reference}: ${r.reference}`, `${charge.description}: ${formatCurrency(charge.amountCents / 100)}`].join("\n");
+    const message = [mail.greeting(who), "", mail.intro, "", `${mail.reference}: ${r.reference}`, `${charge.description}: ${chargeAmount(charge, mail)}`].join("\n");
     const to = partner ? partner.invoiceEmail || partner.email : r.email;
     const sent = await send(inv, "Email", to, message);
     await db

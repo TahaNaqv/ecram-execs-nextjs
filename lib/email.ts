@@ -18,6 +18,7 @@ import { extrasLine, type ExtraNames } from "@/lib/pricing/extras";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { templateOverride, type TemplateKey } from "@/lib/admin/templates";
 import { mollieConfigured } from "@/lib/mollie/config";
+import { vatSplit } from "@/lib/payments/charges";
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -549,10 +550,22 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number) {
  * Close protection was added to the booking after it was made (lib/admin/charges.ts): the amount, and how it is collected,
  * with a link to the booking's page (where a card payment's customer agrees to it being added to the card charge).
  */
-export async function emailCloseProtection(q: QuoteRequest, charge: { amountCents: number; billing: "balance" | "separate" }, balanceOn: string | null) {
+export async function emailCloseProtection(
+  q: QuoteRequest,
+  charge: { amountCents: number; vatBasisPoints: number; billing: "balance" | "separate" },
+  balanceOn: string | null,
+) {
   if (!q.email) return false;
   const { email: t } = await getDictionary(spokenLocale(q.locale));
-  const amount = formatCurrency(charge.amountCents / 100);
+  // The amount the team typed excl. VAT, with the VAT under it and the total (the client, 29 Nov 2026)
+  const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
+  const cell = "padding:2px 0;font-family:Arial,sans-serif;font-size:14px";
+  const amounts = `
+      <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 16px">
+        <tr><td style="${cell};padding-right:24px">${esc(t.cpNet)}</td><td style="${cell};text-align:right">${esc(formatCurrency(netCents / 100))}</td></tr>
+        <tr><td style="${cell};padding-right:24px">${esc(interpolate(t.cpVat, { rate: String(charge.vatBasisPoints / 100) }))}</td><td style="${cell};text-align:right">${esc(formatCurrency(vatCents / 100))}</td></tr>
+        <tr><td style="${cell};padding-right:24px;border-top:1px solid #d4d4d8;font-weight:bold">${esc(t.cpTotal)}</td><td style="${cell};text-align:right;border-top:1px solid #d4d4d8;font-weight:bold">${esc(formatCurrency(charge.amountCents / 100))}</td></tr>
+      </table>`;
   const date = balanceOn
     ? new Intl.DateTimeFormat(q.locale === "nl" ? "nl-NL" : "en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${balanceOn}T12:00:00Z`))
     : null;
@@ -562,7 +575,8 @@ export async function emailCloseProtection(q: QuoteRequest, charge: { amountCent
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
-      <p>${esc(interpolate(t.cpIntro, { reference: q.reference, amount }))}</p>
+      <p>${esc(interpolate(t.cpIntro, { reference: q.reference }))}</p>
+      ${amounts}
       <p>${esc(how)}</p>
       ${link ? `<p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>` : ""}
       <p>${esc(t.signoff)}<br>Ecram Execs</p>

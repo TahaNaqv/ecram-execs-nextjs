@@ -50,6 +50,7 @@ import { asc } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { holdConflict } from "@/lib/fleet/availability";
 import { amsterdamDay, BALANCE_DAYS_BEFORE, balanceDueOn, daysBetween, leadNotice, rideDay } from "@/lib/payments/schedule";
+import { vatSplit } from "@/lib/payments/charges";
 import { chargesFor } from "@/lib/admin/charges";
 import { moneybirdConfigured } from "@/lib/moneybird/config";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
@@ -583,19 +584,25 @@ async function CloseProtectionSection({ requestId, pickupAt, confirmed }: { requ
       rideSoon={rideSoon}
       confirmed={confirmed}
       moneybird={moneybirdConfigured()}
-      charges={charges.map((charge) => ({
-        id: charge.id,
-        description: charge.description,
-        amount: formatCurrency(charge.amountCents / 100),
-        billing: charge.billing,
-        status: charge.status,
-        accepted: Boolean(charge.acceptedAt),
-        invoiceNumber: charge.invoiceNumber,
-        invoiceState: charge.invoiceState,
-        invoiceUrl: charge.invoiceUrl,
-        paid: Boolean(charge.paidAt),
-        lastError: charge.lastError,
-      }))}
+      charges={charges.map((charge) => {
+        const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
+        return {
+          id: charge.id,
+          description: charge.description,
+          net: formatCurrency(netCents / 100),
+          vat: formatCurrency(vatCents / 100),
+          vatRate: String(charge.vatBasisPoints / 100),
+          amount: formatCurrency(charge.amountCents / 100),
+          billing: charge.billing,
+          status: charge.status,
+          accepted: Boolean(charge.acceptedAt),
+          invoiceNumber: charge.invoiceNumber,
+          invoiceState: charge.invoiceState,
+          invoiceUrl: charge.invoiceUrl,
+          paid: Boolean(charge.paidAt),
+          lastError: charge.lastError,
+        };
+      })}
     />
   );
 }

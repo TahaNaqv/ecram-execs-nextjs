@@ -18,6 +18,7 @@ import { customerInvoices, payable } from "@/lib/moneybird/customer";
 import { moneybirdConfigured } from "@/lib/moneybird/config";
 import { openCheckoutFor, paymentView } from "@/lib/mollie/pay";
 import { chargesFor, chargesToAccept } from "@/lib/admin/charges";
+import { vatSplit } from "@/lib/payments/charges";
 import { balanceDueOn } from "@/lib/payments/schedule";
 import { GUEST_MESSAGEABLE } from "@/lib/quotes/constants";
 import { labelledRoute } from "@/lib/quotes/route-labels";
@@ -60,10 +61,15 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
   // Close protection added after booking: shown with how it is paid; a card payment's guest agrees to the card paying it
   const activeCharges = charges.filter((charge) => charge.status === "active");
   const balanceOn = balanceDueOn(booking.paymentPlan, booking.pickupAt);
+  // Close protection is typed excl. VAT (the client, 29 Nov 2026): shown as that amount with the 21% VAT under it
+  const vatLines = (charge: (typeof activeCharges)[number]) => {
+    const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
+    return { net: formatCents(netCents, locale), vat: formatCents(vatCents, locale), rate: String(charge.vatBasisPoints / 100), total: formatCents(charge.amountCents, locale) };
+  };
   const accept = chargesToAccept(booking, activeCharges).map((charge) => ({
     id: charge.id,
     text: interpolate(balanceOn ? t.cpAcceptTextOn : t.cpAcceptText, {
-      amount: formatCents(charge.amountCents, locale),
+      amount: interpolate(t.cpAmountShort, vatLines(charge)),
       date: balanceOn ? new Intl.DateTimeFormat(locale === "nl" ? "nl-NL" : "en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${balanceOn}T12:00:00Z`)) : "",
     }),
   }));
@@ -133,7 +139,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
     { label: t.labelPrice, value: price ?? "" },
     ...activeCharges.map((charge) => ({
       label: t.cpLabel,
-      value: interpolate(charge.billing === "balance" ? t.cpInTotal : t.cpSeparate, { amount: formatCents(charge.amountCents, locale) }),
+      value: `${interpolate(t.cpBreakdown, vatLines(charge))}\n${charge.billing === "balance" ? t.cpInTotal : t.cpSeparate}`,
     })),
   ].filter((f) => f.value);
 
