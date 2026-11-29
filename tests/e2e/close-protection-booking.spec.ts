@@ -38,6 +38,13 @@ async function stored(reference: string) {
   return { ...row, newsletter: contact?.status ?? null };
 }
 
+async function heardAbout(reference: string) {
+  const db = postgres(process.env.DATABASE_URL!, { prepare: false, max: 1 });
+  const [row] = await db`select hear_about from quote_requests where reference = ${reference}`;
+  await db.end();
+  return row?.hear_about ?? null;
+}
+
 // The client, 29 Nov 2026: close protection ticked when booking never reached the admin (nor did the newsletter tick)
 test("close protection and the newsletter tick reach the booking, and survive going back to the details", async ({ page }) => {
   test.slow();
@@ -70,4 +77,28 @@ test("close protection unticked after going back is not booked", async ({ page }
   await toReview(page);
   const reference = await send(page);
   await expect.poll(() => stored(reference), { timeout: 15_000 }).toEqual({ close_protection: false, marketing_consent: false, newsletter: null });
+});
+
+// The client, 29 Nov 2026: a choice in "How did you hear about us?" jumped back to "Choose one" (the form's draft save
+// re-rendered the select before its change event). selectOption fires input then change, as a person's pick does.
+test("how did you hear about us keeps the choice, and reaches the booking", async ({ page }) => {
+  test.slow();
+  await page.goto("/en");
+  await fillJourney(page, { from: "Schiphol Airport", to: "Hotel Des Indes, The Hague", at: nextYear("16-03", "09:00") });
+  await chooseCar(page, null);
+  await details(page, `hear-${Date.now()}@e2e.ecramexecs.test`);
+  const hear = page.getByLabel(t.hearAbout);
+  await hear.selectOption("google");
+  await expect(hear).toHaveValue("google");
+  await hear.selectOption("other");
+  await expect(hear).toHaveValue("other");
+  await page.getByPlaceholder(t.hearOtherDetail).fill("A friend at the golf club");
+  await toReview(page);
+  // Back to the details: still chosen
+  await page.getByRole("button", { name: t.back, exact: true }).click();
+  await expect(page.getByLabel(t.hearAbout)).toHaveValue("other");
+  await expect(page.getByPlaceholder(t.hearOtherDetail)).toHaveValue("A friend at the golf club");
+  await toReview(page);
+  const reference = await send(page);
+  await expect.poll(() => heardAbout(reference), { timeout: 15_000 }).toBe("other: A friend at the golf club");
 });

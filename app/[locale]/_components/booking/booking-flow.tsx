@@ -1205,7 +1205,17 @@ function DetailsStep({ headingRef, variant, trip, copy: t, locale, chosen, vehic
           {field("notes", t.notes, <textarea {...aria("notes")} name="notes" rows={3} maxLength={2000} defaultValue={typed("notes", defaults?.notes)} placeholder={t.notesPlaceholder} className={`${input} min-h-[64px] resize-y font-normal`} />)}
           {!portal && field("hearAbout", t.hearAbout, (
             <div className="flex flex-col gap-2">
-              <select {...aria("hearAbout")} name="hearAbout" value={hear} onChange={(event) => setHear(event.target.value)} className={`${input} cursor-pointer`}>
+              {/* Uncontrolled: the form's onInput saves a draft and re-renders before a select's change event, so a
+                  controlled value would be put back to "Choose one" (the client, 29 Nov 2026). `hear` only shows the
+                  "Other" box. */}
+              <select
+                {...aria("hearAbout")}
+                name="hearAbout"
+                defaultValue={hear}
+                onInput={(event) => setHear(event.currentTarget.value)}
+                onChange={(event) => setHear(event.target.value)}
+                className={`${input} cursor-pointer`}
+              >
                 <option value="">{t.hearAboutChoose}</option>
                 <option value="google">{t.hearGoogle}</option>
                 <option value="recommendation">{t.hearRecommendation}</option>
