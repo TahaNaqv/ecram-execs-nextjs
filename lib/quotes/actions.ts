@@ -60,6 +60,8 @@ const FIELDS = [
   "collection", "destination", "pickupAt", "service", "durationHours", "passengers", "luggage", "handLuggage", "flightNumber",
   "pickupPlaceId", "destinationPlaceId", "name", "email", "phoneCountry", "phone", "passengerName", "passengerPhoneCountry",
   "passengerPhone", "vehicle", "vehicles", "extras", "notes", "hearAbout", "locale", "entity", "entityKvk",
+  // The two tick boxes: without them here, close protection and newsletter consent were dropped (the client, 29 Nov 2026)
+  "closeProtection", "marketingConsent",
 ] as const;
 const RATE_LIMIT = { max: 5, windowMinutes: 15 };
 

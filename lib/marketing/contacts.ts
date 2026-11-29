@@ -32,7 +32,8 @@ export async function recordOptIn(input: { email: string; name?: string | null; 
       target: m.email,
       set: {
         status: sql`case when ${m.status} = 'suppressed' then ${m.status} else 'subscribed' end`,
-        consentedAt: sql`case when ${m.status} = 'suppressed' then ${m.consentedAt} else ${at} end`,
+        // A Date inside raw SQL is not something the driver can send: as text, cast (it made every opt-in fail)
+        consentedAt: sql`case when ${m.status} = 'suppressed' then ${m.consentedAt} else ${at.toISOString()}::timestamptz end`,
         unsubscribedAt: sql`case when ${m.status} = 'suppressed' then ${m.unsubscribedAt} else null end`,
         name: sql`coalesce(${m.name}, ${name})`,
         syncPending: sql`case when ${m.status} = 'suppressed' then ${m.syncPending} else true end`,

@@ -75,6 +75,8 @@ const DETAILS_FIELDS = ["name", "email", "phone", "phoneCountry", "passengerName
 export type DetailsEntry = { who: "me" | "other"; purpose: "business" | "private"; fields: [string, string][] };
 
 const PASSENGER_FIELDS = ["passengerName", "passengerPhone", "passengerPhoneCountry"];
+/** The details step's tick boxes (close protection, newsletter). */
+const TICK_BOXES = ["closeProtection", "marketingConsent"];
 const COMPANY_FIELDS = ["entity", "entityKvk"];
 
 export function sentFields(entry: DetailsEntry, _variant: "public" | "portal"): [string, string][] {
@@ -1005,6 +1007,8 @@ function DetailsStep({ headingRef, variant, trip, copy: t, locale, chosen, vehic
 
   const snapshot = (form: HTMLFormElement): DetailsEntry => {
     const fields = new Map(entered?.fields);
+    // A tick box that is not ticked sends nothing: forget its earlier "on", or unticking it would never count
+    for (const box of TICK_BOXES) fields.delete(box);
     for (const [k, v] of new FormData(form).entries()) fields.set(k, String(v));
     if (who === "me") for (const key of PASSENGER_FIELDS) fields.delete(key);
     if (purpose === "private") for (const key of COMPANY_FIELDS) fields.delete(key);
@@ -1214,12 +1218,12 @@ function DetailsStep({ headingRef, variant, trip, copy: t, locale, chosen, vehic
           ))}
           {!portal && (
             <label className="flex items-start gap-2 text-[13px] text-ink-800">
-              <input type="checkbox" name="marketingConsent" className="mt-1" />
+              <input type="checkbox" name="marketingConsent" defaultChecked={typed("marketingConsent") === "on"} className="mt-1" />
               <span>{t.marketingConsent}</span>
             </label>
           )}
           <label className="flex items-start gap-2 text-[13px] text-ink-800">
-            <input type="checkbox" name="closeProtection" className="mt-1" />
+            <input type="checkbox" name="closeProtection" defaultChecked={typed("closeProtection") === "on"} className="mt-1" />
             <span>{t.closeProtection}</span>
           </label>
 
