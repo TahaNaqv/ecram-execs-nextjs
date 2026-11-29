@@ -39,6 +39,8 @@ export async function generateMetadata(): Promise<Metadata> {
       description: d.meta.ogDescription,
       images: [{ url: "/assets/og-image-v5.jpg", width: 1200, height: 630, alt: d.meta.ogImageAlt }],
     },
+    // Meta Business domain verification (the client, 29 Nov 2026)
+    verification: { other: { "facebook-domain-verification": "85xypwwj4flpuling8op2pcayhuskh" } },
   };
 }
 
