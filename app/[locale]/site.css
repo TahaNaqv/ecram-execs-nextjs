@@ -59,6 +59,16 @@
   --font-sans: var(--font-manrope), sans-serif;
 }
 
+/* ---------- Native drop-down lists ----------
+   The browser draws a <select>'s list itself. On the navy theme the options inherited near-white text with no background,
+   so where the list is drawn white (Chrome and Edge on Windows) they were invisible and nothing could be picked (the
+   client, 29 Nov 2026). The options always get dark text on white, whatever the theme. Outside any layer, so it wins. */
+select option,
+select optgroup {
+  background-color: #ffffff;
+  color: #0a0a0b;
+}
+
 /* ---------- Colour theme ---------- */
 :root {
   --ec-black-rgb: 10, 10, 11;
