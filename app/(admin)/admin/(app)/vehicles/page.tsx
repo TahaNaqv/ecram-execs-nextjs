@@ -10,8 +10,8 @@ import { fleetBaseSetting } from "@/lib/fleet/base-store";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { FleetBaseCard } from "./base-card";
 import { ComingSoonCard } from "./coming-soon-card";
-import { comingSoon, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
-import { FLEET } from "@/lib/fleet/vehicles";
+import { catalogSoonModels, comingSoon, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
+
 
 export async function generateMetadata(): Promise<Metadata> {
   const { admin } = await adminDictionary();
@@ -45,7 +45,7 @@ async function VehiclesContent() {
       <h1 className="text-2xl font-semibold tracking-tight text-zinc-950">{t.title}</h1>
       <FleetBaseCard key={`${base.base?.address ?? ""}|${base.base?.placeId ?? ""}`} base={base.base} saved={saved} locale={me.locale} copy={admin.vehicles} />
       {/* Keyed on what is saved: after Save the form is rebuilt from the stored values (a form action resets its inputs) */}
-      <ComingSoonCard key={JSON.stringify(soon)} models={FLEET.map((vehicle) => ({ key: vehicle.key, name: vehicle.name, expected: soon[vehicle.key] ?? null }))} max={MAX_EXPECTED_LENGTH} copy={admin.vehicles} />
+      <ComingSoonCard key={JSON.stringify(soon)} models={catalogSoonModels(soon)} max={MAX_EXPECTED_LENGTH} copy={admin.vehicles} />
       <FleetComplianceSentinel
         vehicles={vehicles}
         services={services}

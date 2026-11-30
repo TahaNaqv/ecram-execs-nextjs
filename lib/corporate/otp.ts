@@ -9,8 +9,8 @@ export const MAX_ATTEMPTS = 5;
 // No wait while developing, so a code can be asked for again straight away; a minute in production
 export const RESEND_SECONDS = process.env.NODE_ENV === "production" ? 60 : 0;
 /** At most this many codes per visitor address in the window, and per contact per hour. */
-export const IP_LIMIT = { max: 3, windowMinutes: 15 };
-export const CONTACT_LIMIT = { max: 3, windowMinutes: 60 };
+export const IP_LIMIT = { max: 10, windowMinutes: 15 };
+export const CONTACT_LIMIT = { max: 5, windowMinutes: 60 };
 
 /** Failed sign-ins before the account pauses, and for how long. The pause is invisible to the visitor (see login). */
 export const LOGIN_LOCK = { max: 5, minutes: 15 };

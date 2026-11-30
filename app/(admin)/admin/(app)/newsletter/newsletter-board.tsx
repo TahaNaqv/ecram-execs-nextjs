@@ -39,24 +39,36 @@ export function NewsletterBoard({
   status,
   q,
   mailchimp,
+  page,
+  pages,
+  from,
+  to,
+  total,
 }: {
   contacts: ContactView[];
   counts: { subscribed: number; unsubscribed: number; suppressed: number; pending: number };
   status: ContactView["status"] | null;
   q: string;
   mailchimp: boolean;
+  page: number;
+  pages: number;
+  from: number;
+  to: number;
+  total: number;
 }) {
   const [adding, setAdding] = useState(false);
   const [confirm, setConfirm] = useState<{ contact: ContactView; to: "unsubscribed" | "suppressed" | "subscribed" | "delete" } | null>(null);
   const [pending, start] = useTransition();
   const closeAdd = useCallback(() => setAdding(false), []);
   const closeConfirm = useCallback(() => setConfirm(null), []);
-  const href = (next: { status?: string | null; q?: string }) => {
+  const href = (next: { status?: string | null; q?: string; page?: number }) => {
     const params = new URLSearchParams();
     const s = next.status === undefined ? status : next.status;
     if (s) params.set("status", s);
     const query = next.q === undefined ? q : next.q;
     if (query) params.set("q", query);
+    const nextPage = next.page === undefined ? page : next.page;
+    if (nextPage > 1) params.set("page", String(nextPage));
     const text = params.toString();
     return `/admin/newsletter${text ? `?${text}` : ""}`;
   };
@@ -175,6 +187,53 @@ export function NewsletterBoard({
             </table>
           </div>
         )}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 px-4 py-3 text-xs text-zinc-600">
+          <p className="m-0">
+            Showing <span className="font-medium tabular-nums text-zinc-900">{from}–{to}</span> of{" "}
+            <span className="font-medium tabular-nums text-zinc-900">{total}</span>
+          </p>
+          <div className="flex items-center gap-1">
+            <Link
+              href={href({ page: Math.max(1, page - 1) })}
+              aria-disabled={page <= 1}
+              className={`rounded-lg px-2.5 py-1.5 font-medium ring-1 ring-inset ${page <= 1 ? "pointer-events-none text-zinc-300 ring-zinc-100" : "text-zinc-800 ring-zinc-200 hover:bg-zinc-50"}`}
+            >
+              Previous
+            </Link>
+            {Array.from({ length: pages }, (_, i) => i + 1)
+              .filter((n) => n === 1 || n === pages || Math.abs(n - page) <= 1)
+              .reduce<number[]>((list, n, index, all) => {
+                if (index > 0 && n - all[index - 1]! > 1) list.push(-n);
+                list.push(n);
+                return list;
+              }, [])
+              .map((n) =>
+                n < 0 ? (
+                  <span key={`gap-${n}`} className="px-1 text-zinc-400">
+                    …
+                  </span>
+                ) : (
+                  <Link
+                    key={n}
+                    href={href({ page: n })}
+                    aria-current={n === page ? "page" : undefined}
+                    className={`min-w-8 rounded-lg px-2.5 py-1.5 text-center font-medium tabular-nums ring-1 ring-inset ${
+                      n === page ? "bg-zinc-950 text-white ring-zinc-950" : "text-zinc-800 ring-zinc-200 hover:bg-zinc-50"
+                    }`}
+                  >
+                    {n}
+                  </Link>
+                ),
+              )}
+            <Link
+              href={href({ page: Math.min(pages, page + 1) })}
+              aria-disabled={page >= pages}
+              className={`rounded-lg px-2.5 py-1.5 font-medium ring-1 ring-inset ${page >= pages ? "pointer-events-none text-zinc-300 ring-zinc-100" : "text-zinc-800 ring-zinc-200 hover:bg-zinc-50"}`}
+            >
+              Next
+            </Link>
+          </div>
+        </div>
       </Card>
 
       <AdminModal isOpen={adding} onClose={closeAdd} title="Add someone to the newsletter" subtitle="Only someone who asked you for it: their consent is recorded with today's date.">

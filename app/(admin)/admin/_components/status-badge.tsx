@@ -1,25 +1,18 @@
-import { APPLICATION_DOT, APPLICATION_STYLE, STATUS_DOT, STATUS_STYLE } from "@/lib/admin/format";
+import { APPLICATION_DOT, APPLICATION_STYLE } from "@/lib/admin/format";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import type { ApplicationStatus } from "@/lib/partners/criteria";
 import type { RequestStatus } from "@/lib/quotes/constants";
 import { isUrgent } from "@/lib/quotes/urgency";
+import { StatusChip } from "./status-chip";
 
 /**
  * Resolves the label itself rather than taking it as a prop: every caller is a Server
  * Component, and `adminDictionary()` is deduplicated per request, so this costs nothing.
+ * Client Components must use {@link StatusChip} with a label passed from the server instead.
  */
 export async function StatusBadge({ status, size = "sm" }: { status: RequestStatus; size?: "sm" | "md" }) {
   const { admin: t } = await adminDictionary();
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full font-medium ring-1 ring-inset ${
-        size === "md" ? "px-2.5 py-1 text-xs" : "px-2 py-0.5 text-xs"
-      } ${STATUS_STYLE[status]}`}
-    >
-      <span aria-hidden="true" className={`size-1.5 rounded-full ${STATUS_DOT[status]}`} />
-      {t.statuses[status]}
-    </span>
-  );
+  return <StatusChip status={status} label={t.statuses[status]} size={size} />;
 }
 
 export async function ApplicationBadge({ status, size = "sm" }: { status: ApplicationStatus; size?: "sm" | "md" }) {

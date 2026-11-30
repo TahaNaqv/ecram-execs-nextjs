@@ -14,6 +14,7 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import type { RequestStatus } from "@/lib/quotes/constants";
 import { FLEET } from "@/lib/fleet/vehicles";
 import { pushToast } from "../../_components/action-feedback";
+import { LIST_PAGE_SIZE, ListPagination, useListPage } from "../../_components/list-pagination";
 
 type HubCopy = Dictionary["admin"]["corporate"]["hub"];
 
@@ -103,11 +104,7 @@ export function CorporateDirectoryHub({
   const [isPending, startTransition] = useTransition();
   const [partners, setPartners] = useState<CorporatePartnerRow[]>(initialPartners);
   const [searchQuery, setSearchQuery] = useState("");
-  
-  // Pagination State (10 records per page)
-  const [currentPage, setCurrentPage] = useState(1);
-  const pageSize = 10;
-  
+
   // Selected partner for the right-side profile sidebar drawer
   const [selectedPartner, setSelectedPartner] = useState<CorporatePartnerRow | null>(null);
   
@@ -136,9 +133,7 @@ export function CorporateDirectoryHub({
     return matchesSearch;
   });
 
-  // Pagination calculation
-  const totalPages = Math.ceil(filteredPartners.length / pageSize) || 1;
-  const paginatedPartners = filteredPartners.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const { page, pages, from, to, total, slice: paginatedPartners, setPage } = useListPage(filteredPartners, LIST_PAGE_SIZE);
 
   const handleAddPartner = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -162,8 +157,8 @@ export function CorporateDirectoryHub({
         return;
       }
       setIsAddModalOpen(false);
-      pushToast("Partner saved!");
-      refreshOnce(router);
+      pushToast(res && "warning" in res && res.warning ? res.warning : "Partner saved. Verification email sent.");
+      refreshOnce(router, true);
     });
   };
 
@@ -221,7 +216,7 @@ export function CorporateDirectoryHub({
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
-                setCurrentPage(1); // Reset to page 1 on search
+                setPage(1);
               }}
               className="w-full bg-white border border-zinc-200 rounded-xl pl-9 pr-4 py-2.5 text-xs text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
             />
@@ -298,38 +293,16 @@ export function CorporateDirectoryHub({
           )}
         </div>
 
-        {/* Bottom Pagination & Summary Bar */}
-        <div className="p-4 sm:px-6 border-t border-zinc-100 bg-zinc-50/80 flex flex-wrap items-center justify-between gap-4 text-xs text-zinc-600">
-          <div>
-            {interpolate(copy.showing, { shown: paginatedPartners.length, total: filteredPartners.length })}
-          </div>
-
-          {/* Pagination Controls */}
-          {totalPages > 1 && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
-                disabled={currentPage === 1}
-                className="px-3 py-1.5 rounded-lg border border-zinc-200 bg-white font-medium text-zinc-800 transition hover:bg-zinc-50 disabled:opacity-40 cursor-pointer"
-              >
-                Previous
-              </button>
-              <span className="font-mono text-[11px]">
-                Page {currentPage} of {totalPages}
-              </span>
-              <button
-                type="button"
-                onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
-                disabled={currentPage === totalPages}
-                className="px-3 py-1.5 rounded-lg border border-zinc-200 bg-white font-medium text-zinc-800 transition hover:bg-zinc-50 disabled:opacity-40 cursor-pointer"
-              >
-                Next
-              </button>
-            </div>
-          )}
-
-        </div>
+        <ListPagination
+          page={page}
+          pages={pages}
+          from={from}
+          to={to}
+          total={total}
+          onPage={setPage}
+          pageSize={LIST_PAGE_SIZE}
+          noun={total === 1 ? "partner" : "partners"}
+        />
       </div>
 
       {/* --- RIGHT-SIDE PROFILE SIDEBAR DRAWER --- */}
@@ -821,6 +794,30 @@ export function CorporateDirectoryHub({
               </div>
 
               <div className="grid grid-cols-1 gap-3 border-t border-zinc-100 pt-3 sm:grid-cols-2">
+                <div>
+                  <label className="block font-medium text-zinc-700 mb-1">Password *</label>
+                  <input
+                    name="password"
+                    type="password"
+                    required
+                    minLength={12}
+                    autoComplete="new-password"
+                    placeholder="Min. 12 characters"
+                    className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-500">Uppercase, lowercase, number, and special character.</p>
+                </div>
+                <div>
+                  <label className="block font-medium text-zinc-700 mb-1">Confirm password *</label>
+                  <input
+                    name="confirmPassword"
+                    type="password"
+                    required
+                    minLength={12}
+                    autoComplete="new-password"
+                    className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
+                  />
+                </div>
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-zinc-700 mb-1">{copy.billingStreet}</label>
                   <input name="billingStreet" type="text" required maxLength={200} className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5" />

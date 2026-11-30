@@ -4,7 +4,10 @@ import { db } from "@/lib/db";
 import { corporateContacts, quoteRequests, requestEvents } from "@/lib/db/schema";
 import { eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { hashPassword } from "@/lib/auth/password";
 import { requireAdmin } from "@/lib/auth/session";
+import { sendAdminPartnerActivation } from "@/lib/corporate/codes";
+import { normalizePassword, PASSWORD_MAX, PASSWORD_MIN, passwordStrong } from "@/lib/corporate/validation";
 import { sendAccountDeleted } from "@/lib/email";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { digitsOnly, phoneLengthOk } from "@/lib/phone";
@@ -49,6 +52,17 @@ export async function addCorporatePartner(formData: FormData) {
   if (!/^[A-Z]{2}$/.test(billingCountry)) return { ok: false, error: "Country must be a two-letter code, such as NL." };
   if (vatRaw && !/^[A-Za-z0-9 .-]+$/.test(vatRaw)) return { ok: false, error: "Enter a valid VAT number, or leave it empty." };
   if (invoiceEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(invoiceEmail)) return { ok: false, error: "Enter a valid invoice email, or leave it empty." };
+  const password = normalizePassword(String(formData.get("password") ?? ""));
+  const confirmPassword = normalizePassword(String(formData.get("confirmPassword") ?? ""));
+  if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
+    return { ok: false, error: `Password must be between ${PASSWORD_MIN} and ${PASSWORD_MAX} characters.` };
+  }
+  if (!passwordStrong(password)) {
+    return { ok: false, error: "Password needs an uppercase letter, a lowercase letter, a number, and a special character." };
+  }
+  if (password !== confirmPassword) return { ok: false, error: "The two passwords do not match." };
+  if (password.toLowerCase() === email) return { ok: false, error: "The password cannot be the email address." };
+
   const vatNumber = vatRaw ? vatRaw.replace(/[\s.-]/g, "").toUpperCase() : null;
   const emailDomain = email.split("@")[1] || "corporate.nl";
   const duplicateEmail = "An account with this email address already exists. Please use a unique email.";
@@ -61,6 +75,7 @@ export async function addCorporatePartner(formData: FormData) {
   if (existing) return { ok: false, error: duplicateEmail };
 
   try {
+    const passwordHash = await hashPassword(password);
     const [inserted] = await db
       .insert(corporateContacts)
       .values({
@@ -77,10 +92,30 @@ export async function addCorporatePartner(formData: FormData) {
         billingCountry,
         vatNumber,
         invoiceEmail: invoiceEmail || null,
-        verifiedAt: new Date(),
+        passwordHash,
+        passwordSetAt: new Date(),
+        // Stays pending until the partner confirms the email with the activation code.
+        verifiedAt: null,
         source: "admin",
       })
       .returning();
+
+    const mailed = await sendAdminPartnerActivation({
+      id: inserted.id,
+      email: inserted.email,
+      locale: inserted.locale === "nl" ? "nl" : "en",
+      name: inserted.name,
+      position: inserted.position,
+    });
+    if (mailed !== "ok") {
+      console.error(`[corporate] partner ${inserted.id} saved but activation email failed (${mailed})`);
+      revalidatePath("/admin/corporate");
+      return {
+        ok: true,
+        id: inserted.id,
+        warning: "Partner saved, but the verification email could not be sent. Ask them to request a new code on the partner portal.",
+      };
+    }
 
     console.log(`🎉 Successfully registered corporate partner: ${companyName} (${inserted.id})`);
     revalidatePath("/admin/corporate");

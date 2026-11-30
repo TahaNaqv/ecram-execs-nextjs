@@ -4,7 +4,7 @@ import { formatTimestamp } from "@/lib/admin/format";
 import { requireArea } from "@/lib/auth/session";
 import { DEFAULT_LOCALE } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
-import { contactCounts, listContacts } from "@/lib/marketing/contacts";
+import { contactCounts, listContacts, NEWSLETTER_PAGE_SIZE } from "@/lib/marketing/contacts";
 import { mailchimpConnected } from "@/lib/marketing/mailchimp";
 import { siteConfig } from "@/lib/site-config";
 import { PageBody, PageHeader } from "../../_components/ui";
@@ -38,7 +38,11 @@ async function Newsletter({ searchParams }: Props) {
   const params = await searchParams;
   const status = STATUSES.find((value) => value === params.status) ?? undefined;
   const q = typeof params.q === "string" ? params.q.slice(0, 100) : "";
-  const [rows, counts] = await Promise.all([listContacts({ status, q }), contactCounts()]);
+  const rawPage = typeof params.page === "string" ? Number(params.page) : 1;
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+  const [{ rows, total }, counts] = await Promise.all([listContacts({ status, q, page }), contactCounts()]);
+  const pages = Math.max(1, Math.ceil(total / NEWSLETTER_PAGE_SIZE));
+  const safePage = Math.min(page, pages);
   const contacts: ContactView[] = rows.map((row) => ({
     id: row.id,
     email: row.email,
@@ -51,13 +55,26 @@ async function Newsletter({ searchParams }: Props) {
     syncPending: row.syncPending,
     syncError: row.syncError,
   }));
+  const from = total === 0 ? 0 : (safePage - 1) * NEWSLETTER_PAGE_SIZE + 1;
+  const to = Math.min(total, safePage * NEWSLETTER_PAGE_SIZE);
   return (
     <PageBody>
       <PageHeader
         title="Newsletter"
         description={`Everyone who agreed to receive news and offers. To be removed, a client emails ${siteConfig.contact.email}; mark them “Removed” here and they are never added again.`}
       />
-      <NewsletterBoard contacts={contacts} counts={counts} status={status ?? null} q={q} mailchimp={mailchimpConnected()} />
+      <NewsletterBoard
+        contacts={contacts}
+        counts={counts}
+        status={status ?? null}
+        q={q}
+        mailchimp={mailchimpConnected()}
+        page={safePage}
+        pages={pages}
+        from={from}
+        to={to}
+        total={total}
+      />
     </PageBody>
   );
 }

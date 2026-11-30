@@ -76,7 +76,13 @@ type CorporateMessages = Pick<
   | "passwordTooShort"
   | "passwordTooLong"
   | "passwordMismatch"
+  | "passwordWeak"
 >;
+
+/** Upper, lower, digit, and a non-alphanumeric character. */
+export function passwordStrong(value: string): boolean {
+  return /[A-Z]/.test(value) && /[a-z]/.test(value) && /\d/.test(value) && /[^A-Za-z0-9]/.test(value);
+}
 
 const email = (message: string) => z.string().trim().toLowerCase().max(200, message).pipe(z.email(message));
 
@@ -158,7 +164,8 @@ export const completeSchema = (c: CorporateMessages) =>
           z
             .string()
             .min(PASSWORD_MIN, interpolate(c.passwordTooShort, { min: PASSWORD_MIN }))
-            .max(PASSWORD_MAX, interpolate(c.passwordTooLong, { max: PASSWORD_MAX })),
+            .max(PASSWORD_MAX, interpolate(c.passwordTooLong, { max: PASSWORD_MAX }))
+            .refine(passwordStrong, c.passwordWeak),
         ),
       confirmPassword: z.string().transform(normalizePassword),
       locale: z.enum(LOCALES).catch("en"),

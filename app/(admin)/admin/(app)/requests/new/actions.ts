@@ -19,6 +19,7 @@ import { priceForRequest } from "@/lib/pricing/quote";
 import { asWait, MAX_STOPS } from "@/lib/quotes/stops";
 import { REQUEST_STATUSES } from "@/lib/quotes/constants";
 import { syncAfter } from "@/lib/moneybird/after";
+import { amsterdamWall, isBeforeLead } from "@/lib/time/amsterdam";
 
 export type NewBookingState = { error?: string; values?: Record<string, string>; createdId?: string };
 
@@ -36,7 +37,10 @@ const schemaFor = z.object({
   collection: z.string().trim().min(1, "Enter the collection point.").max(200),
   destination: z.string().trim().min(1, "Enter the destination.").max(200),
   stops: z.string().max(1200),
-  pickupAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "Enter the pick-up date and time."),
+  pickupAt: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "Enter the pick-up date and time.")
+    .refine((value) => !isBeforeLead(value, amsterdamWall()), "Bookings must be placed at least 2 hours in advance (Netherlands time)."),
   passengers: z.preprocess(blank, z.coerce.number().int().min(1).max(MAX_GROUP, "Enter a valid number of passengers.").optional()),
   luggage: z.preprocess(blank, z.coerce.number().int().min(0).max(MAX_GROUP_BAGS, "Enter a valid amount of luggage.").optional()),
   handLuggage: z.preprocess(blank, z.coerce.number().int().min(0).max(MAX_SMALL_BAGS, "Enter a valid amount of hand luggage.").optional()),

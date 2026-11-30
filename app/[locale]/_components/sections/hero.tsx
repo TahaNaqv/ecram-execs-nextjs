@@ -1,13 +1,20 @@
 import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
+import { bookingRules, leadMinutesFrom } from "@/lib/admin/booking-rules";
 import { currentLocale, getDict } from "@/lib/i18n/get-dictionary";
+import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { HeroJourneyBar, JourneyBar } from "../booking/journey-bar";
 import { AskConciergeLink } from "../concierge-launcher";
 
 export async function Hero() {
-  const [locale, d] = await Promise.all([currentLocale(), getDict()]);
+  const [locale, d, rules] = await Promise.all([currentLocale(), getDict(), bookingRules()]);
+  const leadMinutes = leadMinutesFrom(rules);
+  const leadError =
+    rules.minNoticeHours === 1
+      ? d.forms.quoteTooSoonOne
+      : interpolate(d.forms.quoteTooSoon, { hours: rules.minNoticeHours });
   // The background is clipped on its own. The section is not, so the booking calendar can sit above the floating buttons.
   return (
     <section className="keep-navy relative flex min-w-0 flex-col justify-center md:min-h-[720px] xl:min-h-[860px]" id="top">
@@ -44,6 +51,8 @@ export async function Hero() {
                 messages={d.forms}
                 tone="dark"
                 action={localizedPath("/book", locale)}
+                leadMinutes={leadMinutes}
+                leadError={leadError}
               />
             }
           >
@@ -54,6 +63,8 @@ export async function Hero() {
               messages={d.forms}
               tone="dark"
               action={localizedPath("/book", locale)}
+              leadMinutes={leadMinutes}
+              leadError={leadError}
             />
           </Suspense>
         </div>

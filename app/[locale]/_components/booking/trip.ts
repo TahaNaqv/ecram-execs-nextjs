@@ -5,7 +5,7 @@ import { curatedKind } from "@/lib/places/curated";
 import { isAirportKind, PLACE_KINDS, type PlaceKind } from "@/lib/places/types";
 import { cleanExtras, type ExtraPick, TRAILER_KEY } from "@/lib/pricing/extras";
 import { wallMinutes } from "@/lib/fleet/schedule";
-import { isBeyondHorizon, isPastWall } from "@/lib/time/amsterdam";
+import { isBeforeLead, isBeyondHorizon } from "@/lib/time/amsterdam";
 
 /**
  * The journey being booked, as the booking flow holds it between steps. The hero bar sends it to /book in the URL (so it
@@ -346,7 +346,7 @@ export function tripFields(trip: Trip, purpose: "business" | "private"): [string
 
 /** Which of the trip's fields are missing or wrong, by the action's field names, so the bar can mark them. */
 export type TripField = "collection" | "destination" | "consecutivePlace" | "pickupAt" | "durationHours" | "guests" | "flightNumber";
-export function tripProblems(trip: Trip, nowWallClock: string): TripField[] {
+export function tripProblems(trip: Trip, nowWallClock: string, leadMinutes?: number): TripField[] {
   const problems: TripField[] = [];
   if (!trip.from.text.trim()) problems.push("collection");
   if (trip.mode === "oneway" && !trip.to.text.trim()) problems.push("destination");
@@ -354,7 +354,7 @@ export function tripProblems(trip: Trip, nowWallClock: string): TripField[] {
   if (trip.mode === "oneway" && hasConsecutivePlaces(routeSequence(trip).map((item) => item.text))) problems.push("consecutivePlace");
   if (trip.mode === "hourly" && trip.hours === "") problems.push("durationHours");
   // Dutch wall-clock minutes, the same scale as the server. Parsing the text with `new Date` would use the browser's zone and reject a time that is still ahead in the Netherlands.
-  if (wallMinutes(trip.at) === null || isPastWall(trip.at, nowWallClock) || isBeyondHorizon(trip.at, nowWallClock)) problems.push("pickupAt");
+  if (wallMinutes(trip.at) === null || isBeforeLead(trip.at, nowWallClock, leadMinutes) || isBeyondHorizon(trip.at, nowWallClock)) problems.push("pickupAt");
   if (!trip.guestsSet) problems.push("guests");
   if (pickupAtAirport(trip) && trip.flight.trim() && !FLIGHT.test(trip.flight.trim().toUpperCase().replace(/\s+/g, " "))) problems.push("flightNumber");
   return problems;
@@ -362,4 +362,4 @@ export function tripProblems(trip: Trip, nowWallClock: string): TripField[] {
 
 /** "Schiphol → Hotel Des Indes" for the trip chip and summaries. */
 export const shortPlace = (p: Place) => p.text.split(",")[0].trim();
-export const isTripReady = (trip: Trip, nowWallClock: string) => tripProblems(trip, nowWallClock).length === 0;
+export const isTripReady = (trip: Trip, nowWallClock: string, leadMinutes?: number) => tripProblems(trip, nowWallClock, leadMinutes).length === 0;

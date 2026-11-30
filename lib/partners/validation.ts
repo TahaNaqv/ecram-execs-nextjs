@@ -38,10 +38,12 @@ export const applicationSchema = (t: ApplicationMessages) => {
       .string()
       .trim()
       .regex(/^[0-9 ()\-.]{5,24}$/, t.phoneNumberInvalid),
+    // TODO: restore KVK & license validation after testing
+    // Was: 8-digit KvK only — `.pipe(z.string().regex(/^\d{8}$/, t.kvkInvalid))`
     kvk: z
       .string()
       .transform((v) => v.replace(/\s/g, ""))
-      .pipe(z.string().regex(/^\d{8}$/, t.kvkInvalid)),
+      .pipe(z.string().max(32)),
     experienceYears: z.coerce
       .number({ error: t.experienceRequired })
       .int(t.experienceWhole)

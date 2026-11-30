@@ -293,7 +293,14 @@ export async function unavailableVehicleKeys(): Promise<ReadonlySet<string>> {
 export const forModel = (draft: Draft): Record<string, unknown> =>
   Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, typeof v === "string" && v.length > 300 ? `${v.slice(0, 300)}…` : v]));
 
-export function assess(draft: Draft, messages: QuoteMessages, locale: Locale, unavailable: ReadonlySet<string> = new Set(), names?: ExtraNames): Assessment {
+export function assess(
+  draft: Draft,
+  messages: QuoteMessages,
+  locale: Locale,
+  unavailable: ReadonlySet<string> = new Set(),
+  names?: ExtraNames,
+  leadMinutes?: number,
+): Assessment {
   const mode = draft.mode ?? "oneway";
   const missing: DraftKey[] = [];
   if (!draft.from) missing.push("from");
@@ -333,7 +340,7 @@ export function assess(draft: Draft, messages: QuoteMessages, locale: Locale, un
   // not given yet is "missing", which the model asks for in its own way.
   const values: Record<string, unknown> = {};
   for (const [k, v] of form) values[k] = v;
-  const parsed = quoteSchema(messages, (draft.stops ?? []).map((stop) => stop.place)).safeParse({
+  const parsed = quoteSchema(messages, (draft.stops ?? []).map((stop) => stop.place), leadMinutes).safeParse({
     ...values,
     passengers: values.passengers || undefined,
     vehicle: values.vehicle || undefined,

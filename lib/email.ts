@@ -19,6 +19,7 @@ import { fillTemplate } from "@/lib/admin/template-tags";
 import { templateOverride, type TemplateKey } from "@/lib/admin/templates";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { vatSplit } from "@/lib/payments/charges";
+import { leadNotice } from "@/lib/payments/schedule";
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -86,6 +87,32 @@ function teamPrice(p: Price) {
  * Where a customer follows their booking: a partner's portal page, or for a visitor with no account the private link
  * (lib/quotes/guest-link.ts), in the booking's language.
  */
+function bookedOn(q: QuoteRequest): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Amsterdam", year: "numeric", month: "2-digit", day: "2-digit" }).format(q.createdAt);
+}
+
+/** Payment wording for a confirmation, from the lead time fixed when the booking was made. */
+function confirmationPayment(q: QuoteRequest, t: EmailCopy): string {
+  const notice = leadNotice(q.pickupAt, bookedOn(q));
+  if (notice === "short") return t.statusPayShort;
+  if (notice === "long") return t.statusPayLong;
+  if (notice === "mid") return t.statusPayMid;
+  return t.statusPayNear;
+}
+
+function statusFollowUp(q: QuoteRequest, t: EmailCopy, kind: PartnerEmailKind | EnquiryEmailKind): string {
+  const href = customerLink(q);
+  if (kind === "contacted") return `<p>${esc(t.statusUnderReview)}</p>`;
+  if (kind === "confirmed") {
+    return `<p>${esc(confirmationPayment(q, t))}</p>${href ? `<p><a href="${esc(href)}">${esc(t.statusInvoiceLink)}</a></p>` : ""}`;
+  }
+  if (kind === "completed" && href) {
+    const receipt = `${href}${href.includes("?") ? "&" : "?"}receipt=1`;
+    return `<p><a href="${esc(receipt)}">${esc(t.statusReceiptLink)}</a></p>`;
+  }
+  return "";
+}
+
 function customerLink(q: QuoteRequest): string {
   if (q.corporateContactId) return `${process.env.SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", q.locale)}?ref=${encodeURIComponent(q.reference)}`;
   return guestUrl(q, q.locale);
@@ -236,6 +263,7 @@ export async function sendVerificationCode({
   locale,
   minutes,
   purpose,
+  activatePath,
 }: {
   email: string;
   name: string;
@@ -244,6 +272,8 @@ export async function sendVerificationCode({
   minutes: number;
   /** "signup" creates an account (or sets a new password for an address that has one); "reset" is a forgotten password. */
   purpose: "signup" | "reset";
+  /** Optional relative path for an admin-created partner activation link. */
+  activatePath?: string;
 }): Promise<boolean> {
   const isDev = process.env.NODE_ENV !== "production";
   if (isDev) {
@@ -251,12 +281,18 @@ export async function sendVerificationCode({
   }
 
   const { email: t } = await getDictionary(locale);
+  const { SITE_URL } = process.env;
+  const activateHref =
+    activatePath && SITE_URL
+      ? `${SITE_URL.replace(/\/$/, "")}${locale === "nl" ? "/nl" : "/en"}${activatePath.startsWith("/") ? activatePath : `/${activatePath}`}`
+      : "";
   const html = `
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: name.split(" ")[0] }))}</p>
       <p>${esc(purpose === "reset" ? t.resetIntro : t.codeIntro)}</p>
       <p style="font-family:Arial,sans-serif;font-size:32px;letter-spacing:10px;font-weight:bold;margin:20px 0">${esc(code)}</p>
+      ${activateHref ? `<p><a href="${esc(activateHref)}">${esc(activateHref)}</a></p>` : ""}
       <p style="color:#52525b">${esc(interpolate(t.codeExpiry, { minutes: String(minutes) }))}</p>
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
@@ -631,6 +667,7 @@ export async function emailPartnerBooking({
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: to.name.split(" ")[0] }))}</p>
       <p>${esc(interpolate(intro, values))}</p>
+      ${statusFollowUp(q, t, kind)}
       ${(kind === "reply" || kind === "contacted") && message ? `<blockquote style="margin:16px 0;padding:0 0 0 14px;border-left:3px solid #d4d4d8;color:#27272a">${esc(message).replace(/\n/g, "<br>")}</blockquote>` : ""}
       <p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
@@ -688,6 +725,7 @@ export async function emailEnquiryStatus({
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
       <p>${esc(fillTemplate(intro, values))}</p>
+      ${statusFollowUp(q, t, kind)}
       ${message ? `<blockquote style="margin:16px 0;padding:0 0 0 14px;border-left:3px solid #d4d4d8;color:#27272a">${esc(message).replace(/\n/g, "<br>")}</blockquote>` : ""}
       ${message ? `<p>${esc(t.enquiryReplyHere)}</p>` : ""}
       ${link ? `<p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>` : ""}

@@ -2,8 +2,11 @@ import "server-only";
 import { cacheLife, cacheTag } from "next/cache";
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { bagCapacity, FLEET, normalizeVehicleKey, VEHICLE_KEYS, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import { bagCapacity, FLEET, normalizeVehicleKey, UPCOMING, VEHICLE_KEYS, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import type { DayKind } from "@/lib/pricing/rates";
+
+/** Printed website models the admin can mark coming soon (bookable fleet + announced upcoming). */
+export const CATALOG_SOON_KEYS = [...VEHICLE_KEYS, ...UPCOMING.map((car) => car.key)] as const;
 
 /** Tagged so an admin edit can refresh the public fleet without rebuilding the site. */
 export const FLEET_CACHE_TAG = "fleet";
@@ -74,18 +77,35 @@ export type ComingSoon = Record<string, string>;
 export const COMING_SOON_KEY = "coming_soon";
 export const MAX_EXPECTED_LENGTH = 40;
 
-export const PRINTED_COMING_SOON: ComingSoon = Object.fromEntries(FLEET.flatMap((vehicle) => (vehicle.expected ? [[vehicle.key, vehicle.expected]] : [])));
+export const PRINTED_COMING_SOON: ComingSoon = Object.fromEntries([
+  ...FLEET.flatMap((vehicle) => (vehicle.expected ? [[vehicle.key, vehicle.expected]] : [])),
+  ...UPCOMING.map((vehicle) => [vehicle.key, vehicle.expected]),
+]);
 
-/** Only printed models, each with a short wording; anything else stored is ignored. */
+/** Printed models (fleet + upcoming), each with a short wording; anything else stored is ignored. */
 export function cleanComingSoon(value: unknown): ComingSoon {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const clean: ComingSoon = {};
+  const allowed = new Set<string>(CATALOG_SOON_KEYS);
   for (const [key, expected] of Object.entries(value as Record<string, unknown>)) {
-    if (!(VEHICLE_KEYS as readonly string[]).includes(key) || typeof expected !== "string") continue;
+    if (!allowed.has(key) || typeof expected !== "string") continue;
     const text = expected.trim().replace(/\s+/g, " ").slice(0, MAX_EXPECTED_LENGTH);
     if (text) clean[key] = text;
   }
   return clean;
+}
+
+/** Models shown on the Coming Soon admin card: bookable printed fleet plus announced upcoming cars. */
+export function catalogSoonModels(soon: ComingSoon): { key: string; name: string; expected: string | null; bookable: boolean }[] {
+  return [
+    ...FLEET.map((vehicle) => ({ key: vehicle.key, name: vehicle.name, expected: soon[vehicle.key] ?? null, bookable: true })),
+    ...UPCOMING.map((vehicle) => ({
+      key: vehicle.key,
+      name: vehicle.name,
+      expected: soon[vehicle.key] ?? vehicle.expected,
+      bookable: false,
+    })),
+  ];
 }
 
 async function readComingSoon(): Promise<ComingSoon> {

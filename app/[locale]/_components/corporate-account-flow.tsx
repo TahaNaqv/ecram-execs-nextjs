@@ -223,16 +223,21 @@ function RequestForm({
   onSent,
 }: HeadingRef & { mode: Mode; locale: Locale; copy: AccountFlowCopy; banner?: string; privacyHref: string; onSent: (email: string) => void }) {
   const [attempt, setAttempt] = useState(0);
+  const [cleared, setCleared] = useState<Partial<Record<string, true>>>({});
 
   const send = mode === "signup" ? requestCode : requestReset;
   const [state, action, pending] = useActionState<CorporateState, FormData>(async (prev, formData) => {
     const next = await send(prev, formData);
     if (next.status === "sent") onSent(next.email);
-    if (next.status === "error") setAttempt((n) => n + 1);
+    if (next.status === "error") {
+      setCleared({});
+      setAttempt((n) => n + 1);
+    }
     return next;
   }, { status: "idle" });
   const v = state.status === "error" ? state.values : {};
   const err = state.status === "error" ? state.fieldErrors : {};
+  const fieldError = (name: string) => (cleared[name] ? undefined : err[name as keyof typeof err]);
   const fieldInput = `${control} text-[16px] text-[#ffffff] caret-[#ffffff] placeholder:text-[14px] placeholder:text-zinc-400`;
 
   return (
@@ -296,15 +301,16 @@ function RequestForm({
               <input id="c-billingPostcode" name="billingPostcode" type="text" required maxLength={20} autoComplete="off" placeholder={t.phBillingPostcode}
                 defaultValue={v.billingPostcode} aria-invalid={!!err.billingPostcode} aria-describedby={err.billingPostcode ? "c-billingPostcode-error" : undefined} className={fieldInput} />
             </Field>
-            <Field idPrefix="c" label={t.labelBillingCity} name="billingCity" error={err.billingCity}>
+            <Field idPrefix="c" label={t.labelBillingCity} name="billingCity" error={fieldError("billingCity")}>
               <CityField
                 id="c-billingCity"
                 name="billingCity"
                 placeholder={t.phBillingCity}
                 defaultValue={v.billingCity}
-                invalid={!!err.billingCity}
-                describedBy={err.billingCity ? "c-billingCity-error" : undefined}
+                invalid={!!fieldError("billingCity")}
+                describedBy={fieldError("billingCity") ? "c-billingCity-error" : undefined}
                 className={fieldInput}
+                onValueChange={() => setCleared((current) => ({ ...current, billingCity: true }))}
               />
             </Field>
             <Field idPrefix="c" label={t.labelPhone} name="phone" error={err.phone} className="relative z-30 md:col-span-2">

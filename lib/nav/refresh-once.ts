@@ -10,7 +10,8 @@
  * Calls that arrive during the quiet window are coalesced into one refresh when it ends,
  * so a poll and a save both land without cancelling each other.
  */
-const QUIET_MS = 10_000;
+/** Short quiet window so polls and saves coalesce without stalling a page refresh. */
+const QUIET_MS = 1_500;
 let lastRefresh = 0;
 let pending: ReturnType<typeof setTimeout> | null = null;
 let pendingRouter: { refresh: () => void } | null = null;

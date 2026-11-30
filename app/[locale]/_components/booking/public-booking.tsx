@@ -44,6 +44,9 @@ type Props = {
   homeHref: string;
   /** Online payment is on: the booking is paid at booking */
   payOnline?: boolean;
+  /** Minutes of notice from Settings → Booking rules. */
+  leadMinutes?: number;
+  leadError?: string;
 };
 
 /**
@@ -59,7 +62,7 @@ export function PublicBooking(props: Props) {
   return <Run key={`${search}#${round}`} search={search} onAgain={() => setRound((r) => r + 1)} {...props} />;
 }
 
-function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, privacyHref, homeHref, payOnline }: Props & { search: string; onAgain: () => void }) {
+function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, privacyHref, homeHref, payOnline, leadMinutes, leadError }: Props & { search: string; onAgain: () => void }) {
   const router = useRouter();
   const [state, action, pending] = useActionState<QuoteFormState, FormData>(submitQuote, { status: "idle" });
   const trip = useMemo(() => tripFromParams(new URLSearchParams(search)), [search]);
@@ -170,6 +173,8 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
       submit={action}
       privacyHref={privacyHref}
       cancelHref={homeHref}
+      leadMinutes={leadMinutes}
+      leadError={leadError}
     />
   );
 }

@@ -1,5 +1,5 @@
 import { revalidatePath } from "next/cache";
-import { after, NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { can } from "@/lib/admin/access";
 import { setBookingStatus } from "@/lib/admin/approve";
@@ -17,7 +17,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!can(admin.role, admin.permissions, "bookings")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
-    const sendMail = Boolean(body.sendMail ?? false);
+    const sendMail = body.sendMail !== false;
     const parsedStatus = z.enum(ACTIVE_STATUSES).safeParse(body.status ?? "confirmed");
     if (!parsedStatus.success) return NextResponse.json({ error: "Unknown status" }, { status: 400 });
     const newStatus = parsedStatus.data;
@@ -38,13 +38,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         { status: 409 },
       );
     }
-    after(result.followUp);
+    const { emailed } = await result.followUp();
 
     revalidatePath("/admin/corporate");
     revalidatePath("/admin");
     if (result.request.corporateContactId) revalidatePath(`/admin/corporate/${result.request.corporateContactId}`);
-    // Nothing of the booking goes back: the callers only need to know it worked (security notes are restricted)
-    return NextResponse.json({ ok: true });
+    // emailed is true only when the mail service accepted the send; null when no mail was requested
+    return NextResponse.json({
+      ok: true,
+      emailed,
+      ...(emailed === false ? { warning: "Status saved, but the client email could not be sent." } : {}),
+    });
   } catch (err: unknown) {
     console.error("[authorise] failed", err);
     return NextResponse.json({ error: "Failed to authorise quote" }, { status: 500 });

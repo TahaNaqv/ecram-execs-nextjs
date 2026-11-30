@@ -31,10 +31,10 @@ import { HOURLY_DURATIONS } from "@/lib/quotes/constants";
 import { MAX_STOPS } from "@/lib/quotes/stops";
 import { adjacentPlaceTexts, carsCapacityProblem, involvesAirport, MAX_PER_CAR, normalizeTrip, samePlace, type Place, type Stop, type Trip } from "./trip";
 import { cleanPhoneInput } from "@/lib/phone";
-import { isPastWall } from "@/lib/time/amsterdam";
+import { isBeforeLead, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
 import { formatRouteSpan, spanFromPrice } from "@/lib/pricing/route-span";
 import { PriceBreakdown, segmentOf, tripPrice, tripWaitMinutes } from "./price";
-import { amsterdamDay, launchSchedule } from "@/lib/payments/schedule";
+import { amsterdamDay, launchSchedule, leadNotice } from "@/lib/payments/schedule";
 import { formatCents } from "@/lib/pricing/rates";
 
 type EditableSection = "contact" | "ride" | "vehicle" | null;
@@ -314,6 +314,8 @@ export function ReviewStep({
   onSend,
   payOnline = false,
   sentPayment = null,
+  leadMinutes = MIN_PICKUP_LEAD_MINUTES,
+  leadError,
 }: {
   /** Paid at booking (the client's rules of 15 Nov 2026): the button pays, and the schedule is spelled out */
   payOnline?: boolean;
@@ -341,6 +343,8 @@ export function ReviewStep({
   onSend: (quoted: ReturnType<typeof tripPrice>, shown: { plan: string; totalCents: number; payNow?: boolean } | null) => void;
   /** After Book and pay: this screen stays, Mollie is the other tab, and the button follows the payment. */
   sentPayment?: { reference: string; checkoutUrl: string | null; guestKey: string | null; popupBlocked?: boolean } | null;
+  leadMinutes?: number;
+  leadError?: string;
 }) {
   const uid = useId();
   const portal = variant === "portal";
@@ -472,7 +476,7 @@ export function ReviewStep({
     if (from && to && samePlace(from, to)) found.to = messages.samePlace;
     if (draftMode === "hourly" && draftHours === "") found.hours = t.durationPlaceholder;
     if (!draftAt.trim()) found.at = messages.pickupInvalid;
-    else if (isPastWall(draftAt.trim(), netherlandsNow())) found.at = messages.pickupPast;
+    else if (isBeforeLead(draftAt.trim(), netherlandsNow(), leadMinutes)) found.at = leadError ?? messages.pickupTooSoon;
     setFormErrors(found);
     if (Object.keys(found).length > 0) return;
     commitTrip({
@@ -653,6 +657,7 @@ export function ReviewStep({
   const price = tripPrice(trip, segment, drive?.seconds ?? null, drive?.meters ?? null);
   const timing = payOnline && price && price.total > 0 ? launchSchedule(trip.at, amsterdamDay(), price.total, price) : null;
   const payPlan = timing?.plan ?? null;
+  const payLead = leadNotice(trip.at, amsterdamDay());
   const upfront = timing && timing.upfrontCents > 0 ? timing.upfrontCents : null;
   const restCents = timing?.scheduledBalanceCents ?? 0;
   const restOn = timing?.scheduledBalanceDate ? timing.scheduledBalanceDate.toISOString().slice(0, 10) : null;
@@ -749,7 +754,7 @@ export function ReviewStep({
       <button
         type="button"
         onClick={onStart}
-        className="flex cursor-pointer items-center gap-1.5 rounded-full bg-ink-100 px-3 py-1 text-[12px] font-semibold text-ink-950 hover:bg-ink-200"
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border-0 bg-ink-100 px-3 py-1 text-[12px] font-semibold text-ink-950 appearance-none hover:bg-ink-200"
       >
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
           <path d="M4 20h4L19 9l-4-4L4 16z" />
@@ -1049,6 +1054,8 @@ export function ReviewStep({
                       defaultValue={draftAt}
                       onValueChange={setDraftAt}
                       invalid={Boolean(formErrors.at)}
+                      leadMinutes={leadMinutes}
+                      leadError={leadError ?? messages.pickupTooSoon}
                       tone="light"
                       size="md"
                       appearance="site"
@@ -1190,7 +1197,7 @@ export function ReviewStep({
               />
               {payPlan && (
                 <p className="m-0 mt-3 text-[13px] leading-snug text-ink-800">
-                  {payPlan === "C" ? t.payNoticeFull : t.payNoticeFee}
+                  {payLead === "short" ? t.payNoticeShort : payLead === "long" ? t.payNoticeAuto : payLead === "mid" ? t.payNoticeAdvance : t.payNoticeFull}
                 </p>
               )}
             </div>
@@ -1253,9 +1260,22 @@ export function ReviewStep({
             {upfront != null ? <p className="m-0 text-[14px] tabular-nums">{formatCents(upfront, locale)}</p> : null}
           </div>
         )}
-        <p aria-live="polite" className={result.message || payError || (sentPayment?.popupBlocked && !paid) ? "m-0 text-[13px] text-error" : "sr-only"}>
-          {result.message ?? payError ?? (sentPayment?.popupBlocked && !paid ? t.payLiveBlocked : !paid && sentPayment && !checkoutUrl ? t.payLiveMissing : "")}
-        </p>
+        {(() => {
+          const fieldNotes = [...new Set(Object.values(result.fieldErrors).filter(Boolean))];
+          const submitError =
+            [result.message, ...fieldNotes].filter((text, i, all) => text && all.indexOf(text) === i).join(" ") ||
+            payError ||
+            (sentPayment?.popupBlocked && !paid ? t.payLiveBlocked : !paid && sentPayment && !checkoutUrl ? t.payLiveMissing : "");
+          return (
+            <p
+              role={submitError ? "alert" : undefined}
+              aria-live="polite"
+              className={submitError ? "m-0 rounded-xl bg-[#fef3f2] px-4 py-3 text-[14px] text-[#7f1d1d]" : "sr-only"}
+            >
+              {submitError}
+            </p>
+          );
+        })()}
         <div className="mt-1 flex flex-wrap items-center justify-end gap-4">
           <div className="flex w-full gap-2.5 lg:w-auto">
             <button

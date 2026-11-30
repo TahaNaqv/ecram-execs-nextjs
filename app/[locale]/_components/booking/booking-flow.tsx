@@ -13,6 +13,8 @@ import { EXTRAS, extraName, TRAILER_KEY, TRAILER_SUITCASES } from "@/lib/pricing
 import { labelledRoute } from "@/lib/quotes/route-labels";
 import { cleanPhoneInput, PASTE_MAX } from "@/lib/phone";
 import { VehicleGallery, type GalleryCopy } from "../vehicle-gallery";
+import { isBeforeLead, isBeyondHorizon, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
+import { wallMinutes } from "@/lib/fleet/schedule";
 import { netherlandsNow, type AddOnsCopy, type BookingCopy, type TripMessages } from "./copy";
 import { guestsText, luggageLine, partyLine } from "./guests-picker";
 import { JourneyBar } from "./journey-bar";
@@ -24,7 +26,7 @@ import { CarMixPreview, convoySentence, previewCars, ReviewStep, RouteOutline, s
 import { buildReceiptPdf, downloadReceiptPdf } from "./receipt-pdf";
 import { bookingsSent } from "./sent";
 import { VehicleDetails, type FleetDictionary } from "./vehicle-details";
-import { holdPayTab } from "./pay-tab";
+import { dropPayTab, holdPayTab } from "./pay-tab";
 import { ExtrasStep } from "./extras-step";
 
 /** Collection, each intermediate stop, then destination. An hourly trip is the collection and the hours. */
@@ -105,6 +107,37 @@ export function clearBookingDraft(scope?: string) {
   } catch {
     // storage blocked: the in-memory reset still starts the wizard again
   }
+}
+
+/** Collection, destination, date, guests, luggage and the hourly/transfer shape. A new landing-page search replaces these. */
+function journeyCore(trip: Trip): string {
+  return [
+    trip.mode,
+    trip.from.text.trim(),
+    trip.to.text.trim(),
+    trip.at,
+    String(trip.hours),
+    String(trip.pax),
+    String(trip.bags),
+    trip.guestsSet ? "1" : "0",
+    trip.stops.map((stop) => `${stop.place.trim()}|${stop.wait}`).join(";"),
+  ].join("\n");
+}
+
+const searchSupplied = (trip: Trip) => Boolean(trip.from.text.trim() || trip.to.text.trim() || trip.at);
+
+/** Date, route or duration changed, so the quote (and the car step) has to be confirmed again. */
+function routeOrWhenChanged(before: Trip, after: Trip): boolean {
+  const place = (p: Trip["from"]) => p.text.trim();
+  const stops = (trip: Trip) => trip.stops.map((stop) => `${stop.place.trim()}|${stop.wait}`).join(";");
+  return (
+    before.mode !== after.mode ||
+    place(before.from) !== place(after.from) ||
+    place(before.to) !== place(after.to) ||
+    before.at !== after.at ||
+    String(before.hours) !== String(after.hours) ||
+    stops(before) !== stops(after)
+  );
 }
 
 const isTrip = (value: unknown): value is Trip => {
@@ -190,6 +223,8 @@ export function BookingFlow({
   payInNewTab = false,
   sentPayment = null,
   persistKey,
+  leadMinutes = MIN_PICKUP_LEAD_MINUTES,
+  leadError,
 }: {
   /** Online payment is on: the booking is paid at booking (the client's rules of 15 Nov 2026) */
   payOnline?: boolean;
@@ -221,6 +256,9 @@ export function BookingFlow({
   sentPayment?: { reference: string; checkoutUrl: string | null; guestKey: string | null; popupBlocked?: boolean } | null;
   /** Same key in both languages, so switching EN/NL keeps the trip the visitor already entered. */
   persistKey: string;
+  /** Minutes of notice from Settings → Booking rules. */
+  leadMinutes?: number;
+  leadError?: string;
 }) {
   // A model coming soon (the client, 27 Nov 2026: the VLE 300 until Q2 2027) is shown greyed out and never chosen,
   // recommended or carried in from a link
@@ -231,6 +269,8 @@ export function BookingFlow({
   const [draft, setDraft] = useState<Trip>(initialTrip);
   const [journeyEdit, setJourneyEdit] = useState(0);
   const [editingJourney, setEditingJourney] = useState(false);
+  const [returnTo, setReturnTo] = useState<BookingStep | null>(null);
+  const [carNotice, setCarNotice] = useState<string | null>(null);
   const [step, setStep] = useState<BookingStep>(initialStep);
   const [entered, setEntered] = useState<DetailsEntry | null>(null);
   const [details, setDetails] = useState<FleetVehicle | null>(null);
@@ -266,7 +306,16 @@ export function BookingFlow({
       return;
     }
     const saved = readDraft(persistKey);
-    if (saved) {
+    if (saved && searchSupplied(initialTrip) && journeyCore(saved.trip) !== journeyCore(initialTrip)) {
+      const fresh = { ...initialTrip, vehicle: "", cars: [], extras: [] };
+      setTrip(fresh);
+      setDraft(fresh);
+      setEntered(null);
+      setStep(initialStep);
+      setCarNotice(null);
+      setJourneyEdit((n) => n + 1);
+      focused.current = initialStep;
+    } else if (saved) {
       setTrip(saved.trip);
       setDraft(saved.draft);
       setEntered(saved.entered);
@@ -291,18 +340,27 @@ export function BookingFlow({
   const [answered, setAnswered] = useState(result.fieldErrors);
   if (answered !== result.fieldErrors) {
     setAnswered(result.fieldErrors);
-    if (errorKeys.some((k) => JOURNEY_FIELDS.includes(k))) setStep("journey");
-    else if (errorKeys.some((k) => CAR_FIELDS.includes(k))) setStep("car");
-    else if (errorKeys.some((k) => EXTRAS_FIELDS.includes(k))) setStep("extras");
-    else if (errorKeys.some((k) => DETAILS_FIELDS.includes(k))) setStep("details");
+    // Send for review must stay on Review when the server refuses: show the error there.
+    // Jumping earlier was wiping the review step and looking like an edit loop.
+    if (step !== "review" && errorKeys.length > 0) {
+      if (errorKeys.some((k) => JOURNEY_FIELDS.includes(k))) setStep("journey");
+      else if (errorKeys.some((k) => CAR_FIELDS.includes(k))) setStep("car");
+      else if (errorKeys.some((k) => EXTRAS_FIELDS.includes(k))) setStep("extras");
+      else if (errorKeys.some((k) => DETAILS_FIELDS.includes(k))) setStep("details");
+    }
   }
-  const journeyErrors = errorKeys.filter((k) => JOURNEY_FIELDS.includes(k)).map((k) => result.fieldErrors[k]);
+  const pickupLive = draft.at.trim();
+  const pickupOk = wallMinutes(pickupLive) !== null && !isBeforeLead(pickupLive, netherlandsNow(), leadMinutes) && !isBeyondHorizon(pickupLive, netherlandsNow());
+  const journeyErrors = errorKeys
+    .filter((k) => JOURNEY_FIELDS.includes(k) && !(k === "pickupAt" && pickupOk))
+    .map((k) => result.fieldErrors[k]);
 
   const chosen = vehicleByKey(trip.vehicle);
   const steps: [BookingStep, string][] = [["journey", t.stepJourney], ["car", t.stepCar], ["extras", t.stepExtras], ["details", t.stepDetails], ["review", t.stepReview]];
   const stepIndex = steps.findIndex(([s]) => s === step);
   const showJourney = () => {
     setDraft(trip);
+    setReturnTo(step === "journey" ? null : step);
     setJourneyEdit((n) => n + 1);
     setEditingJourney(true);
     go("journey");
@@ -317,16 +375,13 @@ export function BookingFlow({
     Boolean(trip.from?.text && (trip.to?.text || trip.hours !== ""));
 
   const handleCancelJourney = () => {
+    const origin = returnTo;
     setDraft(trip);
+    setReturnTo(null);
     setEditingJourney(false);
-    go("car");
+    setCarNotice(null);
+    go(origin && origin !== "journey" ? origin : "car");
   };
-
-  const tripLine = [
-    numberedStops(trip, t, true).join(" · "),
-    trip.at ? pretty(trip.at, locale) : "",
-    partyLine(t, trip.pax, trip.bags, trip.small),
-  ].filter(Boolean).join("  ·  ");
 
   if (!ready) return null;
 
@@ -334,25 +389,10 @@ export function BookingFlow({
     <div className="flex w-full flex-col gap-6">
       {notice && <p className="m-0 rounded-xl bg-ink-100 px-4 py-3 text-[14px] text-ink-800">{notice}</p>}
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-        {(step === "car" || step === "extras" || step === "details" || step === "review") && (
-          <button
-            type="button"
-            onClick={() => showJourney()}
-            className="flex min-h-12 w-full min-w-0 cursor-pointer items-center gap-3 rounded-full border border-solid border-ink-225 bg-white py-1.5 pr-1.5 pl-4 text-left text-[14px] font-medium text-ink-950 hover:border-ink-950 sm:w-auto sm:max-w-[calc(100%-20rem)] sm:pl-5"
-          >
-            <span className="min-w-0 flex-1 truncate">{tripLine}</span>
-            <span className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-ink-100 px-3.5 text-[13px] font-semibold">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                <path d="M4 20h4L19 9l-4-4L4 16z" />
-              </svg>
-              {t.edit}
-            </span>
-          </button>
-        )}
+      <div className="flex flex-col gap-3">
         <ol
           aria-label={t.progress}
-          className={`m-0 grid list-none grid-cols-5 gap-2 p-0 text-[12px] text-ink-600 sm:gap-3 ${step === "car" || step === "extras" || step === "details" || step === "review" ? "w-full sm:ml-auto sm:w-[20rem] sm:shrink-0" : "w-full"}`}
+          className="m-0 grid w-full list-none grid-cols-5 gap-2 p-0 text-[12px] text-ink-600 sm:gap-3"
         >
           {steps.map(([s, label], i) => (
             <li key={s} aria-current={s === step ? "step" : undefined} className={`flex min-w-0 flex-col gap-1.5 ${s === step ? "ee-mark font-semibold text-ink-950" : ""}`}>
@@ -384,12 +424,32 @@ export function BookingFlow({
               tone="light"
               layout="stacked"
               initial={draft}
+              leadMinutes={leadMinutes}
+              leadError={leadError}
               cancelHref={canCancelToCar ? undefined : cancelHref}
               onCancel={canCancelToCar ? handleCancelJourney : undefined}
               onTripChange={setDraft}
               onDone={(next) => {
+                const origin = returnTo;
+                const requote = routeOrWhenChanged(trip, next);
+                const chosenCars = next.cars.length > 0 ? next.cars : next.vehicle && next.vehicle !== "advise" ? [{ key: next.vehicle, count: 1 }] : [];
+                const fit = carsCapacityProblem(chosenCars, next.pax, next.bags);
+                const capacity = fit.passengers || fit.luggage;
                 setTrip(next);
+                setDraft(next);
+                setReturnTo(null);
                 setEditingJourney(false);
+                if (origin && origin !== "journey" && (requote || capacity)) {
+                  setCarNotice(capacity && !requote ? t.carNoticeCapacity : t.carNoticeRequote);
+                  go("car");
+                  return;
+                }
+                if (origin && origin !== "journey" && origin !== "car") {
+                  setCarNotice(null);
+                  go(origin);
+                  return;
+                }
+                setCarNotice(null);
                 go("car");
               }}
             />
@@ -408,6 +468,7 @@ export function BookingFlow({
           soon={soonCars}
           copy={t}
           error={result.fieldErrors.vehicle}
+          notice={carNotice}
           onDetails={setDetails}
           onCars={(key, count) => setTrip((current) => {
             const next = withCarCount(current, key, count);
@@ -438,6 +499,7 @@ export function BookingFlow({
               }
             }
             setTrip(next);
+            setCarNotice(null);
             go("extras");
           }}
         />
@@ -503,6 +565,8 @@ export function BookingFlow({
           vehicles={vehicles}
           messages={messages}
           dateTimeCopy={dateTimeCopy}
+          leadMinutes={leadMinutes}
+          leadError={leadError}
           onUpdateTrip={(next) => {
             setTrip(next);
             setDraft(next);
@@ -513,21 +577,26 @@ export function BookingFlow({
           sentPayment={sentPayment}
           onSend={(quoted, shown) => {
             if (sealedHref && sealed.current !== sealedHref) return;
-            // Still inside the click: the only moment a browser lets this page open Mollie's tab
-            if (payInNewTab && shown?.payNow) holdPayTab(t.payTabOpening);
-            rememberRideReceipt(buildRideReceipt({ trip, entered, booker, quoted, copy: t, addOns, locale }));
-            const data = new FormData();
-            for (const [k, v] of sentFields(entered, variant)) data.append(k, v);
-            for (const [k, v] of tripFields(trip, entered.purpose)) data.append(k, v);
-            data.set("locale", locale);
-            // Only reached with the terms ticked: the server records the agreement with the payment at booking, if the
-            // plan and total it works out are the ones shown here
-            data.set("consent", "1");
-            if (shown) {
-              data.set("consentPlan", shown.plan);
-              data.set("consentTotal", String(shown.totalCents));
+            try {
+              // Still inside the click: the only moment a browser lets this page open Mollie's tab
+              if (payInNewTab && shown?.payNow) holdPayTab(t.payTabOpening);
+              rememberRideReceipt(buildRideReceipt({ trip, entered, booker, quoted, copy: t, addOns, locale }));
+              const data = new FormData();
+              for (const [k, v] of sentFields(entered, variant)) data.append(k, v);
+              for (const [k, v] of tripFields(trip, entered.purpose)) data.append(k, v);
+              data.set("locale", locale);
+              // Only reached with the terms ticked: the server records the agreement with the payment at booking, if the
+              // plan and total it works out are the ones shown here
+              data.set("consent", "1");
+              if (shown) {
+                data.set("consentPlan", shown.plan);
+                data.set("consentTotal", String(shown.totalCents));
+              }
+              startTransition(() => submit(data));
+            } catch (err) {
+              console.error("[booking] send for review failed before submit", err);
+              dropPayTab();
             }
-            startTransition(() => submit(data));
           }}
         />
       )}
@@ -573,7 +642,7 @@ function withoutCars(trip: Trip, notBookable: OfferedVehicle[]): Trip {
   return { ...trip, vehicle: blocked(trip.vehicle) ? "" : trip.vehicle, cars: trip.cars.filter((car) => !blocked(car.key)) };
 }
 
-function CarStep({ headingRef, trip, segment, locale, vehicles, soon, copy: t, names, error, onDetails, onCars, onAdvise, onTrailer, onBack, onNext }: {
+function CarStep({ headingRef, trip, segment, locale, vehicles, soon, copy: t, names, error, notice, onDetails, onCars, onAdvise, onTrailer, onBack, onNext }: {
   headingRef: React.RefObject<HTMLHeadingElement | null>;
   trip: Trip;
   /** The add-ons' words: the luggage trailer is offered here too, beside the cars */
@@ -586,6 +655,7 @@ function CarStep({ headingRef, trip, segment, locale, vehicles, soon, copy: t, n
   soon: OfferedVehicle[];
   copy: BookingCopy;
   error?: string;
+  notice?: string | null;
   onDetails: (v: FleetVehicle) => void;
   onCars: (key: string, count: number) => void;
   onAdvise: () => void;
@@ -812,6 +882,11 @@ function CarStep({ headingRef, trip, segment, locale, vehicles, soon, copy: t, n
         <p className="m-0 mt-2 text-[13px] text-ink-600">{rateNote}</p>
       )}
       <p className="m-0 mt-2 text-[13px] text-ink-600">{t.carsSeveral}</p>
+      {notice && (
+        <p role="status" className="m-0 mt-4 inline-flex max-w-full rounded-full bg-[#fef3c7] px-3 py-1.5 text-[13px] font-medium text-[#92400e]">
+          {notice}
+        </p>
+      )}
       <ul aria-labelledby="booking-car" className="m-0 mt-6 grid list-none grid-cols-1 gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
         {[...offeredCars].sort((a, b) => Number(b.vehicle.key === recommendation?.key) - Number(a.vehicle.key === recommendation?.key)).map(card)}
         {soon.flatMap((offer) => {
@@ -859,13 +934,13 @@ function CarStep({ headingRef, trip, segment, locale, vehicles, soon, copy: t, n
             </li>,
           ];
         })}
-        <li>
+        <li className="col-span-full">
           {/* We choose the car. The car we would book is marked on its own card above */}
           <button
             type="button"
             aria-pressed={advise}
             onClick={onAdvise}
-            className={`flex h-full min-h-[200px] w-full cursor-pointer flex-col justify-between gap-4 rounded-2xl text-left text-ink-950 ${
+            className={`box-border flex min-h-[160px] w-full cursor-pointer flex-col justify-between gap-4 rounded-2xl text-left text-ink-950 sm:min-h-[180px] sm:flex-row sm:items-center ${
               advise ? "border-2 border-solid border-ink-950 bg-white p-[21px]" : "border border-dashed border-ink-400 bg-transparent p-[22px] hover:border-ink-950"
             }`}
           >
@@ -931,7 +1006,7 @@ function CarStep({ headingRef, trip, segment, locale, vehicles, soon, copy: t, n
           {fitMessage ?? error}
         </p>
       )}
-      <div className="sticky bottom-0 z-10 mt-8 -mx-5 border-t border-solid border-ink-150 bg-white/95 px-5 pt-3.5 pb-[calc(14px+env(safe-area-inset-bottom,0px))] backdrop-blur md:-mx-6 md:px-6">
+      <div className="sticky bottom-0 z-10 mt-8 box-border border-t border-solid border-ink-150 bg-white/95 pt-3.5 pb-[calc(14px+env(safe-area-inset-bottom,0px))] backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <ul className="m-0 hidden list-none flex-wrap gap-x-5 gap-y-1.5 p-0 text-[13px] text-ink-700 md:flex">
             {[t.includedElectric, t.includedArrivals, t.includedWaiting].map((item) => (

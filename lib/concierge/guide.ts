@@ -1,3 +1,4 @@
+import type { BookingRules } from "@/lib/admin/booking-rules";
 import { CODE_MINUTES } from "@/lib/corporate/otp";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { MAX_PER_EXTRA } from "@/lib/pricing/extras";
@@ -26,7 +27,7 @@ const PAY_AT_BOOKING =
 const PAY_AFTER_APPROVAL =
   "Payment comes after approval: the details follow once the booking is approved. There is no payment before the booking manager has reviewed it.";
 
-export function siteGuide(dict: Dictionary): string {
+export function siteGuide(dict: Dictionary, rules?: BookingRules): string {
   const payNow = mollieConfigured();
   const line7Paid =
     "7. What follows: the visitor lands on their booking's page, and gets an email with a link back to it. A booking made 180 days or more ahead is confirmed automatically, and the service fee is charged then. Every other booking is reviewed by hand by the booking manager, who confirms it before any charge, or opens a conversation on that page to discuss it (for example to offer other cars).";
@@ -35,13 +36,24 @@ export function siteGuide(dict: Dictionary): string {
   const c = dict.corporatePartner;
   const hours = `${HOURLY_DURATIONS[0]} to ${HOURLY_DURATIONS[HOURLY_DURATIONS.length - 1]}`;
   const waits = STOP_WAITS.filter((minutes) => minutes > 0).join(", ");
+  const noticeHours = rules?.minNoticeHours ?? 2;
+  const waitingMinutes = rules?.waitingMinutes ?? 15;
+  const cancellationHours = rules?.cancellationHours ?? 24;
+  const noticeLine =
+    noticeHours <= 0
+      ? "Pick-ups may be booked with no minimum notice (Netherlands time)."
+      : noticeHours === 1
+        ? "Pick-ups need at least 1 hour's notice (Netherlands time)."
+        : `Pick-ups need at least ${noticeHours} hours' notice (Netherlands time).`;
 
   return `HOW THIS WEBSITE WORKS
 Use this to guide visitors step by step. Only mention steps, buttons and pages listed here, and name buttons exactly as written in quotation marks.
 
+Booking rules (from Settings): ${noticeLine} About ${waitingMinutes} minutes of waiting at pickup are included. Cancellations are free until ${cancellationHours} hours before pickup unless the team says otherwise.
+
 Booking a ride (no account needed):
 1. On the home page a floating booking widget sits over the hero. It asks for ${quote(b.from)}, ${quote(b.to)}, ${quote(b.when)} and ${quote(b.guests)}, then the visitor presses ${quote(b.continue)}. That opens the booking page. There are five steps: ${quote(b.stepJourney)}, ${quote(b.stepCar)}, ${quote(b.stepExtras)}, ${quote(b.stepDetails)} and ${quote(b.stepReview)}.
-2. ${b.stepJourney}: choose ${quote(b.modeOneWay)} or ${quote(b.modeHourly)}. For one way enter where from and where to (an address, airport or hotel; suggestions appear while typing), the date and time (not in the past, up to two years ahead), and the guests and luggage (passengers including the visitor, and large suitcases). For by the hour there is no destination: the chauffeur is "as directed" for ${hours} hours. A return journey can be added to either. For one way trips up to ${MAX_STOPS} stops on the way can be added, each with a waiting time (${waits} minutes, or none). For airport pick-ups there is a field for the flight number, so the team can follow the flight. A party is one car, at most ${MAX_PASSENGERS} passengers, ${MAX_BAGS} large suitcases and ${MAX_SMALL_BAGS} small bags (hand luggage and backpacks). Two places in a row cannot be the same, though the trip may come back to an earlier place after a different stop (Home, then Office, then Home). The chosen car has to seat the party and take the large suitcases. Small bags ride in the cabin and do not decide the car.
+2. ${b.stepJourney}: choose ${quote(b.modeOneWay)} or ${quote(b.modeHourly)}. For one way enter where from and where to (an address, airport or hotel; suggestions appear while typing), the date and time (${noticeLine.toLowerCase()} not further than two years ahead), and the guests and luggage (passengers including the visitor, and large suitcases). For by the hour there is no destination: the chauffeur is "as directed" for ${hours} hours. A return journey can be added to either. For one way trips up to ${MAX_STOPS} stops on the way can be added, each with a waiting time (${waits} minutes, or none). For airport pick-ups there is a field for the flight number, so the team can follow the flight. A party is one car, at most ${MAX_PASSENGERS} passengers, ${MAX_BAGS} large suitcases and ${MAX_SMALL_BAGS} small bags (hand luggage and backpacks). Two places in a row cannot be the same, though the trip may come back to an earlier place after a different stop (Home, then Office, then Home). The chosen car has to seat the party and take the large suitcases. Small bags ride in the cabin and do not decide the car.
 3. ${b.stepCar}: optional. All of the cars are shown with photos and details, and how many each seats. ${quote(b.noPreference)} lets the team choose the best fit and the price uses that car.
 4. ${b.stepExtras}: optional. The visitor can add ${quote(dict.addOns.champagne)}, ${quote(dict.addOns.chocolates)} (${quote(dict.addOns.chocolatesClassic)} or ${quote(dict.addOns.chocolatesDairyFree)}), ${quote(dict.addOns.flowers)} and ${quote(dict.addOns.newspapers)}, up to ${MAX_PER_EXTRA} of each. The price lists each one, then the VAT and the service fee.
 5. ${b.stepDetails}: full name, email, mobile number with country code, whether the visitor is travelling or booking for someone else (then the passenger's name and mobile number), for one way trips that do not involve an airport whether the trip is business or private, and an optional note for the chauffeur (for example a child seat or bulky luggage).

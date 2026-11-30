@@ -160,9 +160,9 @@ export function AutoPricingGateway({
           ...(status === "cancelled" ? { sendCancellationEmail: true } : {}),
         }),
       });
-      let data: { error?: unknown; warning?: unknown } = {};
+      let data: { error?: unknown; warning?: unknown; emailed?: boolean | null } = {};
       try {
-        data = (await res.json()) as { error?: unknown; warning?: unknown };
+        data = (await res.json()) as { error?: unknown; warning?: unknown; emailed?: boolean | null };
       } catch {
         data = {};
       }
@@ -174,14 +174,16 @@ export function AutoPricingGateway({
       }
 
       try {
-        refreshOnce(router);
+        refreshOnce(router, true);
       } catch (refreshError) {
         console.error("[notify] page refresh failed", refreshError);
       }
-      if (data.warning || data.error) {
-        showNotice("The client was notified, with a note. Check the server logs for the email result.", true);
-      } else {
+      if (data.emailed === true) {
         showNotice(status === "cancelled" ? "Cancellation email dispatched." : "The client was notified.", true);
+      } else if (data.emailed === false || data.warning) {
+        showNotice(typeof data.warning === "string" ? data.warning : "Status saved, but the client email could not be sent.", false);
+      } else {
+        showNotice("Status saved.", true);
       }
     } catch (err) {
       console.error("Resend Mail Dispatch Error:", err);

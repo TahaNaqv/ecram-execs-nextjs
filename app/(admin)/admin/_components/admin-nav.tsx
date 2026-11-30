@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { lockScroll, unlockScroll } from "@/lib/ui/scroll-lock";
 import {
   BriefcaseIcon,
   CarIcon,
@@ -171,10 +172,10 @@ export function AdminChrome({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpenOn(null);
     document.addEventListener("keydown", onKey);
-    document.documentElement.style.overflow = "hidden";
+    lockScroll();
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.documentElement.style.overflow = "";
+      unlockScroll();
     };
   }, [open]);
 

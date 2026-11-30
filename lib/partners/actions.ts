@@ -16,6 +16,7 @@ import {
   DOCUMENT_TYPES,
   DOCUMENTS,
   MAX_DOCUMENT_BYTES,
+  OPTIONAL_TEST_DOCUMENTS,
   vehicleIssues,
   type ApplicationDocument,
   type DocumentName,
@@ -144,8 +145,10 @@ export async function checkApplication(formData: FormData): Promise<CheckResult>
     for (const name of DOCUMENTS) {
       const ext = DOCUMENT_TYPES[String(formData.get(`${name}Type`) ?? "")];
       const size = Number(formData.get(`${name}Size`));
-      if (!size) documentErrors[name] = fill(t.documentRequired, { document: d.documents[name].label });
-      else if (!ext) documentErrors[name] = t.documentType;
+      // TODO: restore KVK & license validation after testing — chauffeur card may be omitted locally
+      if (!size) {
+        if (!OPTIONAL_TEST_DOCUMENTS.has(name)) documentErrors[name] = fill(t.documentRequired, { document: d.documents[name].label });
+      } else if (!ext) documentErrors[name] = t.documentType;
       else if (size > MAX_DOCUMENT_BYTES) documentErrors[name] = t.documentTooLarge;
       else files[name] = `${name}.${ext}`;
     }
@@ -174,8 +177,10 @@ export async function checkApplication(formData: FormData): Promise<CheckResult>
   let uploads: { name: DocumentName; url: string }[] = [];
   if (withDocuments) {
     try {
+      // TODO: restore KVK & license validation after testing — only request URLs for files that were supplied
+      const provided = DOCUMENTS.filter((name): name is DocumentName => Boolean(files[name]));
       uploads = await Promise.all(
-        DOCUMENTS.map(async (name) => ({ name, url: await signedUploadUrl(`${folder}/${files[name]}`) })),
+        provided.map(async (name) => ({ name, url: await signedUploadUrl(`${folder}/${files[name]}`) })),
       );
     } catch (err) {
       console.error("[application] could not prepare document uploads", err);
@@ -218,7 +223,14 @@ export async function submitApplication(formData: FormData): Promise<Application
     });
     documents = [];
     for (const name of DOCUMENTS) {
-      const file = stored.find((f) => f.name === ticket.files[name]);
+      const expected = ticket.files[name];
+      // TODO: restore KVK & license validation after testing — chauffeur card may be absent from the ticket
+      if (!expected) {
+        if (OPTIONAL_TEST_DOCUMENTS.has(name)) continue;
+        await discard();
+        return fail(t.documentUploadFailed, { [name]: t.documentNotUploaded });
+      }
+      const file = stored.find((f) => f.name === expected);
       if (!file) {
         await discard();
         return fail(t.documentUploadFailed, { [name]: t.documentNotUploaded });

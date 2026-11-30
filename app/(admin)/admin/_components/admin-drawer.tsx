@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { lockScroll, unlockScroll } from "@/lib/ui/scroll-lock";
 import { XIcon } from "./icons";
 
 export function AdminDrawer({
@@ -22,11 +23,11 @@ export function AdminDrawer({
       if (e.key === "Escape") onClose();
     };
     if (isOpen) {
-      document.body.style.overflow = "hidden";
+      lockScroll();
       window.addEventListener("keydown", handleKeyDown);
     }
     return () => {
-      document.body.style.overflow = "unset";
+      if (isOpen) unlockScroll();
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [isOpen, onClose]);

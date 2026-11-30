@@ -24,6 +24,11 @@ export async function bookingRules(): Promise<BookingRules> {
   };
 }
 
+/** Minutes of notice for calendars and Zod, from the hours setting. */
+export function leadMinutesFrom(rules: BookingRules): number {
+  return Math.max(0, rules.minNoticeHours) * 60;
+}
+
 function numberOr(value: unknown, fallback: number) {
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? n : fallback;

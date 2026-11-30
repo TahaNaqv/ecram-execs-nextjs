@@ -2,7 +2,9 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { amsterdamParts } from "@/lib/time/amsterdam";
+import { amsterdamParts, hour24From12, MIN_PICKUP_LEAD_MINUTES, validateNLBookingLeadTime } from "@/lib/time/amsterdam";
+
+const LEAD_ERROR = "Bookings must be placed at least 2 hours in advance (Netherlands time).";
 
 export type DateTimeCopy = Record<
   "placeholder" | "open" | "dialog" | "prevMonth" | "nextMonth" | "hour" | "minute" | "period" | "done" | "today" | "clear" | "selected",
@@ -16,7 +18,6 @@ const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 const daysIn = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 const sameDay = (a: Day | null, b: Day | null) => !!a && !!b && a.y === b.y && a.m === b.m && a.d === b.d;
 const dayKey = (day: Day) => `${pad(day.y, 4)}-${pad(day.m)}-${pad(day.d)}`;
-const before = (a: Day, b: Day) => dayKey(a) < dayKey(b);
 const shift = (day: Day, days: number): Day => {
   const t = new Date(Date.UTC(day.y, day.m - 1, day.d + days));
   return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() };
@@ -31,10 +32,7 @@ const nowInNetherlands = (): { day: Day; time: Time } => {
   const p = amsterdamParts();
   return { day: { y: p.y, m: p.m, d: p.d }, time: { h: p.h, min: p.min } };
 };
-const earlierTime = (a: Time, b: Time) => a.h < b.h || (a.h === b.h && a.min < b.min);
-const hour24 = (h12: number, period: "AM" | "PM") => (h12 % 12) + (period === "PM" ? 12 : 0);
-
-const to12 = (h: number) => ({ h12: h % 12 || 12, period: h >= 12 ? "PM" : "AM" });
+const to12 = (h: number) => ({ h12: h % 12 || 12, period: (h >= 12 ? "PM" : "AM") as "AM" | "PM" });
 const display = (day: Day, time: Time) => {
   const { h12, period } = to12(time.h);
   return `${pad(day.d)}-${pad(day.m)}-${pad(day.y, 4)} ${h12}:${pad(time.min)} ${period}`;
@@ -89,6 +87,9 @@ export function DateTimeField({
   onValueChange,
   defaultOpen = false,
   onDone,
+  /** Minutes after now in the Netherlands that cannot be chosen. Booking pick-ups use two hours. */
+  leadMinutes = MIN_PICKUP_LEAD_MINUTES,
+  leadError = LEAD_ERROR,
 }: {
   id: string;
   name?: string;
@@ -113,6 +114,9 @@ export function DateTimeField({
   defaultOpen?: boolean;
   /** Called with the date and time when the visitor presses Done in the calendar. */
   onDone?: (value: string) => void;
+  leadMinutes?: number;
+  /** Shown in the calendar footer when the chosen time is inside the lead window. */
+  leadError?: string;
 }) {
   const initial = useMemo(() => parseDateTime(defaultValue ?? ""), [defaultValue]);
   const [day, setDay] = useState<Day | null>(initial?.day ?? null);
@@ -133,6 +137,7 @@ export function DateTimeField({
   // Opened by `defaultOpen` (the answer to a question in the chat) rather than by the visitor
   const openedByItself = useRef(false);
   const dialogId = useId();
+  const leadErrorId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   // Nudge left only when a left-aligned card would leave the screen, and cap its height to the room below the field.
   const [fit, setFit] = useState<{ top: number; left: number; width: number; maxH: number } | null>(null);
@@ -145,7 +150,7 @@ export function DateTimeField({
     const now = nowInNetherlands();
     setToday(now.day);
     setClock(now.time);
-    const start = day && !before(day, now.day) ? day : now.day;
+    const start = day ?? now.day;
     setView({ y: start.y, m: start.m });
     if (!timeChosen.current && !day) setTime(now.time);
     // The chosen day on this first paint is the one to measure. Later edits go through openPicker.
@@ -199,8 +204,7 @@ export function DateTimeField({
     // No time chosen yet and no day either: the lists show the time it is now. With a day chosen the time already shown in
     // the box stays, or the value submitted would drift away from what the visitor can see.
     if (!timeChosen.current && !day) setTime(clockNow);
-    // The chosen day, or today when none is chosen (or the chosen one is already past): the calendar opens on it
-    const start = day && !before(day, now) ? day : now;
+    const start = day ?? now;
     setView({ y: start.y, m: start.m });
     setActive(start);
     focusGrid.current = focus;
@@ -301,7 +305,6 @@ export function DateTimeField({
   }, [open, active, view]);
 
   const moveTo = (target: Day) => {
-    if (today && before(target, today)) return;
     setActive(target);
     setView({ y: target.y, m: target.m });
     focusGrid.current = true;
@@ -332,27 +335,24 @@ export function DateTimeField({
   while (cells.length % 7) cells.push(null);
   const weeks = Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7));
   const minutes = Array.from({ length: 60 }, (_, i) => i);
-  const canGoBack = !today || before({ y: today.y, m: today.m, d: 1 }, { ...view, d: 1 });
-  const period = time.h >= 12 ? "PM" : "AM";
-  const hour12 = time.h % 12 || 12;
-  // Past means earlier today in the Netherlands. A later day keeps every hour, including ones that have already passed today.
-  const onToday = !!day && !!today && !!clock && sameDay(day, today);
-  const timeIsPast = (h: number, min: number) => !!clock && onToday && earlierTime({ h, min }, clock);
+  const period = to12(time.h).period;
+  const hour12 = to12(time.h).h12;
+  /**
+   * 12 AM is 00:00 and 11 AM is 11:00, judged against the Dutch clock on this click.
+   * An empty string means the selection is at least two hours ahead.
+   */
+  const calendarError = (() => {
+    if (!day || !timeChosen.current || leadMinutes <= 0) return "";
+    const result = validateNLBookingLeadTime(day, hour12, time.min, period, iso(nowInNetherlands().day, nowInNetherlands().time), leadMinutes);
+    return result.isValid ? "" : leadError;
+  })();
   const setHour12 = (h12: number) => {
-    const h = hour24(h12, period);
-    const live = nowInNetherlands();
-    if (day && sameDay(day, live.day) && h < live.time.h) return;
-    const min = day && sameDay(day, live.day) && h === live.time.h && time.min < live.time.min ? live.time.min : time.min;
     timeChosen.current = true;
-    commit(day, { h, min });
+    commit(day, { h: hour24From12(h12, period), min: time.min });
   };
   const setPeriod = (next: "AM" | "PM") => {
-    const h = hour24(time.h % 12 || 12, next);
-    const live = nowInNetherlands();
-    if (day && sameDay(day, live.day) && h < live.time.h) return;
-    const min = day && sameDay(day, live.day) && h === live.time.h && time.min < live.time.min ? live.time.min : time.min;
     timeChosen.current = true;
-    commit(day, { h, min });
+    commit(day, { h: hour24From12(hour12, next), min: time.min });
   };
   const applyToday = () => {
     const now = nowInNetherlands();
@@ -363,6 +363,7 @@ export function DateTimeField({
     setView({ y: now.day.y, m: now.day.m });
     setActive(now.day);
   };
+  const selectedTooSoon = calendarError !== "";
 
   const admin = appearance === "admin";
   const navBtn = admin
@@ -381,6 +382,7 @@ export function DateTimeField({
     }`;
 
   return (
+    <div className="flex w-full min-w-0 flex-col">
     <div
       ref={root}
       className={`${fillCell && !open ? "" : "relative"} ${open ? "z-50" : ""} flex w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 ${boxClassName ?? ""}`}
@@ -411,8 +413,8 @@ export function DateTimeField({
         autoComplete="off"
         value={text}
         placeholder={copy.placeholder}
-        aria-invalid={invalid}
-        aria-describedby={describedBy}
+        aria-invalid={invalid || selectedTooSoon || undefined}
+        aria-describedby={[describedBy, open && calendarError ? leadErrorId : ""].filter(Boolean).join(" ") || undefined}
         aria-haspopup={allowTyping ? undefined : "dialog"}
         aria-expanded={allowTyping ? undefined : open}
         aria-controls={!allowTyping && open ? dialogId : undefined}
@@ -472,7 +474,7 @@ export function DateTimeField({
                   {months.format(new Date(Date.UTC(view.y, view.m - 1, 1)))}
                 </span>
                 <span className="flex shrink-0 items-center">
-                  <button type="button" aria-label={copy.prevMonth} disabled={!canGoBack} onClick={() => setView((v) => addMonths(v.y, v.m, -1))} className={navBtn}>
+                  <button type="button" aria-label={copy.prevMonth} onClick={() => setView((v) => addMonths(v.y, v.m, -1))} className={navBtn}>
                     <Chevron dir="up" />
                   </button>
                   <button type="button" aria-label={copy.nextMonth} onClick={() => setView((v) => addMonths(v.y, v.m, 1))} className={navBtn}>
@@ -496,14 +498,12 @@ export function DateTimeField({
                       {week.map((n, j) => {
                         if (n === null) return <td key={j} />;
                         const cell: Day = { y: view.y, m: view.m, d: n };
-                        const past = !!today && before(cell, today);
                         const chosen = sameDay(cell, day);
                         return (
                           <td key={j} className="p-0">
                             <button
                               type="button"
                               data-day={dayKey(cell)}
-                              disabled={past}
                               aria-pressed={chosen}
                               aria-label={longDate.format(new Date(Date.UTC(cell.y, cell.m - 1, cell.d)))}
                               tabIndex={sameDay(cell, active) ? 0 : -1}
@@ -512,10 +512,8 @@ export function DateTimeField({
                                 setToday(live.day);
                                 setClock(live.time);
                                 setActive(cell);
-                                // Choosing today keeps a later hour and lifts an earlier one up to the current minute
-                                const next = sameDay(cell, live.day) && earlierTime(time, live.time) ? live.time : time;
-                                if (next.h !== time.h || next.min !== time.min) timeChosen.current = true;
-                                commit(cell, next);
+                                timeChosen.current = true;
+                                commit(cell, time);
                               }}
                               className={`mx-auto grid size-8 max-w-full cursor-pointer place-items-center rounded-md border-0 p-0 text-[13px] tabular-nums disabled:cursor-not-allowed ${
                                 admin
@@ -542,9 +540,8 @@ export function DateTimeField({
                 {Array.from({ length: 12 }, (_, i) => {
                   const h12 = i + 1;
                   const selected = hour12 === h12;
-                  const past = timeIsPast(hour24(h12, period), 59);
                   return (
-                    <button key={h12} type="button" role="option" data-time-part="hour" data-value={h12} aria-selected={selected} disabled={past} onClick={() => setHour12(h12)} className={optionCls(selected)}>
+                    <button key={h12} type="button" role="option" data-time-part="hour" data-value={h12} aria-selected={selected} onClick={() => setHour12(h12)} className={optionCls(selected)}>
                       {pad(h12)}
                     </button>
                   );
@@ -553,7 +550,6 @@ export function DateTimeField({
               <div role="listbox" aria-label={copy.minute} className={column}>
                 {minutes.map((m) => {
                   const selected = time.min === m;
-                  const past = timeIsPast(time.h, m);
                   return (
                     <button
                       key={m}
@@ -562,9 +558,7 @@ export function DateTimeField({
                       data-time-part="minute"
                       data-value={m}
                       aria-selected={selected}
-                      disabled={past}
                       onClick={() => {
-                        if (timeIsPast(time.h, m)) return;
                         timeChosen.current = true;
                         commit(day, { ...time, min: m });
                       }}
@@ -578,10 +572,8 @@ export function DateTimeField({
               <div role="listbox" aria-label={copy.period} className={column}>
                 {(["AM", "PM"] as const).map((p) => {
                   const selected = period === p;
-                  // AM is entirely in the past once the Dutch clock is in the afternoon. PM always still has a later hour, until 23:59.
-                  const past = onToday && !!clock && p === "AM" && clock.h >= 12;
                   return (
-                    <button key={p} type="button" role="option" data-time-part="period" data-value={p} aria-selected={selected} disabled={past} onClick={() => setPeriod(p)} className={optionCls(selected)}>
+                    <button key={p} type="button" role="option" data-time-part="period" data-value={p} aria-selected={selected} onClick={() => setPeriod(p)} className={optionCls(selected)}>
                       {p.toLowerCase()}
                     </button>
                   );
@@ -605,6 +597,11 @@ export function DateTimeField({
               {copy.today}
             </button>
           </div>
+          {calendarError && (
+            <p id={leadErrorId} role="alert" className={`m-0 mt-2 text-[12px] leading-snug ${admin ? "text-[#b42318]" : "text-[#ffb4ab]"}`}>
+              {calendarError}
+            </p>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -622,6 +619,7 @@ export function DateTimeField({
         </div>,
         document.body,
       )}
+    </div>
     </div>
   );
 }

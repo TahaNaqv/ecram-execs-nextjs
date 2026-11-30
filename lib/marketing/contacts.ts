@@ -106,19 +106,27 @@ export async function syncPending(limit = 200): Promise<{ synced: number; failed
   return { synced, failed: rows.length - synced };
 }
 
-export async function listContacts(filter: { status?: MarketingContact["status"]; q?: string }, limit = 500): Promise<MarketingContact[]> {
+export const NEWSLETTER_PAGE_SIZE = 10;
+
+export async function listContacts(
+  filter: { status?: MarketingContact["status"]; q?: string; page?: number },
+  limit = NEWSLETTER_PAGE_SIZE,
+): Promise<{ rows: MarketingContact[]; total: number }> {
   const needle = filter.q?.trim().replace(/[%_\\]/g, "");
-  return db
+  const where = and(
+    filter.status ? eq(m.status, filter.status) : undefined,
+    needle ? or(ilike(m.email, `%${needle}%`), ilike(m.name, `%${needle}%`)) : undefined,
+  );
+  const page = Math.max(1, filter.page ?? 1);
+  const [{ total }] = await db.select({ total: count() }).from(m).where(where);
+  const rows = await db
     .select()
     .from(m)
-    .where(
-      and(
-        filter.status ? eq(m.status, filter.status) : undefined,
-        needle ? or(ilike(m.email, `%${needle}%`), ilike(m.name, `%${needle}%`)) : undefined,
-      ),
-    )
+    .where(where)
     .orderBy(desc(m.updatedAt))
-    .limit(limit);
+    .limit(limit)
+    .offset((page - 1) * limit);
+  return { rows, total };
 }
 
 export async function contactCounts(): Promise<Record<MarketingContact["status"], number> & { pending: number }> {

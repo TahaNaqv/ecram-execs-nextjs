@@ -415,13 +415,21 @@ function asBookingSummary(row: {
   };
 }
 
+/**
+ * Partners the directory lists: a verified account that can sign in, not locked, and not archived.
+ * The dashboard's corporate-partner figure uses the same predicate, so the two counts stay equal.
+ */
+export function listedCorporatePartners() {
+  return and(isNotNull(c.verifiedAt), isNotNull(c.passwordHash), or(isNull(c.lockedUntil), lt(c.lockedUntil, new Date())), isNull(c.archivedAt));
+}
+
 export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[]> => {
   await requireAdmin();
   const [contacts, introducerRows] = await Promise.all([
     db
       .select()
       .from(c)
-      .where(and(isNotNull(c.verifiedAt), isNotNull(c.passwordHash), or(isNull(c.lockedUntil), lt(c.lockedUntil, new Date()))))
+      .where(listedCorporatePartners())
       .orderBy(asc(c.companyName)),
     db.select({ id: schema.introducers.id, name: schema.introducers.name }).from(schema.introducers),
   ]);

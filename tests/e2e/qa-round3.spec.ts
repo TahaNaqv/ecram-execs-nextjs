@@ -223,10 +223,11 @@ test("bug 10: the date and time are chosen in the picker; typing changes nothing
   await expect(field).toHaveValue(nextYear("14-03", "8:30 AM"));
 });
 
-test("bug 11: the booking bar opens on the current date and time in the Netherlands, and the picker's lists start there", async ({ page }) => {
+test("bug 11: the booking bar opens two hours ahead of the Netherlands clock, and the picker's lists start there", async ({ page }) => {
   await page.goto("/en");
   const field = when(page);
-  await expect.poll(async () => Math.abs(boxMinutes(await field.inputValue()) - netherlandsMinutes()), { timeout: 10_000 }).toBeLessThanOrEqual(2);
+  await expect.poll(async () => boxMinutes(await field.inputValue()) - netherlandsMinutes(), { timeout: 10_000 }).toBeGreaterThanOrEqual(119);
+  await expect.poll(async () => boxMinutes(await field.inputValue()) - netherlandsMinutes()).toBeLessThanOrEqual(121);
   // The picker shows that time, not midnight or 01:00
   await field.click({ force: true });
   const dialog = page.getByRole("dialog", { name: en.dateTimePicker.dialog });

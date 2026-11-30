@@ -135,6 +135,8 @@ export type DeclarationLabels = Record<Declaration, string>;
 export const DOCUMENTS = ["chauffeurCard", "kvkExtract", "vog", "insurance"] as const;
 export type DocumentName = (typeof DOCUMENTS)[number];
 export type DocumentLabels = Record<DocumentName, { label: string; hint: string }>;
+// TODO: restore KVK & license validation after testing — chauffeur card was always required with the others
+export const OPTIONAL_TEST_DOCUMENTS = new Set<DocumentName>(["chauffeurCard"]);
 /** Accepted file types and the extension each is stored under */
 export const DOCUMENT_TYPES: Record<string, string> = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png" };
 export const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;

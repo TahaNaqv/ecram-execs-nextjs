@@ -217,8 +217,15 @@ export async function GET(request: NextRequest) {
     }
 
     // 5. Build Moneybird live view replica data
-    const totalCents = invoice?.totalCents ?? (effectiveBooking.quotedAmount ? Math.round(Number(effectiveBooking.quotedAmount) * 100) : 17863);
-    const invoiceNumber = invoice?.number ?? "2026-0019";
+    const quotedCents = effectiveBooking.quotedAmount ? Math.round(Number(effectiveBooking.quotedAmount) * 100) : 0;
+    const unpaid = invoice?.unpaidCents;
+    const stored = invoice?.totalCents;
+    const totalCents =
+      (typeof unpaid === "number" && unpaid > 0 ? unpaid : 0) ||
+      (typeof stored === "number" && stored > 0 ? stored : 0) ||
+      (quotedCents > 0 ? quotedCents : 0) ||
+      17863;
+    const invoiceNumber = (invoice?.number || effectiveBooking.reference || "2026-0019").trim();
     const totalFormatted = formatEuro((totalCents / 100).toFixed(2));
     const clientName = effectiveBooking.name || "Valued Client";
     const clientEmail = effectiveBooking.email || "guest@example.com";

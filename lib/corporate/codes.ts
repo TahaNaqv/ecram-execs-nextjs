@@ -143,6 +143,52 @@ export async function issueCode(
   return "ok";
 }
 
+/**
+ * Emails an activation code for a partner the admin just created (password already set, email not verified yet).
+ * No browser cookies: the partner is not the person sitting at the admin desk.
+ */
+export async function sendAdminPartnerActivation(
+  contact: Pick<CorporateContactPublic, "id" | "email" | "locale" | "name" | "position">,
+): Promise<IssueResult> {
+  const id = randomUUID();
+  const code = newCode();
+  const expiresAt = new Date(Date.now() + CODE_MINUTES * 60_000);
+  await db.insert(schema.corporateChallenges).values({
+    id,
+    contactId: contact.id,
+    codeHmac: codeHmac(id, code),
+    purpose: "signup",
+    pendingName: contact.name,
+    pendingPosition: contact.position,
+    pendingConsent: false,
+    expiresAt,
+    ipHash: "admin",
+  });
+  let sent = false;
+  try {
+    sent = await sendVerificationCode({
+      email: contact.email,
+      name: contact.name,
+      code,
+      locale: contact.locale,
+      minutes: CODE_MINUTES,
+      purpose: "signup",
+      activatePath: `/corporate-partner/activate?c=${encodeURIComponent(id)}&code=${encodeURIComponent(code)}`,
+    });
+  } catch (err) {
+    console.error("[corporate] admin activation email failed", err);
+  }
+  if (!sent) {
+    if (process.env.NODE_ENV !== "production") {
+      console.warn(`[corporate] [DEV MODE] Admin activation code for ${contact.email}: ${code}`);
+      return "ok";
+    }
+    await db.update(schema.corporateChallenges).set({ consumedAt: new Date() }).where(eq(schema.corporateChallenges.id, id));
+    return "fail";
+  }
+  return "ok";
+}
+
 /** Emails a sign-up code without creating a partner. The account row is inserted only after the password is set. */
 export async function issueSignupCode(draft: SignupDraft): Promise<IssueResult> {
   const isDev = process.env.NODE_ENV !== "production";

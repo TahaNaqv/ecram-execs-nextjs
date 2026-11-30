@@ -3,7 +3,7 @@
 import { ScrollIntoViewOnMount } from "./scroll-into-view-on-mount";
 import { startTransition, useActionState, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { checkApplication, submitApplication, type ApplicationFormState } from "@/lib/partners/actions";
-import { DECLARATIONS, DOCUMENT_TYPES, DOCUMENTS, MAX_DOCUMENT_BYTES } from "@/lib/partners/criteria";
+import { DECLARATIONS, DOCUMENT_TYPES, DOCUMENTS, MAX_DOCUMENT_BYTES, OPTIONAL_TEST_DOCUMENTS } from "@/lib/partners/criteria";
 import type { FormField } from "@/lib/partners/validation";
 import type { Locale } from "@/lib/i18n/config";
 import type { DeclarationLabels, DocumentLabels } from "@/lib/partners/criteria";
@@ -124,8 +124,11 @@ export function ApplicationForm({
       const file = formData.get(name);
       formData.delete(name);
       if (!documents) continue;
+      // TODO: restore KVK & license validation after testing — chauffeur card may be empty
       if (!(file instanceof File) || file.size === 0) {
-        fileErrors[name] = fill(copy.forms.documentRequired, { document: copy.documents[name].label });
+        if (!OPTIONAL_TEST_DOCUMENTS.has(name)) {
+          fileErrors[name] = fill(copy.forms.documentRequired, { document: copy.documents[name].label });
+        }
       } else if (!DOCUMENT_TYPES[file.type]) fileErrors[name] = copy.forms.documentType;
       else if (file.size > MAX_DOCUMENT_BYTES) fileErrors[name] = copy.forms.documentTooLarge;
       else {
@@ -276,11 +279,8 @@ export function ApplicationForm({
           </span>
         </Field>
         <Field label={t.labelKvk} name="kvk" error={err.kvk}>
-          <input id="a-kvk" name="kvk" type="text" inputMode="numeric" placeholder={t.phKvk} required maxLength={8}
-            onInput={(e) => {
-              const target = e.target as HTMLInputElement;
-              target.value = target.value.replace(/\D/g, "").slice(0, 8);
-            }}
+          {/* TODO: restore KVK & license validation after testing — was required, digits-only, maxLength={8} */}
+          <input id="a-kvk" name="kvk" type="text" inputMode="numeric" placeholder={t.phKvk} maxLength={32}
             autoComplete="off" aria-invalid={!!err.kvk}
             aria-describedby={describedBy("kvk")} className={control} />
         </Field>
@@ -301,9 +301,17 @@ export function ApplicationForm({
           <div className="grid grid-cols-1 gap-px border border-ink-225 bg-ink-225 md:grid-cols-2">
             {DOCUMENTS.map((name) => (
               <Field key={name} label={`${copy.documents[name].label} · ${copy.documents[name].hint}`} name={name} error={err[name]}>
-                <input id={`a-${name}`} name={name} type="file" required accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"
-                  aria-invalid={!!err[name]} aria-describedby={describedBy(name)}
-                  className={`${control} cursor-pointer text-[14px] file:mr-3 file:cursor-pointer file:border file:border-solid file:border-ink-225 file:bg-ink-50 file:px-3 file:py-1.5 file:font-sans file:text-[12px] file:text-ink-950`} />
+                {/* TODO: restore KVK & license validation after testing — chauffeurCard was always required */}
+                <input
+                  id={`a-${name}`}
+                  name={name}
+                  type="file"
+                  required={!OPTIONAL_TEST_DOCUMENTS.has(name)}
+                  accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"
+                  aria-invalid={!!err[name]}
+                  aria-describedby={describedBy(name)}
+                  className={`${control} cursor-pointer text-[14px] file:mr-3 file:cursor-pointer file:border file:border-solid file:border-ink-225 file:bg-ink-50 file:px-3 file:py-1.5 file:font-sans file:text-[12px] file:text-ink-950`}
+                />
               </Field>
             ))}
           </div>

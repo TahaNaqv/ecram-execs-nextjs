@@ -1,16 +1,13 @@
-import Image from "next/image";
-import Link from "next/link";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { PUBLIC_LOCALES } from "@/lib/i18n/config";
 import { currentLocale, getDict, type Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath, unprefixedPath } from "@/lib/i18n/pathnames";
-import { bookableFleet } from "@/lib/fleet/catalog";
+import { bookableFleet, comingSoon } from "@/lib/fleet/catalog";
 import { MAX_GALLERY_IMAGES, UPCOMING, vehicleByKey, type Amenity, type FleetVehicle, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import { TRAILER_GALLERY, TRAILER_KEY } from "@/lib/pricing/extras";
-import { LanguageSwitcher } from "../_components/language-switcher";
-import { SiteFooter } from "../_components/sections";
+import { SiteFooter, SiteHeader } from "../_components/sections";
 import { VehicleGallery } from "../_components/vehicle-gallery";
 
 /**
@@ -83,7 +80,7 @@ function VehicleCard({ card, index, d }: { card: Card; index: number; d: Diction
           but never taller than 3:2 (39.5% of the card's width, the panel being 59.2% of it): a long text column (the eSprinter's
           rates) made it nearly square and cut off the front and back of the van */}
       {card.images.length > 0 && (
-        <div className="relative aspect-[16/10] w-full bg-ink-850 md:aspect-auto md:min-h-[min(380px,39.5cqw)] md:max-h-[39.5cqw]">
+        <div className="relative aspect-[16/10] w-full bg-ink-850 md:aspect-auto md:min-h-[min(240px,30cqw)] md:max-h-[30cqw]">
           <VehicleGallery
             name={card.name}
             images={card.images}
@@ -102,31 +99,31 @@ function VehicleCard({ card, index, d }: { card: Card; index: number; d: Diction
         </div>
       )}
 
-      <div className="flex min-w-0 flex-col gap-6 p-6 md:p-8 lg:p-10">
-        <h2 id={headingId} className="m-0 font-serif text-[28px] leading-[1.1] font-light text-white md:text-[32px]">
+      <div className="flex min-w-0 flex-col gap-4 p-5 md:p-6 lg:p-7">
+        <h2 id={headingId} className="m-0 font-serif text-[24px] leading-[1.1] font-light text-white md:text-[28px]">
           {card.name}
         </h2>
-        {card.note && <p className="m-0 -mt-3 text-[14px] font-light text-ink-400">{card.note}</p>}
+        {card.note && <p className="m-0 -mt-2 text-[13px] font-light text-ink-400">{card.note}</p>}
 
         {(card.rows.length > 0 || card.pending) && (
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-2">
             <span className="font-display text-[11px] tracking-[0.3em] text-ink-450 uppercase">{t.specsLabel}</span>
             {card.rows.length > 0 ? (
               <dl className="m-0 flex flex-col">
                 {card.rows.map(([label, value]) => (
-                  <div key={label} className="grid grid-cols-[minmax(0,9.5rem)_minmax(0,1fr)] gap-4 border-t border-ink-800 py-3 text-[14px] last:border-b">
+                  <div key={label} className="grid grid-cols-[minmax(0,9.5rem)_minmax(0,1fr)] gap-3 border-t border-ink-800 py-2 text-[13px] last:border-b">
                     <dt className="text-ink-450">{label}</dt>
                     <dd className="m-0 text-ink-150">{value}</dd>
                   </div>
                 ))}
               </dl>
             ) : (
-              <p className="m-0 border-y border-ink-800 py-3 text-[14px] font-light text-ink-400">{t.specsPending}</p>
+              <p className="m-0 border-y border-ink-800 py-2 text-[13px] font-light text-ink-400">{t.specsPending}</p>
             )}
           </div>
         )}
 
-        <div className="mt-auto flex flex-col gap-3">
+        <div className="mt-auto flex flex-col gap-2 pt-1">
           <span className="font-display text-[11px] tracking-[0.3em] text-ink-450 uppercase">{t.availabilityLabel}</span>
           <div>
             <Availability expected={card.expected} t={t} />
@@ -140,7 +137,7 @@ function VehicleCard({ card, index, d }: { card: Card; index: number; d: Diction
 async function FleetList() {
   const d = await getDict();
   const locale = await currentLocale();
-  const offers = await bookableFleet();
+  const [offers, soon] = await Promise.all([bookableFleet(), comingSoon()]);
 
   // The cars that can be booked, in the booking form's order, then the ones announced for later (lib/fleet/vehicles.ts UPCOMING)
   const cards: Card[] = [
@@ -167,11 +164,18 @@ async function FleetList() {
         [d.fleetPage.trailerSecurity, d.fleetPage.trailerSecurityValue],
       ],
     },
-    ...UPCOMING.map((car) => ({ key: car.key, name: car.name, images: car.images, rows: [], pending: true, expected: car.expected })),
+    ...UPCOMING.map((car) => ({
+      key: car.key,
+      name: car.name,
+      images: car.images,
+      rows: [],
+      pending: true,
+      expected: soon[car.key] ?? car.expected,
+    })),
   ];
 
   return (
-    <ol role="list" className="m-0 flex list-none flex-col gap-12 p-0 md:gap-16">
+    <ol role="list" className="m-0 flex list-none flex-col gap-8 p-0 md:gap-10">
       {cards.map((card, i) => (
         <li key={card.key}>
           <VehicleCard card={card} index={i} d={d} />
@@ -183,41 +187,34 @@ async function FleetList() {
 
 export default async function FleetPage() {
   const dict = await getDict();
-  const locale = await currentLocale();
   const t = dict.fleetPage;
   return (
     <div className="min-h-svh bg-ink-950 font-sans leading-[1.6] text-ink-150">
       <a className="skip-link" href="#main">
         {dict.common.skipToContent}
       </a>
-      <header className="sticky top-0 z-40 border-b border-ink-850 bg-ink-950/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-4 px-4 py-4 sm:px-6 md:px-8 md:py-[22px] 2xl:max-w-[1440px]">
-          <Link
-            href={localizedPath("/", locale)}
-            aria-label={t.home}
-            className="inline-flex items-center gap-2 whitespace-nowrap chrome font-display text-[13px] tracking-[0.15em] no-underline md:gap-3 md:text-[22px] md:tracking-[0.32em]"
-          >
-            <Image className="h-9 w-9 shrink-0 md:h-12 md:w-12" src="/assets/logo-mark.png" alt="" width={48} height={48} />
-            <span>ECRAM EXECS</span>
-          </Link>
-          <LanguageSwitcher route="/fleet" />
-        </div>
-      </header>
+      <SiteHeader route="/fleet" />
 
       <main id="main">
         <section className="border-b border-ink-850">
-          <div className="mx-auto flex max-w-[1280px] flex-col gap-5 px-4 pt-12 pb-12 sm:px-6 md:px-8 md:pt-16 md:pb-14 lg:pt-20 2xl:max-w-[1440px]">
-            <span className="font-display text-[12px] tracking-[0.3em] text-ink-450 md:tracking-[0.42em]">{t.eyebrow}</span>
-            <h1 className="m-0 font-serif text-[clamp(36px,8.6vw,40px)] leading-[1.05] font-light text-white md:text-[clamp(40px,5vw,64px)]">
-              {t.heading}
-            </h1>
-            <p className="m-0 font-light text-ink-400">{t.intro}</p>
-            <p className="m-0 text-[13.5px] font-light text-ink-450">{t.specNote}</p>
-          </div>
-        </section>
+  <div className="mx-auto flex max-w-[1280px] flex-col gap-3.5 px-4 pt-6 pb-9 sm:px-6 md:gap-4 md:px-8 md:pt-8 md:pb-11 2xl:max-w-[1440px]">
+    <span className="font-display text-[11.5px] font-medium uppercase tracking-[0.28em] text-ink-300 md:text-[12px] md:tracking-[0.38em]">
+      {t.eyebrow}
+    </span>
+    <h1 className="m-0 font-serif text-[clamp(36px,8.6vw,44px)] leading-[1.06] font-normal tracking-[-0.015em] text-white md:text-[clamp(42px,4.8vw,64px)]">
+      {t.heading}
+    </h1>
+    <p className="m-0 max-w-2xl text-[15px] leading-[1.65] font-normal text-ink-200 sm:text-[16px]">
+      {t.intro}
+    </p>
+    <p className="m-0 max-w-2xl border-l border-ink-700 pl-3 text-[13.5px] leading-[1.55] font-normal text-ink-300">
+      {t.specNote}
+    </p>
+  </div>
+</section>
 
-        <section className="mx-auto max-w-[1280px] px-4 py-12 sm:px-6 md:px-8 md:py-16 2xl:max-w-[1440px]">
-          <Suspense fallback={<div className="min-h-[60svh]" aria-busy="true" />}>
+        <section className="mx-auto max-w-[1280px] px-4 pt-0 pb-12 sm:px-6 md:px-8 md:pt-0 md:pb-16 2xl:max-w-[1440px]">
+  <Suspense fallback={<div className="min-h-[60svh]" aria-busy="true" />}>
             <FleetList />
           </Suspense>
         </section>

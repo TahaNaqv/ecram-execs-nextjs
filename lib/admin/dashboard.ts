@@ -2,6 +2,7 @@ import "server-only";
 import { connection } from "next/server";
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { cache } from "react";
+import { listedCorporatePartners } from "@/lib/admin/live-queries";
 import { bookingEuros } from "@/lib/admin/queries";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
@@ -63,7 +64,7 @@ export const dashboardFigures = cache(async (): Promise<DashboardFigures> => {
       .select({ pickupAt: q.pickupAt, returnAt: q.returnAt, status: q.status })
       .from(q)
       .where(todayJobsWhere()),
-    db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(contacts),
+    db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(contacts).where(listedCorporatePartners()),
     db
       .select({
         amount: sql<string>`coalesce(round(sum(${bookingEuros()}), 2), 0)`,

@@ -250,7 +250,8 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
           .from(schema.corporateContacts)
           .where(eq(schema.corporateContacts.email, signup.email))
           .limit(1);
-        if (existing?.passwordHash) throw new Error("CORPORATE_ALREADY_REGISTERED");
+        // Admin-created accounts already have a password and wait for email proof; this step verifies them.
+        if (existing?.passwordHash && !challenge.contactId) throw new Error("CORPORATE_ALREADY_REGISTERED");
         if (existing) {
           contactId = existing.id;
           // A contact the team made earlier: their own choices stay; the request and empty preferences are filled in

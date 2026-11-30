@@ -5,7 +5,7 @@ import { carsTowTrailer, normalizeVehicleKey } from "@/lib/fleet/vehicles";
 import { LOCALES } from "@/lib/i18n/config";
 import { phoneLengthOk } from "@/lib/phone";
 import { cleanExtras, hasTrailer, TRAILER_SUITCASES } from "@/lib/pricing/extras";
-import { amsterdamWallOffset, isBeyondHorizon, isPastWall } from "@/lib/time/amsterdam";
+import { amsterdamWallOffset, isBeforeLead, isBeyondHorizon, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
 
 /** Current wall-clock time in the Netherlands as "YYYY-MM-DDTHH:mm". `offsetMinutes` moves a real instant, then reads that clock. */
 export function amsterdamNow(offsetMinutes = 0) {
@@ -30,6 +30,7 @@ export type QuoteMessages = {
   nameTooLong: string;
   pickupInvalid: string;
   pickupPast: string;
+  pickupTooSoon: string;
   pickupTooFar: string;
   serviceRequired: string;
   emailInvalid: string;
@@ -62,7 +63,7 @@ const countryCode = (message: string) =>
 // Only the id Google gives a place; the address text itself is kept in collection/destination
 const placeId = z.preprocess(blank, z.string().max(300).regex(/^[A-Za-z0-9_-]+$/).optional());
 
-export const quoteSchema = (t: QuoteMessages, stops: readonly string[] = []) =>
+export const quoteSchema = (t: QuoteMessages, stops: readonly string[] = [], leadMinutes = MIN_PICKUP_LEAD_MINUTES) =>
   z.object({
     collection: z.string().trim().min(1, t.collectionRequired).max(200, t.collectionTooLong),
     // Required unless the booking is hourly with a duration (checked below)
@@ -70,8 +71,8 @@ export const quoteSchema = (t: QuoteMessages, stops: readonly string[] = []) =>
     pickupAt: z
       .string()
       .regex(WALL_CLOCK, t.pickupInvalid)
-      // A few minutes of slack for a form that was filled in as "now"; anything older has passed. Compared as Dutch wall-clock minutes.
-      .refine((v) => !isPastWall(v, amsterdamNow()), t.pickupPast)
+      // Lead comes from Settings → Booking rules (min notice hours). Compared as Dutch wall-clock minutes.
+      .refine((v) => !isBeforeLead(v, amsterdamNow(), leadMinutes), t.pickupTooSoon)
       .refine((v) => !isBeyondHorizon(v, amsterdamNow()), t.pickupTooFar),
     returnAt: z.preprocess(
       blank,

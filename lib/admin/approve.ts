@@ -12,7 +12,7 @@ import { storedQuoteEuros } from "@/lib/pricing/rates";
 import type { ActiveStatus } from "@/lib/quotes/constants";
 
 export type StatusChange =
-  | { status: "ok"; request: QuoteRequest; followUp: () => Promise<void> }
+  | { status: "ok"; request: QuoteRequest; followUp: () => Promise<{ emailed: boolean | null }> }
   | { status: "missing" }
   | { status: "clash"; reference: string };
 
@@ -98,44 +98,48 @@ export async function setBookingStatus(
   if (!("updated" in result) || !result.updated) return { status: "missing" };
   const updated = result.updated;
 
-  const followUp = async () => {
+  const followUp = async (): Promise<{ emailed: boolean | null }> => {
+    // Invoice first so the guest page can show VIEW AND PAY as soon as status changes.
+    try {
+      const mb = await syncBooking(updated.id, { deliver: sendMail ? "Email" : "Manual" });
+      if (mb.status === "failed") console.error(`[moneybird] ${updated.id}: ${mb.error}`);
+      if (newStatus === "confirmed" || newStatus === "cancelled") await flushPayments(updated.id);
+    } catch (err) {
+      console.error(`[moneybird] ${updated.id}: sync failed`, err);
+    }
+
+    let emailed: boolean | null = sendMail ? false : null;
     if (sendMail) {
       try {
         // "New" has not been confirmed: the customer gets the acknowledgement, never "your booking is confirmed".
         // The confirmation letter is sent only on the transition into Confirmed.
         const confirmingMail = newStatus === "confirmed" && current.status !== "confirmed";
-        if (newStatus === "new") await emailBookingRecorded(updated);
+        let sent: boolean | void = false;
+        if (newStatus === "new") sent = await emailBookingRecorded(updated);
         else if (newStatus === "confirmed" && !confirmingMail) {
-          /* already confirmed: a repeated save is not another confirmation */
+          emailed = null;
         } else if (updated.corporateContactId && updated.source !== "website-corporate") {
           const [partner] = await db
             .select({ email: schema.corporateContacts.email, name: schema.corporateContacts.name, locale: schema.corporateContacts.locale })
             .from(schema.corporateContacts)
             .where(eq(schema.corporateContacts.id, updated.corporateContactId))
             .limit(1);
-          if (partner) await emailPartnerBooking({ request: updated, to: partner, kind: newStatus });
+          if (partner) sent = await emailPartnerBooking({ request: updated, to: partner, kind: newStatus });
+          else emailed = null;
         } else {
-          await emailEnquiryStatus({ request: updated, kind: newStatus });
+          sent = await emailEnquiryStatus({ request: updated, kind: newStatus });
         }
+        if (emailed !== null) emailed = sent !== false;
       } catch (err) {
+        emailed = false;
         console.error(`[status] ${updated.reference}: the customer's email failed`, err instanceof Error ? err.message : err);
       }
-    }
-    // Confirming makes the Moneybird invoice (emailed when the customer is told, else only numbered); leaving confirmed
-    // drops an unsent one
-    try {
-      const mb = await syncBooking(updated.id, { deliver: sendMail ? "Email" : "Manual" });
-      if (mb.status === "failed") console.error(`[moneybird] ${updated.id}: ${mb.error}`);
-      // What was paid at booking goes on the new invoice straight away, so it never reads as wholly open (and a kept
-      // service fee on its own invoice, when the customer cancelled before approval)
-      if (newStatus === "confirmed" || newStatus === "cancelled") await flushPayments(updated.id);
-    } catch (err) {
-      console.error(`[moneybird] ${updated.id}: sync failed`, err);
     }
     // Cancelled: the saved card is never charged again (put back to confirmed, the balance is paid by hand)
     if (newStatus === "cancelled") await stopPaying(updated.id, updated.reference);
     // Confirmed: charge the saved card when there is one. Otherwise the customer pays on the booking page.
     if (newStatus === "confirmed" && updated.paymentPlan) await collectConfirmedCharge(updated.id);
+    return { emailed };
   };
   const { syncAddonStock } = await import("@/app/(admin)/admin/(app)/addons/actions");
   await syncAddonStock(current.status, updated.status, updated.extras).catch((err) => console.error("[addons] stock", err));

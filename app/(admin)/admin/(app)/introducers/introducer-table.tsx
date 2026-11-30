@@ -8,6 +8,7 @@ import { fillTemplate } from "@/lib/admin/template-tags";
 import { AdminModal } from "../../_components/admin-modal";
 import { ActionForm } from "../../_components/action-feedback";
 import { MailIcon, PhoneIcon, PlusIcon, SearchIcon, TrashIcon, UsersIcon } from "../../_components/icons";
+import { LIST_PAGE_SIZE, PaginatedList } from "../../_components/list-pagination";
 import { btn, Card, EmptyState, field, fieldLabel, PageHeader } from "../../_components/ui";
 import { deleteIntroducer, emailIntroducer, saveIntroducer } from "./actions";
 
@@ -112,11 +113,17 @@ export function IntroducerBoard({
           />
         </Card>
       ) : (
-        <div className="mt-6 grid gap-4">
-          {rows.map((row) => (
-            <IntroducerRow key={row.id} row={row} onView={() => setViewing(row)} onEdit={() => open(row)} onEmail={() => setPreview(row)} />
-          ))}
-        </div>
+        <Card className="mt-6 overflow-hidden">
+          <PaginatedList items={rows} pageSize={LIST_PAGE_SIZE} noun={rows.length === 1 ? "introducer" : "introducers"}>
+            {(slice) => (
+              <div className="grid gap-4 p-4 sm:p-5">
+                {slice.map((row) => (
+                  <IntroducerRow key={row.id} row={row} onView={() => setViewing(row)} onEdit={() => open(row)} onEmail={() => setPreview(row)} />
+                ))}
+              </div>
+            )}
+          </PaginatedList>
+        </Card>
       )}
       {editor ? <IntroducerDialog key={editor.key} row={editor.row} partners={partners} names={names} onClose={closeEditor} /> : null}
       {preview ? <InvoicePreview row={preview} subjectTemplate={subjectTemplate} bodyTemplate={bodyTemplate} onClose={() => setPreview(null)} /> : null}

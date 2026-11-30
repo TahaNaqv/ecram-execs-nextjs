@@ -7,6 +7,8 @@ const AMS = "Europe/Amsterdam";
  * a moment. Anything older is a past booking. There is no extra lead time on top of now.
  */
 export const PICKUP_GRACE_MINUTES = 5;
+/** A pick-up has to be at least this far ahead of the Dutch clock. */
+export const MIN_PICKUP_LEAD_MINUTES = 120;
 /** The same horizon the quote schema allows: two years of wall-clock minutes. */
 export const PICKUP_HORIZON_MINUTES = 60 * 24 * 730;
 
@@ -67,6 +69,76 @@ export function isPastWall(value: string, nowWallClock: string, graceMinutes = P
   const now = wallMinutes(nowWallClock);
   if (at === null || now === null) return false;
   return at < now - graceMinutes;
+}
+
+/**
+ * True when `value` is sooner than the minimum lead ahead of the Netherlands clock.
+ * Both sides are whole minutes of Europe/Amsterdam wall time. Seconds are dropped, and the lead is
+ * counted from the start of the current hour: at 11:01, 13:00 is allowed and 12:59 is not.
+ */
+export function isBeforeLead(value: string, nowWallClock: string, leadMinutes = MIN_PICKUP_LEAD_MINUTES): boolean {
+  const at = wallMinutes(value);
+  const now = wallMinutes(nowWallClock);
+  if (at === null || now === null) return false;
+  const hourStart = now - (now % 60);
+  return at < hourStart + leadMinutes;
+}
+
+const LEAD_MESSAGE = "Bookings must be placed at least 2 hours in advance (Netherlands time).";
+
+/**
+ * 12-hour clock to 24-hour. 12 AM is midnight (00), 12 PM is noon (12), 11 AM stays 11, 11 PM is 23.
+ */
+export function hour24From12(hour: number | string, period: string): number {
+  let h = parseInt(String(hour), 10);
+  if (!Number.isFinite(h)) return Number.NaN;
+  const mark = period.toUpperCase();
+  if (mark === "PM" && h < 12) h += 12;
+  if (mark === "AM" && h === 12) h = 0;
+  return h;
+}
+
+type CivilDay = { y: number; m: number; d: number };
+
+function civilDay(selectedDate: Date | string | CivilDay): CivilDay | null {
+  if (typeof selectedDate === "string") {
+    const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(selectedDate);
+    if (iso) return { y: +iso[1], m: +iso[2], d: +iso[3] };
+    const dmy = /^(\d{2})-(\d{2})-(\d{4})/.exec(selectedDate);
+    if (dmy) return { y: +dmy[3], m: +dmy[2], d: +dmy[1] };
+    return null;
+  }
+  if (selectedDate instanceof Date) {
+    const p = amsterdamParts(selectedDate);
+    return { y: p.y, m: p.m, d: p.d };
+  }
+  return selectedDate;
+}
+
+/**
+ * Whether a 12-hour Netherlands wall time is at least two hours ahead of the Dutch clock.
+ * Both sides are civil times in Europe/Amsterdam. They are not parsed with `new Date(localeString)`,
+ * which would read the text in the visitor's own zone and shift 11 AM relative to 12 AM.
+ */
+export function validateNLBookingLeadTime(
+  selectedDate: Date | string | CivilDay,
+  hour: number | string,
+  minute: number | string,
+  period: "AM" | "PM" | "am" | "pm",
+  nowWallClock = amsterdamWall(),
+  leadMinutes = MIN_PICKUP_LEAD_MINUTES,
+): { isValid: boolean; errorMessage: string } {
+  const day = civilDay(selectedDate);
+  const h = hour24From12(hour, period);
+  const m = parseInt(String(minute), 10);
+  if (!day || !Number.isFinite(h) || h < 0 || h > 23 || !Number.isFinite(m) || m < 0 || m > 59) {
+    return { isValid: true, errorMessage: "" };
+  }
+  const value = `${pad(day.y)}-${pad(day.m)}-${pad(day.d)}T${pad(h)}:${pad(m)}`;
+  if (isBeforeLead(value, nowWallClock, leadMinutes)) {
+    return { isValid: false, errorMessage: LEAD_MESSAGE };
+  }
+  return { isValid: true, errorMessage: "" };
 }
 
 /** True when `value` is further ahead than the booking horizon, on the same wall-clock scale. */

@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { bookingRules, leadMinutesFrom } from "@/lib/admin/booking-rules";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { getBooking, latestPhone } from "@/lib/corporate/bookings";
 import { requirePartner } from "@/lib/corporate/portal";
@@ -45,11 +46,16 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
   const { repeat } = await searchParams;
   const { locale, contact } = await requirePartner("/corporate-partner/account/new-booking");
   const d = await getDict();
-  const [phone, earlier, vehicles] = await Promise.all([
+  const [phone, earlier, vehicles, rules] = await Promise.all([
     latestPhone(),
     typeof repeat === "string" ? getBooking(repeat) : null,
     bookableFleet(),
+    bookingRules(),
   ]);
+  const leadError =
+    rules.minNoticeHours === 1
+      ? d.forms.quoteTooSoonOne
+      : interpolate(d.forms.quoteTooSoon, { hours: rules.minNoticeHours });
 
   // Only the partner's own bookings can be repeated (getBooking finds nothing else); the date is never copied, and
   // neither is the flight (a new trip, a new flight)
@@ -108,6 +114,8 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         notice={source ? interpolate(p.repeatNote, { reference: source.reference }) : undefined}
         loginHref={localizedPath("/corporate-partner/login", locale)}
         loginLabel={d.corporatePartner.loginLink}
+        leadMinutes={leadMinutesFrom(rules)}
+        leadError={leadError}
       />
     </div>
   );

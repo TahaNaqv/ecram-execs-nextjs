@@ -51,6 +51,8 @@ export function PortalBooking({
   loginHref,
   loginLabel,
   payOnline = false,
+  leadMinutes,
+  leadError,
 }: {
   /** Online payment is on: the booking is paid at booking */
   payOnline?: boolean;
@@ -69,6 +71,8 @@ export function PortalBooking({
   notice?: string;
   loginHref: string;
   loginLabel: string;
+  leadMinutes?: number;
+  leadError?: string;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -159,6 +163,8 @@ export function PortalBooking({
         notice={notice}
         sealedHref={state.status === "sent" ? state.href : null}
         payOnline={payOnline}
+        leadMinutes={leadMinutes}
+        leadError={leadError}
         lockedNotice={
           locked ? (
             <Link href={loginHref} className="flex h-[52px] flex-1 items-center justify-center rounded-xl bg-ink-950 px-7 text-[14px] font-semibold text-white no-underline hover:bg-ink-800 sm:flex-none">

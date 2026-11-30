@@ -18,7 +18,6 @@ import { confirmIfAutomatic, consentFromForm, markAnnounced, payAtBooking, planF
 import { guestPath } from "./guest-link";
 
 import { readStops } from "./stops";
-import { pickupNeedsMoreNotice } from "@/lib/drivers/time";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { quoteSchema, type QuoteField } from "./validation";
 
@@ -88,8 +87,20 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
     return { status: "success", reference: "EE-RECEIVED", name: values.name };
   }
 
+  // Settings → Booking rules: minimum notice drives both the calendar and this check.
+  const rules = await bookingRules().catch((err) => {
+    console.error("[quote] booking rules unavailable", err);
+    return null;
+  });
+  if (!rules) return fail(t.quoteServerError);
+  const leadMinutes = rules.minNoticeHours * 60;
+  const tooSoon =
+    rules.minNoticeHours === 1
+      ? t.quoteTooSoonOne
+      : interpolate(t.quoteTooSoon, { hours: rules.minNoticeHours });
+
   const tripPurpose = String(formData.get("tripPurpose") ?? "");
-  const parsed = quoteSchema(t, destinations).safeParse({
+  const parsed = quoteSchema({ ...t, pickupTooSoon: tooSoon }, destinations, leadMinutes).safeParse({
     ...values,
     passengers: values.passengers || undefined,
     vehicle: values.vehicle || undefined,
@@ -113,125 +124,125 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
     return fail(t.checkHighlighted, fieldErrors);
   }
 
-  // The team needs some notice (Settings, "Minimum notice"). The pick-up is a Dutch wall-clock time, not the server's.
-  const rules = await bookingRules().catch((err) => {
-    console.error("[quote] booking rules unavailable", err);
-    return null;
-  });
-  if (!rules) return fail(t.quoteServerError);
-  if (pickupNeedsMoreNotice(parsed.data.pickupAt, new Date(), rules.minNoticeHours)) {
-    const message = interpolate(rules.minNoticeHours === 1 ? t.quoteTooSoonOne : t.quoteTooSoon, { hours: rules.minNoticeHours });
-    return fail(message, { pickupAt: message });
-  }
-
-  const { ipHash, userAgent } = await visitor();
-
-  const since = new Date(Date.now() - RATE_LIMIT.windowMinutes * 60_000);
-  const [{ recent }] = await db
-    .select({ recent: count() })
-    .from(schema.quoteRequests)
-    .where(and(eq(schema.quoteRequests.ipHash, ipHash), gt(schema.quoteRequests.createdAt, since)));
-  if (recent >= RATE_LIMIT.max) {
-    return fail(t.quoteRateLimited);
-  }
-
-  let request: QuoteRequest;
   try {
-    const fleet = allocationFor(parsed.data);
-    const stops = { destinations: destinations.length > 0 ? destinations : null, destinationWaits: destinations.length > 0 ? destinationWaits : null };
-    // The website's rates: a corporate partner books (at the corporate rates) from the portal
-    const priceEstimate = await priceForRequest({ ...parsed.data, ...stops }, "public");
-    if (priceEstimate) priceEstimate.purpose = tripPurpose === "private" ? "private" : "business";
-    const terms = await currentTerms();
-    request = await createQuoteRequest({
-      ...parsed.data,
-      marketingConsent: Boolean(parsed.data.marketingConsent),
-      closeProtection: Boolean(parsed.data.closeProtection),
-      termsVersion: terms.version,
-      ...(fleet.vehicle ? { vehicle: fleet.vehicle } : {}),
-      ...stops,
-      priceEstimate,
-      // When it is paid: the fee now and the rest 30 days before, or everything now (lib/payments/schedule.ts)
-      ...planForNewBooking(parsed.data.pickupAt, priceEstimate),
-      vehicleCount: fleet.vehicleCount,
-      vehicles: fleet.vehicles,
-      internalNotes: fleet.internalNotes,
-      ipHash,
-      userAgent,
+    const { ipHash, userAgent } = await visitor();
+
+    const since = new Date(Date.now() - RATE_LIMIT.windowMinutes * 60_000);
+    const [{ recent }] = await db
+      .select({ recent: count() })
+      .from(schema.quoteRequests)
+      .where(and(eq(schema.quoteRequests.ipHash, ipHash), gt(schema.quoteRequests.createdAt, since)));
+    if (recent >= RATE_LIMIT.max) {
+      return fail(t.quoteRateLimited);
+    }
+
+    let request: QuoteRequest;
+    try {
+      const fleet = allocationFor(parsed.data);
+      const stops = { destinations: destinations.length > 0 ? destinations : null, destinationWaits: destinations.length > 0 ? destinationWaits : null };
+      // The website's rates: a corporate partner books (at the corporate rates) from the portal
+      const priceEstimate = await priceForRequest({ ...parsed.data, ...stops }, "public");
+      if (priceEstimate) priceEstimate.purpose = tripPurpose === "private" ? "private" : "business";
+      const terms = await currentTerms();
+      request = await createQuoteRequest({
+        ...parsed.data,
+        marketingConsent: Boolean(parsed.data.marketingConsent),
+        closeProtection: Boolean(parsed.data.closeProtection),
+        termsVersion: terms.version,
+        ...(fleet.vehicle ? { vehicle: fleet.vehicle } : {}),
+        ...stops,
+        priceEstimate,
+        // When it is paid: the fee now and the rest 30 days before, or everything now (lib/payments/schedule.ts)
+        ...planForNewBooking(parsed.data.pickupAt, priceEstimate),
+        vehicleCount: fleet.vehicleCount,
+        vehicles: fleet.vehicles,
+        internalNotes: fleet.internalNotes,
+        ipHash,
+        userAgent,
+      });
+    } catch (err) {
+      if (err instanceof NoVehicleError) return fail(t.quoteNoVehicle);
+      console.error("[quote] insert failed", err);
+      return fail(t.quoteServerError);
+    }
+
+    // A request sent from the concierge chat carries that chat's session id, so the team can read what led to it
+    const chat = String(formData.get("chatSession") ?? "");
+    console.info("[booking] request submitted", {
+      reference: request.reference,
+      id: request.id,
+      collection: request.collection,
+      stops: request.destinations ?? [],
+      waits: request.destinationWaits ?? [],
+      destination: request.destination,
+      pickupAt: request.pickupAt,
+      email: request.email,
     });
+    // The terms tick came with the form (the website's review step; a chat booking has none and pays on its page)
+    try {
+      request = await confirmIfAutomatic(request);
+    } catch (err) {
+      console.error(`[booking] ${request.reference} automatic confirmation failed`, err);
+    }
+    const payUrl = await payAtBooking(request, {
+      consent: consentFromForm(formData, request),
+      ipHash,
+      locale: request.locale,
+      who: "guest",
+      stay: true,
+    });
+
+    // A booking paid at booking is announced once its payment is in (lib/mollie/schedule.ts): an abandoned checkout does
+    // not page the team. Without a plan (online payment off, no price yet), or when no checkout was opened (a chat booking,
+    // which pays on its page; Mollie down), it is announced now, as before, and not again once paid.
+    const announceNow = !request.paymentPlan || !payUrl;
+    if (announceNow && request.paymentPlan) {
+      try {
+        await markAnnounced(request.id);
+      } catch (err) {
+        console.error(`[booking] ${request.reference} markAnnounced failed`, err);
+      }
+    }
+    console.info(`[booking] ${request.reference} ${announceNow ? "dispatching team alert and client confirmation" : "waiting for the payment at booking"}`);
+    after(async () => {
+      const tasks: Promise<unknown>[] = [];
+      if (announceNow) {
+        tasks.push(
+          notifyNewQuote(request).then(
+            () => console.info(`[booking] ${request.reference} team alert dispatch finished`),
+            (err) => console.error(`[booking] ${request.reference} team alert dispatch failed`, err),
+          ),
+          confirmToClient(request).then(
+            () => console.info(`[booking] ${request.reference} client confirmation dispatch finished`),
+            (err) => console.error(`[booking] ${request.reference} client confirmation dispatch failed`, err),
+          ),
+        );
+      }
+      if (SESSION_ID.test(chat)) tasks.push(linkChatToRequest(chat, request.id));
+      // The "news and offers" tick: onto the newsletter list (lib/marketing/contacts.ts)
+      if (request.marketingConsent) {
+        tasks.push(
+          import("@/lib/marketing/contacts")
+            .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
+            .catch((err) => console.error(`[newsletter] ${request.reference} opt-in not recorded`, err)),
+        );
+      }
+      await Promise.all(tasks);
+    });
+
+    // The route is only drawn now that the booking is in: the confirmation shows it, the steps before it never load a map
+    return {
+      status: "success",
+      reference: request.reference,
+      name: request.name.split(" ")[0],
+      map: routeMapLinks(request, browserMapKey()),
+      href: safeGuestPath(request),
+      payUrl,
+      payNow: Boolean(payUrl),
+      price: request.priceEstimate ? { total: request.priceEstimate.total, exact: request.priceEstimate.exact } : null,
+    };
   } catch (err) {
-    if (err instanceof NoVehicleError) return fail(t.quoteNoVehicle);
-    console.error("[quote] insert failed", err);
+    console.error("[quote] submit failed", err);
     return fail(t.quoteServerError);
   }
-
-  // A request sent from the concierge chat carries that chat's session id, so the team can read what led to it
-  const chat = String(formData.get("chatSession") ?? "");
-  console.info("[booking] request submitted", {
-    reference: request.reference,
-    id: request.id,
-    collection: request.collection,
-    stops: request.destinations ?? [],
-    waits: request.destinationWaits ?? [],
-    destination: request.destination,
-    pickupAt: request.pickupAt,
-    email: request.email,
-  });
-  // The terms tick came with the form (the website's review step; a chat booking has none and pays on its page)
-  try {
-    request = await confirmIfAutomatic(request);
-  } catch (err) {
-    console.error(`[booking] ${request.reference} automatic confirmation failed`, err);
-  }
-  const payUrl = await payAtBooking(request, {
-    consent: consentFromForm(formData, request),
-    ipHash,
-    locale: request.locale,
-    who: "guest",
-    stay: true,
-  });
-
-  // A booking paid at booking is announced once its payment is in (lib/mollie/schedule.ts): an abandoned checkout does
-  // not page the team. Without a plan (online payment off, no price yet), or when no checkout was opened (a chat booking,
-  // which pays on its page; Mollie down), it is announced now, as before, and not again once paid.
-  const announceNow = !request.paymentPlan || !payUrl;
-  if (announceNow && request.paymentPlan) await markAnnounced(request.id);
-  console.info(`[booking] ${request.reference} ${announceNow ? "dispatching team alert and client confirmation" : "waiting for the payment at booking"}`);
-  after(async () => {
-    const tasks: Promise<unknown>[] = [];
-    if (announceNow) {
-      tasks.push(
-        notifyNewQuote(request).then(
-          () => console.info(`[booking] ${request.reference} team alert dispatch finished`),
-          (err) => console.error(`[booking] ${request.reference} team alert dispatch failed`, err),
-        ),
-        confirmToClient(request).then(
-          () => console.info(`[booking] ${request.reference} client confirmation dispatch finished`),
-          (err) => console.error(`[booking] ${request.reference} client confirmation dispatch failed`, err),
-        ),
-      );
-    }
-    if (SESSION_ID.test(chat)) tasks.push(linkChatToRequest(chat, request.id));
-    // The "news and offers" tick: onto the newsletter list (lib/marketing/contacts.ts)
-    if (request.marketingConsent) {
-      tasks.push(
-        import("@/lib/marketing/contacts")
-          .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
-          .catch((err) => console.error(`[newsletter] ${request.reference} opt-in not recorded`, err)),
-      );
-    }
-    await Promise.all(tasks);
-  });
-
-  // The route is only drawn now that the booking is in: the confirmation shows it, the steps before it never load a map
-  return {
-    status: "success",
-    reference: request.reference,
-    name: request.name.split(" ")[0],
-    map: routeMapLinks(request, browserMapKey()),
-    href: safeGuestPath(request),
-    payUrl,
-    payNow: Boolean(payUrl),
-    price: request.priceEstimate ? { total: request.priceEstimate.total, exact: request.priceEstimate.exact } : null,
-  };
 }

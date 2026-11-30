@@ -12,6 +12,7 @@ export function CityField({
   className,
   invalid,
   describedBy,
+  onValueChange,
 }: {
   id: string;
   name: string;
@@ -20,6 +21,8 @@ export function CityField({
   className?: string;
   invalid?: boolean;
   describedBy?: string;
+  /** Fired whenever the visitor types or picks a city, so the parent can clear a sticky field error. */
+  onValueChange?: (value: string) => void;
 }) {
   const listId = useId();
   const [query, setQuery] = useState(defaultValue);
@@ -29,6 +32,11 @@ export function CityField({
     const rows = needle ? BILLING_CITIES.filter((city) => city.toLocaleLowerCase("en").includes(needle)) : BILLING_CITIES;
     return rows.slice(0, 8);
   }, [query]);
+
+  const setValue = (next: string) => {
+    setQuery(next);
+    onValueChange?.(next);
+  };
 
   return (
     <div className="relative">
@@ -49,13 +57,13 @@ export function CityField({
         aria-describedby={describedBy}
         className={className}
         onChange={(event) => {
-          setQuery(event.target.value);
+          setValue(event.target.value);
           setOpen(true);
         }}
         onFocus={() => setOpen(true)}
         onBlur={() => {
           const exact = billingCityName(query);
-          if (exact) setQuery(exact);
+          if (exact) setValue(exact);
           setOpen(false);
         }}
       />
@@ -68,7 +76,7 @@ export function CityField({
                 className={`w-full cursor-pointer rounded-lg border-0 px-3 py-2 text-left text-[15px] text-[#10224f] ${billingCityName(query) === city ? "bg-[#e8eeff] font-semibold" : "bg-[#ffffff] hover:bg-[#f4f7ff]"}`}
                 onMouseDown={(event) => {
                   event.preventDefault();
-                  setQuery(city);
+                  setValue(city);
                   setOpen(false);
                 }}
               >

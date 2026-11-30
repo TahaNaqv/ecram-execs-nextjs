@@ -10,7 +10,7 @@ import { HOURLY_DURATIONS } from "@/lib/quotes/constants";
 import { MAX_STOPS, STOP_WAITS } from "@/lib/quotes/stops";
 import { AddressField } from "./address-field";
 import { netherlandsNow, type BookingCopy, type TripMessages } from "./copy";
-import { isPastWall } from "@/lib/time/amsterdam";
+import { amsterdamWallOffset, isBeforeLead, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
 import { wallMinutes } from "@/lib/fleet/schedule";
 import { GuestsPicker } from "./guests-picker";
 import { useResetAfterBooking } from "./sent";
@@ -39,6 +39,22 @@ const ArrowIcon = () => (
 
 const BOOKING_QUERY = ["from", "to", "at", "mode", "stop", "hours", "pax"];
 
+/** A new search from the landing bar replaces the wizard saved in this tab, including the car and add-ons. */
+function clearStoredBookingDraft() {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith("ee-booking-draft:")) keys.push(key);
+    }
+    for (const key of keys) sessionStorage.removeItem(key);
+  } catch {
+    // storage blocked: the booking page still prefers the trip in the URL
+  }
+}
+
+const earliestPickup = (leadMinutes = MIN_PICKUP_LEAD_MINUTES) => amsterdamWallOffset(leadMinutes);
+
 /**
  * The homepage bar. A trip in the URL (Edit on the car step) fills the fields. With no trip in the URL the bar keeps
  * what the visitor typed, including when the browser comes back from /book.
@@ -63,6 +79,8 @@ export function JourneyBar({
   onTripChange,
   cancelHref,
   onCancel,
+  leadMinutes = MIN_PICKUP_LEAD_MINUTES,
+  leadError,
 }: {
   locale: string;
   copy: BookingCopy;
@@ -80,6 +98,10 @@ export function JourneyBar({
   cancelHref?: string;
   /** The journey step's Cancel callback when editing within the booking flow */
   onCancel?: () => void;
+  /** Minutes of notice from Settings → Booking rules (min notice hours × 60). */
+  leadMinutes?: number;
+  /** Calendar footer when a chosen time is inside the lead window. */
+  leadError?: string;
 }) {
   const uid = useId();
   const ids = { from: `${uid}-from`, to: `${uid}-to`, hours: `${uid}-hours`, at: `${uid}-at`, guests: `${uid}-guests`, guestsLabel: `${uid}-guests-label`, flight: `${uid}-flight`, error: `${uid}-error` };
@@ -143,16 +165,16 @@ export function JourneyBar({
 
   useEffect(() => {
     if (tripRef.current.at) return;
-    const now = netherlandsNow();
+    const now = earliestPickup(leadMinutes);
     autoAt.current = now;
     setTrip((current) => (current.at ? current : { ...current, at: now }));
     setFieldsKey((k) => k + 1);
-  }, []);
+  }, [leadMinutes]);
 
   // The hero's bar starts again when the visitor comes back after sending a booking (QA round 3, bug 3)
   useResetAfterBooking(() => {
     if (!action) return;
-    const now = netherlandsNow();
+    const now = earliestPickup(leadMinutes);
     autoAt.current = now;
     setTrip({ ...emptyTrip(), at: now });
     setProblems([]);
@@ -165,13 +187,14 @@ export function JourneyBar({
   };
   const dark = tone === "dark";
   const airport = pickupAtAirport(trip);
+  const soonMessage = leadError ?? messages.pickupTooSoon;
 
   const message = (field: TripField) =>
     ({
       collection: messages.collectionRequired,
       destination: messages.destinationRequired,
       consecutivePlace: messages.consecutivePlace,
-      pickupAt: wallMinutes(trip.at) === null ? messages.pickupInvalid : isPastWall(trip.at, netherlandsNow()) ? messages.pickupPast : messages.pickupTooFar,
+      pickupAt: wallMinutes(trip.at) === null ? messages.pickupInvalid : isBeforeLead(trip.at, netherlandsNow(), leadMinutes) ? soonMessage : messages.pickupTooFar,
       durationHours: messages.checkHighlighted,
       guests: messages.guestsRequired,
       flightNumber: messages.flightInvalid,
@@ -179,8 +202,8 @@ export function JourneyBar({
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     let current: Trip = trip;
-    if (autoAt.current && trip.at === autoAt.current && tripProblems(current, netherlandsNow()).includes("pickupAt")) {
-      const fresh = netherlandsNow();
+    if (autoAt.current && trip.at === autoAt.current && tripProblems(current, netherlandsNow(), leadMinutes).includes("pickupAt")) {
+      const fresh = earliestPickup(leadMinutes);
       current = { ...current, at: fresh };
       autoAt.current = fresh;
       setTrip((t) => ({ ...t, at: fresh }));
@@ -189,7 +212,7 @@ export function JourneyBar({
       const hidden = e.currentTarget.elements.namedItem("at");
       if (hidden instanceof HTMLInputElement) hidden.value = fresh;
     }
-    const found = tripProblems(current, netherlandsNow());
+    const found = tripProblems(current, netherlandsNow(), leadMinutes);
     // A picked suggestion (or a repeat seed that restored its place id) is required; typed-only empty ids stay invalid.
     // Text alone is not enough — except when a non-empty id is already on the place (repeat / curated restore).
     if (!current.from.id?.trim() && !found.includes("collection")) {
@@ -215,6 +238,7 @@ export function JourneyBar({
       document.getElementById(focusId)?.focus();
       return;
     }
+    if (action) clearStoredBookingDraft();
     if (onDone) {
       e.preventDefault();
       onDone(current);
@@ -476,14 +500,14 @@ export function JourneyBar({
           const edited = at !== autoAt.current;
           if (edited) autoAt.current = "";
           update({ at });
-          // The picker refuses a past time; a typed or restored one still shows the message without blocking the rest of the form
-          if (edited && at && isPastWall(at, netherlandsNow())) setProblems(["pickupAt"]);
         }}
         invalid={invalid("pickupAt")}
         describedBy={describedBy("pickupAt")}
         tone={tone}
         size="md"
         fillCell
+        leadMinutes={leadMinutes}
+        leadError={soonMessage}
         className={dateClass}
       />
     </>,
@@ -638,7 +662,7 @@ export function JourneyBar({
             </Link>
           ) : null}
           <button type="submit" disabled={consecutive} aria-describedby={consecutive ? ids.error : undefined} className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 bg-ink-950 px-5 text-[13px] font-semibold tracking-wide text-white hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto">
-            {t.chooseCar}
+            {onCancel ? t.updateJourney : t.chooseCar}
             <ArrowIcon />
           </button>
         </div>

@@ -144,7 +144,7 @@ export function GuestBookingView({
         const moved = now.status !== displayStatus || now.lastMessageAt !== lastMessageAt || (now.invoice ?? null) !== (invoice?.number ?? null);
         const paymentMoved = (now.payment ?? null) !== (paymentStatus ?? null);
         if (now.status !== displayStatus) setLiveStatus(now.status);
-        if (moved || paymentMoved) refreshOnce(router, now.status !== displayStatus);
+        if (moved || paymentMoved) refreshOnce(router, true);
       } catch {}
     };
     void ask();

@@ -19,6 +19,8 @@ import { visitor } from "@/lib/request-meta";
 import { SERVICES } from "@/lib/quotes/constants";
 import { createQuoteRequest, NoVehicleError } from "@/lib/quotes/create";
 import { readStops } from "@/lib/quotes/stops";
+import { bookingRules } from "@/lib/admin/booking-rules";
+import { interpolate } from "@/lib/i18n/interpolate";
 import { quoteSchema, type QuoteField } from "@/lib/quotes/validation";
 import { getCorporateContact } from "./access";
 import { MESSAGEABLE, REF_RE, partnerOwns } from "./bookings";
@@ -57,7 +59,16 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   const contact = await getCorporateContact();
   if (!contact) return { status: "locked", message: c.sessionExpired };
 
-  const parsed = quoteSchema(f, stops).safeParse({
+  const rules = await bookingRules().catch((err) => {
+    console.error("[portal] booking rules unavailable", err);
+    return null;
+  });
+  if (!rules) return fail(f.quoteServerError);
+  const leadMinutes = rules.minNoticeHours * 60;
+  const tooSoon =
+    rules.minNoticeHours === 1 ? f.quoteTooSoonOne : interpolate(f.quoteTooSoon, { hours: rules.minNoticeHours });
+
+  const parsed = quoteSchema({ ...f, pickupTooSoon: tooSoon }, stops, leadMinutes).safeParse({
     ...values,
     name: contact.name,
     email: contact.email,

@@ -104,7 +104,7 @@ export type UpdateState = { ok?: boolean; error?: string };
  */
 function partnerEmailKind(from: RequestStatus, to: RequestStatus, fromAmount: string | null, toAmount: string | null): EnquiryEmailKind | null {
   if (from !== to) {
-    if (to === "contacted") return from === "new" ? "contacted" : null; // "we have picked it up": only on the first step, not when a booking moves back
+    if (to === "contacted") return from === "contacted" ? null : "contacted";
     if (to === "quoted") return toAmount !== null ? "quoted" : null; // a quote with no amount is nothing to answer
     // The confirmation letter is only for the step into Confirmed. Completed, In discussion and Payment do not send it.
     if (to === "confirmed") return from === "confirmed" ? null : "confirmed";
