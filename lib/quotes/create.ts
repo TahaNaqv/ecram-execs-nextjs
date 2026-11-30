@@ -63,9 +63,10 @@ export async function createQuoteRequest(input: NewQuoteRequest, events: NewEven
           });
           if (clash) throw new CarClashError(clash);
         }
+        // Payment standing starts OPEN (pending): only Mollie webhook sync or an admin marks PAID.
         const [request] = await tx
           .insert(schema.quoteRequests)
-          .values({ ...values, reference: makeReference("EE") })
+          .values({ ...values, reference: makeReference("EE"), paymentStatus: "OPEN" })
           .returning();
         if (events.length > 0) await tx.insert(schema.requestEvents).values(events.map((e) => ({ ...e, requestId: request.id })));
         return request;

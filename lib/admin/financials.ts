@@ -3,7 +3,6 @@ import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-o
 import { bookingEuros } from "@/lib/admin/queries";
 import {
   addDays,
-  CORPORATE_TERM_DAYS,
   FINANCIAL_PAGE_SIZE,
   monthWindow,
   resolveRange,
@@ -26,17 +25,18 @@ import { moneybirdConfig, moneybirdInvoiceLink } from "@/lib/moneybird/config";
 const q = schema.quoteRequests;
 const contacts = schema.corporateContacts;
 const invoices = schema.bookingInvoices;
+const pay = schema.payments;
+const mb = schema.moneybirdInvoices;
 
 const PAYMENT_STATUSES: readonly PaymentStatus[] = ["paid", "pending", "overdue", "refunded", "failed"];
 
 /**
- * How a booking is settled. There is no payments table: Mollie is not written onto the booking.
+ * How a booking is settled — from money actually received, not booking status alone.
  *
- * - A public booking is paid when it is reserved (confirmed or completed).
- * - A corporate booking is paid once the team marks it completed. Until then it is pending, and
- *   overdue when the ride was more than {@link CORPORATE_TERM_DAYS} days ago and it is still only confirmed.
- * - A booking cancelled after it had been confirmed or completed is refunded, and left out of revenue.
- * - `failed` is reserved for a charge the processor refused. Nothing in the database records that yet.
+ * Received = Moneybird (total − unpaid) when an invoice exists, else Mollie paid net
+ * (amount − refunded − charged back). Paid when received covers the booking total;
+ * any remainder is Pending. Refunded when refunds wiped the receipt (or a confirmed
+ * booking was cancelled after payment). Overdue is no longer used.
  *
  * The date is the pick-up (Amsterdam wall time), or the moment the booking was created when it has none.
  */
@@ -73,14 +73,67 @@ function wasConfirmedThenCancelled() {
   )`;
 }
 
-function settlementSql() {
+/** Booking total in cents (same basis as Mollie / Moneybird). */
+function bookingCentsSql() {
+  return sql`round(${bookingEuros()} * 100)::bigint`;
+}
+
+/** Mollie paid net for this booking (all modes the admin ledger sees). */
+function molliePaidNetSql() {
+  return sql`coalesce((
+    select sum(${pay.amountCents} - ${pay.refundedCents} - ${pay.chargedBackCents})
+    from ${pay}
+    where ${pay.requestId} = ${q.id} and ${pay.status} = 'paid'
+  ), 0)`;
+}
+
+function mollieRefundedSql() {
+  return sql`coalesce((
+    select sum(${pay.refundedCents} + ${pay.chargedBackCents})
+    from ${pay}
+    where ${pay.requestId} = ${q.id} and ${pay.status} = 'paid'
+  ), 0)`;
+}
+
+/** Moneybird settled amount on the live invoice, if any. */
+function moneybirdPaidSql() {
+  return sql`coalesce((
+    select greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)
+    from ${mb}
+    where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null
+    order by ${mb.createdAt} desc
+    limit 1
+  ), 0)`;
+}
+
+/**
+ * Actual euros received for the booking, in cents.
+ * Prefer Moneybird's paid balance when an invoice exists (covers bank transfer); otherwise Mollie net.
+ */
+function receivedCentsSql() {
   return sql`case
-    when ${q.status} = 'cancelled' and ${wasConfirmedThenCancelled()} then 'refunded'
-    when not ${isCorporateSql()} and ${q.status} in ('confirmed', 'completed') then 'paid'
-    when ${isCorporateSql()} and ${q.status} = 'completed' then 'paid'
-    when ${isCorporateSql()} and ${q.status} = 'confirmed'
-      and ${activityAt()} + interval '${sql.raw(String(CORPORATE_TERM_DAYS))} days' < (now() at time zone 'Europe/Amsterdam') then 'overdue'
-    when ${q.status} in ('confirmed', 'completed') then 'pending'
+    when exists (
+      select 1 from ${mb}
+      where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null
+    ) then ${moneybirdPaidSql()}
+    else ${molliePaidNetSql()}
+  end`;
+}
+
+function outstandingCentsSql() {
+  return sql`greatest(${bookingCentsSql()} - ${receivedCentsSql()}, 0)`;
+}
+
+function settlementSql() {
+  // Paid only when actual receipts cover the booking total — never from booking status alone.
+  return sql`case
+    when ${mollieRefundedSql()} > 0 and ${receivedCentsSql()} <= 0 then 'refunded'
+    when ${q.status} = 'cancelled' and (${wasConfirmedThenCancelled()} or ${mollieRefundedSql()} > 0) then 'refunded'
+    when ${receivedCentsSql()} > 0 and ${receivedCentsSql()} >= ${bookingCentsSql()} and ${bookingCentsSql()} > 0 then 'paid'
+    when ${outstandingCentsSql()} > 0 and (
+      ${q.status} in ('confirmed', 'completed', 'quoted')
+      or ${receivedCentsSql()} > 0
+    ) then 'pending'
     else 'excluded'
   end`;
 }
@@ -89,7 +142,12 @@ function inLedger() {
   return sql`(
     ${bookingEuros()} > 0
     and (
-      ${q.status} in ('confirmed', 'completed')
+      ${receivedCentsSql()} > 0
+      or ${mollieRefundedSql()} > 0
+      or (
+        ${q.status} in ('confirmed', 'completed', 'quoted')
+        and ${outstandingCentsSql()} > 0
+      )
       or (${q.status} = 'cancelled' and ${wasConfirmedThenCancelled()})
     )
   )`;
@@ -146,37 +204,47 @@ export async function getFinancialSummary(query: FinancialQuery): Promise<Financ
   const period = resolveRange(query);
   const month = monthWindow();
   const year = yearWindow();
-  // Settlement is worked out once per booking, then every card reads that row.
+  // Settlement and received cents are worked out once per booking, then every card reads that row.
+  // inLedger keeps New/unpriced noise out of Pending while Paid still requires real receipts.
   const ledger = db
     .select({
       euros: bookingEuros().as("euros"),
+      received: sql<string>`(${receivedCentsSql()}::numeric / 100)`.as("received"),
+      outstanding: sql<string>`(${outstandingCentsSql()}::numeric / 100)`.as("outstanding"),
+      refundedAmt: sql<string>`(${mollieRefundedSql()}::numeric / 100)`.as("refunded_amt"),
       status: sql<string>`${q.status}`.as("status"),
       activity: activityAt().as("activity"),
       corporate: isCorporateSql().as("corporate"),
       settlement: settlementSql().as("settlement"),
     })
     .from(q)
+    .where(inLedger())
     .as("ledger");
   const during = (from: string, to: string) =>
     sql`${ledger.activity} >= ${from}::timestamp and ${ledger.activity} < ${to}::timestamp`;
-  const recognised = sql`${ledger.euros} > 0 and ${ledger.status} in ('confirmed', 'completed')`;
+  // Every card reads received euros (Mollie / Moneybird), never booking status alone.
+  // Month and YTD use their own calendar windows so they cannot mirror a single period figure.
+  const receivedIn = (from: string, to: string) =>
+    sql`${ledger.received} > 0 and ${ledger.settlement} <> 'refunded' and ${during(from, to)}`;
+  const outstandingIn = (from: string, to: string) =>
+    sql`${ledger.outstanding} > 0 and ${ledger.settlement} <> 'refunded' and ${during(from, to)}`;
   const [row] = await db
     .select({
-      periodRevenue: sql<string>`coalesce(round(sum(${ledger.euros}) filter (where ${recognised} and ${during(period.from, period.to)}), 2), 0)`,
-      monthRevenue: sql<string>`coalesce(round(sum(${ledger.euros}) filter (where ${recognised} and ${during(month.from, month.to)}), 2), 0)`,
-      ytdRevenue: sql<string>`coalesce(round(sum(${ledger.euros}) filter (where ${recognised} and ${during(year.from, year.to)}), 2), 0)`,
-      paid: sql<string>`coalesce(round(sum(${ledger.euros}) filter (where ${ledger.euros} > 0 and ${ledger.settlement} = 'paid' and ${during(period.from, period.to)}), 2), 0)`,
-      paidCount: sql<number>`count(*) filter (where ${ledger.euros} > 0 and ${ledger.settlement} = 'paid' and ${during(period.from, period.to)})`.mapWith(Number),
-      pending: sql<string>`coalesce(round(sum(${ledger.euros}) filter (where ${ledger.euros} > 0 and ${ledger.settlement} = 'pending' and ${during(period.from, period.to)}), 2), 0)`,
-      pendingCount: sql<number>`count(*) filter (where ${ledger.euros} > 0 and ${ledger.settlement} = 'pending' and ${during(period.from, period.to)})`.mapWith(Number),
-      overdue: sql<string>`coalesce(round(sum(${ledger.euros}) filter (where ${ledger.euros} > 0 and ${ledger.settlement} = 'overdue' and ${during(period.from, period.to)}), 2), 0)`,
-      overdueCount: sql<number>`count(*) filter (where ${ledger.euros} > 0 and ${ledger.settlement} = 'overdue' and ${during(period.from, period.to)})`.mapWith(Number),
-      refunded: sql<string>`coalesce(round(sum(${ledger.euros}) filter (where ${ledger.euros} > 0 and ${ledger.settlement} = 'refunded' and ${during(period.from, period.to)}), 2), 0)`,
-      refundedCount: sql<number>`count(*) filter (where ${ledger.euros} > 0 and ${ledger.settlement} = 'refunded' and ${during(period.from, period.to)})`.mapWith(Number),
-      abv: sql<string | null>`round(avg(${ledger.euros}) filter (where ${ledger.euros} > 0 and ${ledger.status} = 'completed' and ${during(period.from, period.to)}), 2)`,
-      completedCount: sql<number>`count(*) filter (where ${ledger.euros} > 0 and ${ledger.status} = 'completed' and ${during(period.from, period.to)})`.mapWith(Number),
-      corporateRevenue: sql<string>`coalesce(round(sum(${ledger.euros}) filter (where ${recognised} and ${ledger.corporate} and ${during(period.from, period.to)}), 2), 0)`,
-      publicRevenue: sql<string>`coalesce(round(sum(${ledger.euros}) filter (where ${recognised} and not ${ledger.corporate} and ${during(period.from, period.to)}), 2), 0)`,
+      periodRevenue: sql<string>`coalesce(round(sum(${ledger.received}) filter (where ${receivedIn(period.from, period.to)}), 2), 0)`,
+      monthRevenue: sql<string>`coalesce(round(sum(${ledger.received}) filter (where ${receivedIn(month.from, month.to)}), 2), 0)`,
+      ytdRevenue: sql<string>`coalesce(round(sum(${ledger.received}) filter (where ${receivedIn(year.from, year.to)}), 2), 0)`,
+      // Paid = sum of actual receipts; Pending = unpaid remainder. Partial bookings contribute to both.
+      paid: sql<string>`coalesce(round(sum(${ledger.received}) filter (where ${receivedIn(period.from, period.to)}), 2), 0)`,
+      paidCount: sql<number>`count(*) filter (where ${receivedIn(period.from, period.to)})`.mapWith(Number),
+      pending: sql<string>`coalesce(round(sum(${ledger.outstanding}) filter (where ${outstandingIn(period.from, period.to)}), 2), 0)`,
+      pendingCount: sql<number>`count(*) filter (where ${outstandingIn(period.from, period.to)})`.mapWith(Number),
+      refunded: sql<string>`coalesce(round(sum(greatest(${ledger.refundedAmt}, ${ledger.euros})) filter (where ${ledger.settlement} = 'refunded' and ${during(period.from, period.to)}), 2), 0)`,
+      refundedCount: sql<number>`count(*) filter (where ${ledger.settlement} = 'refunded' and ${during(period.from, period.to)})`.mapWith(Number),
+      // Average of actual paid amounts on bookings that received money in the period (not booking status).
+      abv: sql<string | null>`round(avg(${ledger.received}) filter (where ${receivedIn(period.from, period.to)}), 2)`,
+      completedCount: sql<number>`count(*) filter (where ${receivedIn(period.from, period.to)})`.mapWith(Number),
+      corporateRevenue: sql<string>`coalesce(round(sum(${ledger.received}) filter (where ${receivedIn(period.from, period.to)} and ${ledger.corporate}), 2), 0)`,
+      publicRevenue: sql<string>`coalesce(round(sum(${ledger.received}) filter (where ${receivedIn(period.from, period.to)} and not ${ledger.corporate}), 2), 0)`,
     })
     .from(ledger);
 
@@ -188,8 +256,8 @@ export async function getFinancialSummary(query: FinancialQuery): Promise<Financ
     paidCount: num(row?.paidCount),
     pending: num(row?.pending),
     pendingCount: num(row?.pendingCount),
-    overdue: num(row?.overdue),
-    overdueCount: num(row?.overdueCount),
+    overdue: 0,
+    overdueCount: 0,
     refunded: num(row?.refunded),
     refundedCount: num(row?.refundedCount),
     abv: row?.abv == null ? null : num(row.abv),
@@ -220,6 +288,9 @@ type LedgerRow = {
   bookingStatus: string;
   settlement: string;
   activityAt: string;
+  receivedCents: number;
+  outstandingCents: number;
+  refundedCents: number;
 };
 
 function sortExpr(query: FinancialQuery): SQL {
@@ -258,6 +329,9 @@ async function selectLedger(query: FinancialQuery, limit: number, offset: number
         bookingStatus: q.status,
         settlement: sql<string>`${settlementSql()}`,
         activityAt: sql<string>`to_char(${activityAt()}, 'YYYY-MM-DD"T"HH24:MI:SS')`,
+        receivedCents: sql<number>`${receivedCentsSql()}`.mapWith(Number),
+        outstandingCents: sql<number>`${outstandingCentsSql()}`.mapWith(Number),
+        refundedCents: sql<number>`${mollieRefundedSql()}`.mapWith(Number),
       })
       .from(q)
       .leftJoin(contacts, eq(contacts.id, q.corporateContactId))
@@ -351,6 +425,9 @@ export function presentLedger(
     const sign = row.settlement === "refunded" ? -1 : 1;
     const invoice = invoicesByRequest.get(row.id);
     const mbInvoice = moneybirdByRequest.get(row.id);
+    const received = Math.max(0, num(row.receivedCents) / 100);
+    const outstanding = Math.max(0, num(row.outstandingCents) / 100);
+    const refunded = Math.max(0, num(row.refundedCents) / 100);
     return {
       id: row.id,
       reference: row.reference,
@@ -370,6 +447,9 @@ export function presentLedger(
       vatEstimated: vat.estimated,
       status: asStatus(row.settlement),
       bookingStatus: asBookingStatus(row.bookingStatus),
+      received,
+      outstanding,
+      refunded,
       invoiceId: invoice?.id ?? null,
       invoiceCount: invoice?.count ?? 0,
       invoiceFile: invoice?.fileName ?? null,

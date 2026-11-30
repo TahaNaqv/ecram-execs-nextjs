@@ -14,7 +14,8 @@ export const FINANCIAL_KEYS = ["range", "from", "to", "status", "q", "sort", "di
 
 export type RangePreset = "today" | "week" | "month" | "custom";
 export type PaymentStatus = "paid" | "pending" | "overdue" | "refunded" | "failed";
-export type StatusFilter = "all" | Exclude<PaymentStatus, "failed">;
+/** Overdue is kept on PaymentStatus for old rows/CSV maps but is no longer a filter or card bucket. */
+export type StatusFilter = "all" | "paid" | "pending" | "refunded";
 export type SortKey = "date" | "amount" | "reference" | "client" | "status";
 
 export type FinancialQuery = {
@@ -42,8 +43,9 @@ export type FinancialSummary = {
   overdueCount: number;
   refunded: number;
   refundedCount: number;
-  /** Mean gross of completed rides in the selected period. Null when there are none. */
+  /** Mean of actual paid amounts on bookings with receipts in the selected period. Null when there are none. */
   abv: number | null;
+  /** Bookings with a positive paid amount in the period (denominator for ABV). */
   completedCount: number;
   corporateRevenue: number;
   publicRevenue: number;
@@ -67,6 +69,12 @@ export type PresentedFinancialRow = {
   status: PaymentStatus;
   /** The booking's own status, as stored on the request. */
   bookingStatus: RequestStatus;
+  /** Actual euros received (Mollie / Moneybird), net of refunds. */
+  received: number;
+  /** Euros still owed on the booking. */
+  outstanding: number;
+  /** Euros refunded / charged back on Mollie payments. */
+  refunded: number;
   invoiceId: string | null;
   invoiceCount: number;
   invoiceFile: string | null;
@@ -78,7 +86,7 @@ export type PresentedFinancialRow = {
   activityAt: string;
 };
 
-const STATUSES: readonly StatusFilter[] = ["all", "paid", "pending", "overdue", "refunded"];
+const STATUSES: readonly StatusFilter[] = ["all", "paid", "pending", "refunded"];
 const SORTS: readonly SortKey[] = ["date", "amount", "reference", "client", "status"];
 
 function one(value: string | string[] | undefined): string | undefined {

@@ -3,12 +3,11 @@ import { connection } from "next/server";
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { cache } from "react";
 import { listedCorporatePartners } from "@/lib/admin/live-queries";
-import { bookingEuros } from "@/lib/admin/queries";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { normalizeVehicleKey, vehicleModel } from "@/lib/fleet/vehicles";
 
-const { quoteRequests: q, vehicles, corporateContacts: contacts } = schema;
+const { quoteRequests: q, vehicles, corporateContacts: contacts, payments: pay, moneybirdInvoices: mb } = schema;
 
 // pickup_at and return_at are Netherlands wall-clock times stored without a zone, so "now" and "today" are read there as well
 const NOW = sql`(now() at time zone 'Europe/Amsterdam')`;
@@ -45,7 +44,7 @@ export type DashboardFigures = {
   jobs: { today: number; nextAt: string | null };
   /** Every corporate partner account, the same set as the Corporate Partners list */
   partners: { total: number };
-  /** Every booking that was not cancelled, at the calculated price: the same total the bookings list used to show as Total business */
+  /** Actual money received (Mollie / Moneybird), net of refunds — not calculated booking totals. */
   revenue: { amount: string; count: number };
 };
 
@@ -53,7 +52,7 @@ export type DashboardFigures = {
 export const dashboardFigures = cache(async (): Promise<DashboardFigures> => {
   await connection();
   await requireAdmin();
-  const [[fleet], todays, [partners], [revenue]] = await Promise.all([
+  const [[fleet], todays, [partners], revenue] = await Promise.all([
     db
       .select({
         available: sql<number>`count(*) filter (where ${vehicles.status} = 'available')`.mapWith(Number),
@@ -65,13 +64,38 @@ export const dashboardFigures = cache(async (): Promise<DashboardFigures> => {
       .from(q)
       .where(todayJobsWhere()),
     db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(contacts).where(listedCorporatePartners()),
-    db
-      .select({
-        amount: sql<string>`coalesce(round(sum(${bookingEuros()}), 2), 0)`,
-        count: sql<number>`count(*)`.mapWith(Number),
-      })
-      .from(q)
-      .where(sql`${q.status} <> 'cancelled'`),
+    // Actual money received: Mollie paid net, plus Moneybird settled invoices that have no Mollie receipt
+    (async () => {
+      const [[mollie], [bird]] = await Promise.all([
+        db
+          .select({
+            cents: sql<number>`coalesce(sum(${pay.amountCents} - ${pay.refundedCents} - ${pay.chargedBackCents}), 0)`.mapWith(Number),
+            count: sql<number>`count(distinct ${pay.requestId})`.mapWith(Number),
+          })
+          .from(pay)
+          .where(and(eq(pay.status, "paid"), isNotNull(pay.requestId))),
+        db
+          .select({
+            cents: sql<number>`coalesce(sum(greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)), 0)`.mapWith(Number),
+            count: sql<number>`count(distinct ${mb.requestId})`.mapWith(Number),
+          })
+          .from(mb)
+          .where(
+            and(
+              eq(mb.kind, "invoice"),
+              sql`${mb.creditedAt} is null`,
+              isNotNull(mb.requestId),
+              sql`not exists (
+                select 1 from ${pay} p
+                where p.request_id = ${mb.requestId} and p.status = 'paid'
+                  and (p.amount_cents - p.refunded_cents - p.charged_back_cents) > 0
+              )`,
+            ),
+          ),
+      ]);
+      const cents = (mollie?.cents ?? 0) + (bird?.cents ?? 0);
+      return { amount: (cents / 100).toFixed(2), count: (mollie?.count ?? 0) + (bird?.count ?? 0) };
+    })(),
   ]);
 
   const now = amsterdamNow();

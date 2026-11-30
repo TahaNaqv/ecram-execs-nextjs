@@ -104,7 +104,10 @@ export const quoteRequests = pgTable(
     securityNotes: text("security_notes"),
     /** The close protection company on this booking (28 Nov 2026). Restricted like the security notes. */
     protectionCompanyId: uuid("protection_company_id").references((): AnyPgColumn => protectionCompanies.id, { onDelete: "set null" }),
-    /** Current payment status: "PAID", "OPEN", "UNPAID". Synchronized from online payments and test mode. */
+    /**
+     * Payment standing on the booking: OPEN (pending — default on create), PARTIAL, PAID, or UNPAID.
+     * Never set to PAID at insert; Mollie webhook sync (`syncBookingPaymentStatus`) or an admin update only.
+     */
     paymentStatus: text("payment_status").default("OPEN"),
     /** What the customer agreed to pay, in cents, when they ticked the terms: nothing above it is charged by itself. */
     consentedCents: integer("consented_cents"),

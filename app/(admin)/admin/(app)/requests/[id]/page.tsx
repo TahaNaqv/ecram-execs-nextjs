@@ -163,7 +163,15 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
   const history = Array.isArray(events) ? events : [];
   const price = r.priceEstimate && typeof r.priceEstimate === "object" ? r.priceEstimate : null;
   const feeOnly = paidSoFar?.kind === "fee";
-  const paymentBadgeStatus = feeOnly ? "PARTIAL" : paidSoFar?.kind === "full" ? "PAID" : r.paymentStatus;
+  // Never show PAID from a stored column alone — only when receipts cover the total (or fee-only PARTIAL).
+  const stalePaid = !paidSoFar || paidSoFar.kind === "unpaid";
+  const paymentBadgeStatus = feeOnly
+    ? "PARTIAL"
+    : paidSoFar?.kind === "full"
+      ? "PAID"
+      : stalePaid && (r.paymentStatus === "PAID" || r.paymentStatus === "PARTIAL")
+        ? "OPEN"
+        : r.paymentStatus;
   const bookedOn = amsterdamDay(r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt));
   const notice = leadNotice(r.pickupAt, bookedOn);
   const leadCopy =

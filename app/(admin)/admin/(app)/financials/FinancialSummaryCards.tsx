@@ -1,13 +1,13 @@
 import { formatEuro } from "@/lib/admin/format";
-import { CORPORATE_TERM_DAYS, type FinancialSummary, type RangePreset } from "@/lib/admin/financials-shared";
+import { type FinancialSummary, type RangePreset } from "@/lib/admin/financials-shared";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { BriefcaseIcon, EuroIcon, FileTextIcon } from "../../_components/icons";
 
 type Copy = Dictionary["admin"]["financials"];
 
-function percent(part: number, whole: number): string | null {
-  if (!(whole > 0)) return null;
+function percent(part: number, whole: number): string {
+  if (!(whole > 0)) return new Intl.NumberFormat("nl-NL", { style: "percent", maximumFractionDigits: 1 }).format(0);
   return new Intl.NumberFormat("nl-NL", { style: "percent", maximumFractionDigits: 1 }).format(part / whole);
 }
 
@@ -64,8 +64,7 @@ export function FinancialSummaryCards({
   const settlement = [
     { label: copy.paid, amount: summary.paid, count: summary.paidCount },
     { label: copy.pending, amount: summary.pending, count: summary.pendingCount },
-    { label: copy.overdue, amount: summary.overdue, count: summary.overdueCount },
-    ...(summary.refundedCount > 0 ? [{ label: copy.refunded, amount: summary.refunded, count: summary.refundedCount }] : []),
+    { label: copy.refunded, amount: summary.refunded, count: summary.refundedCount },
   ];
 
   return (
@@ -101,50 +100,46 @@ export function FinancialSummaryCards({
         </Card>
 
         <Card label={copy.splitTitle} icon={<BriefcaseIcon />}>
+          <dl className="mt-3 space-y-2">
+            <div className="flex items-baseline justify-between gap-3 text-sm">
+              <dt className="inline-flex items-center gap-1.5 text-zinc-500">
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-zinc-950" />
+                {copy.splitCorporate}
+              </dt>
+              <dd className="font-semibold tabular-nums text-zinc-950">
+                {corporatePct}
+                <span className="ml-1.5 font-normal text-zinc-500">{formatEuro(summary.corporateRevenue)}</span>
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-3 text-sm">
+              <dt className="inline-flex items-center gap-1.5 text-zinc-500">
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-zinc-300" />
+                {copy.splitPublic}
+              </dt>
+              <dd className="font-semibold tabular-nums text-zinc-950">
+                {publicPct}
+                <span className="ml-1.5 font-normal text-zinc-500">{formatEuro(summary.publicRevenue)}</span>
+              </dd>
+            </div>
+          </dl>
           {whole > 0 ? (
-            <>
-              <dl className="mt-3 space-y-2">
-                <div className="flex items-baseline justify-between gap-3 text-sm">
-                  <dt className="inline-flex items-center gap-1.5 text-zinc-500">
-                    <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-zinc-950" />
-                    {copy.splitCorporate}
-                  </dt>
-                  <dd className="font-semibold tabular-nums text-zinc-950">
-                    {corporatePct}
-                    <span className="ml-1.5 font-normal text-zinc-500">{formatEuro(summary.corporateRevenue)}</span>
-                  </dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-3 text-sm">
-                  <dt className="inline-flex items-center gap-1.5 text-zinc-500">
-                    <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-zinc-300" />
-                    {copy.splitPublic}
-                  </dt>
-                  <dd className="font-semibold tabular-nums text-zinc-950">
-                    {publicPct}
-                    <span className="ml-1.5 font-normal text-zinc-500">{formatEuro(summary.publicRevenue)}</span>
-                  </dd>
-                </div>
-              </dl>
-              <div className="mt-auto pt-3">
-                <div
-                  className="grid h-1.5 overflow-hidden rounded-full"
-                  style={{ gridTemplateColumns: `${corporateShare}% ${publicShare}%` }}
-                  role="img"
-                  aria-label={`${copy.splitCorporate} ${corporatePct}, ${copy.splitPublic} ${publicPct}`}
-                >
-               
-                </div>
+            <div className="mt-auto pt-3">
+              <div
+                className="grid h-1.5 overflow-hidden rounded-full bg-zinc-100"
+                style={{ gridTemplateColumns: `${corporateShare}% ${publicShare}%` }}
+                role="img"
+                aria-label={`${copy.splitCorporate} ${corporatePct}, ${copy.splitPublic} ${publicPct}`}
+              >
+                <span className="bg-zinc-950" />
+                <span className="bg-zinc-300" />
               </div>
-            </>
+            </div>
           ) : (
-            <>
-              <p className="mt-3 text-2xl font-semibold tabular-nums tracking-tight text-zinc-950">—</p>
-              <p className="mt-auto pt-2 text-xs text-zinc-500">{copy.splitEmpty}</p>
-            </>
+            <p className="mt-auto pt-2 text-xs text-zinc-500">{copy.splitEmpty}</p>
           )}
         </Card>
       </div>
-      <p className="mt-3 max-w-4xl text-xs leading-5 text-zinc-500">{interpolate(copy.settlementNote, { days: CORPORATE_TERM_DAYS })}</p>
+      <p className="mt-3 max-w-4xl text-xs leading-5 text-zinc-500">{copy.settlementNote}</p>
     </div>
   );
 }

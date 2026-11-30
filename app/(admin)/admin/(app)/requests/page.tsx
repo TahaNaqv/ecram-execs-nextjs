@@ -257,8 +257,12 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
       const title = interpolate(feeOnly ? t.requests.feePaidNote : t.requests.partPaidNote, { paid: paidLabel, rest });
       return { status: "PARTIAL" as const, title, label: feeOnly ? interpolate(t.review.serviceFeeBadge, { amount: paidLabel }) : undefined };
     }
+    // Paid only when Mollie (or recorded) receipts cover the total — never from a stale paymentStatus alone.
     if (received > 0 && total > 0 && received >= total) return { status: "PAID" };
-    return { status: paymentStanding(r.paymentStatus, false, waiting.has(r.id)), title: waiting.has(r.id) ? t.requests.notPaidNote : undefined };
+    // New / awaiting-plan bookings with no receipt: Pending (orange), even if payment_status was wrongly stored as PAID.
+    const awaiting = waiting.has(r.id) || r.status === "new" || r.status === "contacted" || r.status === "quoted";
+    const stored = received <= 0 && (r.paymentStatus?.trim().toUpperCase() === "PAID" || r.paymentStatus?.trim().toUpperCase() === "PARTIAL") ? "OPEN" : r.paymentStatus;
+    return { status: paymentStanding(stored, false, awaiting && received <= 0), title: waiting.has(r.id) ? t.requests.notPaidNote : undefined };
   };
   const paymentStatusBadge = (r: QuoteRequest) => {
     const standing = paymentStandingFor(r);

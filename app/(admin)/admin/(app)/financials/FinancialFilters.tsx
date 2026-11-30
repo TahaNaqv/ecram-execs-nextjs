@@ -17,7 +17,7 @@ import type { Locale } from "@/lib/i18n/config";
 
 type Copy = Dictionary["admin"]["financials"];
 
-const STATUSES: StatusFilter[] = ["all", "paid", "pending", "overdue", "refunded"];
+const STATUSES: StatusFilter[] = ["all", "paid", "pending", "refunded"];
 
 export function FinancialFilters({
   query,
@@ -77,7 +77,6 @@ export function FinancialFilters({
     all: copy.all,
     paid: copy.paid,
     pending: copy.pending,
-    overdue: copy.overdue,
     refunded: copy.refunded,
   };
   const sortLabel: Record<SortKey, string> = {

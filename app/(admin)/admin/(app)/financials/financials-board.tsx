@@ -40,33 +40,29 @@ function inWindow(activityAt: string, from: string, toExclusive: string) {
   return day >= from && day < toExclusive;
 }
 
-function summarizeRange(rows: PresentedFinancialRow[], base: FinancialSummary, vat: number, net: number): FinancialSummary {
-  const sum = (list: PresentedFinancialRow[]) => list.reduce((total, row) => total + row.gross, 0);
-  const recognised = rows.filter((row) => (row.bookingStatus === "confirmed" || row.bookingStatus === "completed") && row.gross > 0);
-  const paid = rows.filter((row) => row.status === "paid");
-  const pending = rows.filter((row) => row.status === "pending");
-  const overdue = rows.filter((row) => row.status === "overdue");
+function summarizeRange(rows: PresentedFinancialRow[], base: FinancialSummary, _vat: number, _net: number): FinancialSummary {
+  const sumReceived = (list: PresentedFinancialRow[]) => list.reduce((total, row) => total + row.received, 0);
+  const withReceipt = rows.filter((row) => row.received > 0 && row.status !== "refunded");
+  const withOutstanding = rows.filter((row) => row.outstanding > 0 && row.status !== "refunded");
   const refunded = rows.filter((row) => row.status === "refunded");
-  const completed = rows.filter((row) => row.bookingStatus === "completed" && row.gross > 0);
-  const periodRevenue = sum(recognised);
+  const periodRevenue = sumReceived(withReceipt);
   return {
     periodRevenue,
+    // Month / YTD stay on the server windows so custom ranges do not mirror periodRevenue.
     monthRevenue: base.monthRevenue,
     ytdRevenue: base.ytdRevenue,
-    paid: sum(paid),
-    paidCount: paid.length,
-    pending: sum(pending),
-    pendingCount: pending.length,
-    overdue: sum(overdue),
-    overdueCount: overdue.length,
-    refunded: refunded.reduce((total, row) => total + Math.abs(row.gross), 0),
+    paid: periodRevenue,
+    paidCount: withReceipt.length,
+    pending: withOutstanding.reduce((total, row) => total + row.outstanding, 0),
+    pendingCount: withOutstanding.length,
+    overdue: 0,
+    overdueCount: 0,
+    refunded: refunded.reduce((total, row) => total + Math.max(row.refunded, Math.abs(row.gross)), 0),
     refundedCount: refunded.length,
-    abv: completed.length ? sum(completed) / completed.length : null,
-    completedCount: completed.length,
-    corporateRevenue: sum(recognised.filter((row) => row.corporate)),
-    publicRevenue: sum(recognised.filter((row) => !row.corporate)),
-    // Kept on the memoized result so a range switch does not re-sum VAT or net.
-    ...(periodRevenue === net + vat ? {} : {}),
+    abv: withReceipt.length ? periodRevenue / withReceipt.length : null,
+    completedCount: withReceipt.length,
+    corporateRevenue: sumReceived(withReceipt.filter((row) => row.corporate)),
+    publicRevenue: sumReceived(withReceipt.filter((row) => !row.corporate)),
   };
 }
 

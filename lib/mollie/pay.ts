@@ -518,10 +518,10 @@ export async function collectConfirmedCharge(requestId: string): Promise<void> {
 
 /**
  * Synchronizes quoteRequests.paymentStatus with the booking's Mollie payments.
- * Sets "PAID" only when the paid amount covers the booking total.
+ * Sets "PAID" only when paid net covers the booking total (never on create; never from a query-string status).
  * A €12.50 service fee on its own is "PARTIAL": the booking stays confirmed until the rest is in.
  * "UNPAID" when the latest attempt failed, was canceled, or expired.
- * "OPEN" when a payment is in progress or still to be taken.
+ * "OPEN" (pending) when a payment is in progress or still to be taken — including brand-new bookings with no rows.
  *
  * Worked out from our own payment rows only, which hold what Mollie's API said. A status in a request (the return link,
  * the webhook) is never trusted: Mollie sends neither, and anyone can type or post one (fixed 24 Nov 2026).
@@ -540,6 +540,7 @@ export async function syncBookingPaymentStatus(requestId: string): Promise<strin
     .limit(1);
   const total = invoiceCents({ quotedAmount: bookingRow?.quotedAmount ?? null, priceEstimate: bookingRow?.priceEstimate ?? null }) ?? 0;
 
+  // Require a positive booking total and real paid net before PAID — zero-total / no-receipt must stay OPEN.
   if (paid > 0 && total > 0 && paid >= total) {
     nextStatus = "PAID";
   } else if (paid > 0) {
