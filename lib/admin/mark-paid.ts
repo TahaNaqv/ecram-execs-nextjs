@@ -1,6 +1,6 @@
 import "server-only";
 import { and, desc, eq, isNull } from "drizzle-orm";
-import { bookingReceivedCents, syncBookingPaymentStatus } from "@/lib/mollie/pay";
+import { bookingReceivedCents, paidNet, syncBookingPaymentStatus } from "@/lib/mollie/pay";
 import { mollieConfig } from "@/lib/mollie/config";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { recordPayment } from "@/lib/moneybird/payments";
@@ -44,25 +44,33 @@ export async function settleBookingAsPaid(
         console.error(`[mark-paid] Moneybird record for ${r.reference}:`, err instanceof Error ? err.message : err),
       );
     }
+    // Financials uses Moneybird (total − unpaid). Align total to the booking amount — an older
+    // invoice can sit below the final fare; keeping that total left Paid bookings as Pending.
     await db
       .update(mb)
       .set({
         unpaidCents: 0,
         state: "paid",
         paidAt: live.paidAt ?? now,
-        totalCents: live.totalCents && live.totalCents > 0 ? live.totalCents : total,
+        totalCents: total,
         updatedAt: now,
       })
       .where(eq(mb.id, live.id));
-  } else if (due > 0) {
-    const mode = mollieConfig()?.mode ?? "test";
+  }
+
+  // Always keep a local receipt row too: Financials can take Mollie/manual paid when a Moneybird
+  // refresh later reopens unpaid on the invoice copy.
+  const mode = mollieConfig()?.mode ?? "test";
+  const recorded = await paidNet(requestId, mode);
+  const gap = Math.max(0, total - recorded);
+  if (gap > 0) {
     await db.insert(pay).values({
       requestId,
       reference: r.reference,
       mode,
       purpose: "pay",
       status: "paid",
-      amountCents: due,
+      amountCents: gap,
       method: "manual",
       paidAt: now,
     });

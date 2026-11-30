@@ -83,18 +83,14 @@ export async function moneybirdPaidCents(requestId: string): Promise<number> {
 }
 
 /**
- * Actual money received for a booking: Moneybird settled balance when a live invoice exists
- * (covers bank transfer), otherwise Mollie paid net. Same rule as the Financials ledger.
+ * Actual money received for a booking: the larger of Moneybird settled balance and Mollie/manual
+ * paid net (same rule as the Financials ledger). Admin mark-Paid writes both so a Moneybird
+ * refresh cannot wipe the receipt Financials sums.
  */
 export async function bookingReceivedCents(requestId: string, mode?: "test" | "live"): Promise<number> {
-  const [hasInvoice] = await db
-    .select({ id: mb.id })
-    .from(mb)
-    .where(and(eq(mb.requestId, requestId), eq(mb.kind, "invoice"), isNull(mb.creditedAt)))
-    .limit(1);
-  if (hasInvoice) return moneybirdPaidCents(requestId);
   const resolved = mode ?? mollieConfig()?.mode ?? "test";
-  return paidNet(requestId, resolved);
+  const [mbPaid, molliePaid] = await Promise.all([moneybirdPaidCents(requestId), paidNet(requestId, resolved)]);
+  return Math.max(mbPaid, molliePaid);
 }
 
 /**

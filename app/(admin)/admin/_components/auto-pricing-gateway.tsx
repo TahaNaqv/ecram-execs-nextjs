@@ -9,7 +9,8 @@ import { interpolate } from "@/lib/i18n/interpolate";
 
 type PricingCopy = Dictionary["admin"]["pricing"];
 type StatusCopy = Dictionary["admin"]["statuses"];
-const STATUSES = ["new", "contacted", "confirmed", "completed", "cancelled"] as const;
+/** Same sequence as the Status menu (ACTIVE_STATUSES), so Notify Client can save Paid / Payment. */
+const STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
 type StatusChoice = (typeof STATUSES)[number];
 
 const asStatus = (value: string): StatusChoice => ((STATUSES as readonly string[]).includes(value) ? (value as StatusChoice) : "new");
@@ -75,7 +76,8 @@ import { bookingTotalEuros, centsOf, hasHighRateExtras, VAT_RATE, vatByRate, typ
 import { extraName, type ExtraNames } from "@/lib/pricing/extras";
 import { convoyTitle, FLEET, fleetPicks, suggestVehicle, vehicleByKey } from "@/lib/fleet/vehicles";
 import { refreshOnce } from "./refresh-once";
-import { 
+import { useBookingStatus } from "./booking-status";
+import {
   ShieldIcon,
   CheckIcon,
   XIcon,
@@ -93,6 +95,7 @@ export type RouteMapProps = { embed: string | null; open: string; openLabel: str
 export function AutoPricingGateway({
   request,
   copy,
+  statuses,
   routeMap,
   routeLabel,
   routeLine,
@@ -121,7 +124,10 @@ export function AutoPricingGateway({
   children?: React.ReactNode;
 }) {
   const router = useRouter();
-  const status = asStatus(request.status);
+  // Follow the Status menu on this page (UpdateForm publishes changes) so Notify Client saves Paid, not the stale prop.
+  const liveStatus = useBookingStatus(request.id, asStatus(request.status));
+  const status = asStatus(liveStatus);
+  const statusDirty = status !== asStatus(request.status);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -146,7 +152,7 @@ export function AutoPricingGateway({
     .filter((stop) => stop.place);
   const pickup = typeof request.pickupAt === "string" && request.pickupAt ? pickupParts(request.pickupAt) : null;
 
-  // Emails the status already saved on the booking. Status and price are changed on the rate card, not here.
+  // Saves the Status menu choice (including Paid) via authorise, then emails when that status has a letter.
   async function handleSend() {
     setLoading(true);
     try {
@@ -488,7 +494,7 @@ export function AutoPricingGateway({
                 onClick={handleSend}
                 className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs shadow-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
-                 {loading ? copy.saving : copy.notifyClient}
+                 {loading ? copy.saving : statusDirty ? `Save · ${statuses[status]}` : copy.notifyClient}
               </button>
               
               <button

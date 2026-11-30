@@ -33,7 +33,7 @@ const PAYMENT_STATUSES: readonly PaymentStatus[] = ["paid", "pending", "overdue"
 /**
  * How a booking is settled — from money actually received, not booking status alone.
  *
- * Received = Moneybird (total − unpaid) when an invoice exists, else Mollie paid net
+ * Received = the larger of Moneybird (total − unpaid) and Mollie/manual paid net
  * (amount − refunded − charged back). Paid when received covers the booking total;
  * any remainder is Pending. Refunded when refunds wiped the receipt (or a confirmed
  * booking was cancelled after payment). Overdue is no longer used.
@@ -108,16 +108,11 @@ function moneybirdPaidSql() {
 
 /**
  * Actual euros received for the booking, in cents.
- * Prefer Moneybird's paid balance when an invoice exists (covers bank transfer); otherwise Mollie net.
+ * Moneybird settled balance (bank transfer) and Mollie/manual receipts — take the larger so an
+ * admin mark-Paid receipt still counts if a Moneybird refresh reopens the invoice copy.
  */
 function receivedCentsSql() {
-  return sql`case
-    when exists (
-      select 1 from ${mb}
-      where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null
-    ) then ${moneybirdPaidSql()}
-    else ${molliePaidNetSql()}
-  end`;
+  return sql`greatest(${moneybirdPaidSql()}, ${molliePaidNetSql()})`;
 }
 
 function outstandingCentsSql() {
