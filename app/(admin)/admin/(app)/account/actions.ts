@@ -212,3 +212,32 @@ async function clearTotp(adminId: string) {
   await db.delete(schema.adminSessions).where(eq(schema.adminSessions.adminId, adminId));
   return true;
 }
+
+export type ClearTestDataState = { ok?: boolean; error?: string; cleared?: number };
+
+/**
+ * Owner-only wipe of operational/test tables (same set as `npm run db:clear-test`).
+ * Requires ALLOW_DEV_RESET=1 and is refused when NODE_ENV is production.
+ * Confirmation phrase: CLEAR-TEST-DATA.
+ */
+export async function clearTestDataAction(_prev: ClearTestDataState, formData: FormData): Promise<ClearTestDataState> {
+  const admin = await requireAdmin();
+  if (admin.role !== "owner") return { error: "Only an owner can clear test data." };
+  if (process.env.NODE_ENV === "production") return { error: "Refused: not available in production." };
+  if (process.env.ALLOW_DEV_RESET !== "1") return { error: "Set ALLOW_DEV_RESET=1 in the server environment first." };
+  if (String(formData.get("confirm") ?? "").trim() !== "CLEAR-TEST-DATA") {
+    return { error: "Type CLEAR-TEST-DATA exactly to confirm." };
+  }
+  try {
+    const { clearOperationalData, revalidateAfterClear } = await import("@/lib/admin/clear-operational-data");
+    const { before, after } = await clearOperationalData();
+    revalidateAfterClear();
+    const leftover = Object.values(after).reduce((sum, n) => sum + n, 0);
+    if (leftover > 0) return { error: "Wipe finished but some rows remain. Check the server log / db:clear-test." };
+    const cleared = Object.values(before).reduce((sum, n) => sum + n, 0);
+    return { ok: true, cleared };
+  } catch (err) {
+    console.error("[admin] clear test data failed", err);
+    return { error: err instanceof Error ? err.message : "Clear failed." };
+  }
+}

@@ -4,15 +4,19 @@
 //   ALLOW_DEV_RESET=1 npm run db:reset-dev -- --apply --confirm=RESET-DEV-DATA
 //   ALLOW_DEV_RESET=1 npm run db:reset-dev -- --all --apply --confirm=RESET-DEV-DATA
 //
+// For a full operational wipe (drivers, introducers, chats, payments, add-ons, …) while
+// keeping admin sign-in and the vehicle fleet, use: npm run db:clear-test
+//
 // The default scope is tagged test data only: demo bookings (source = 'demo'), and bookings
 // or corporate accounts whose email is on a reserved test domain (@e2e.ecramexecs.test,
 // @example.com, @example.org, @example.net). Bookings that belong to one of those accounts
 // are included. --all widens that to every booking and every corporate account.
 //
-// Nothing is written unless --apply and --confirm=RESET-DEV-DATA are both present and
-// ALLOW_DEV_RESET=1 is set for that command. NODE_ENV=production and a host or database
-// name that looks like production are refused. Admin users, drivers, vehicles, and
-// concierge chats that never became a booking are left in place.
+// Child rows (payments, refunds, Moneybird invoices, charges, messages, events) are removed
+// before bookings. Nothing is written unless --apply and --confirm=RESET-DEV-DATA are both
+// present and ALLOW_DEV_RESET=1 is set. NODE_ENV=production and a host or database name that
+// looks like production are refused. Admin users, drivers, vehicles, and orphan concierge
+// chats are left in place by this script.
 //
 // Uses DATABASE_URL only. DATABASE_URL_DIRECT is ignored so a remote direct URL cannot
 // override the database this app is actually pointed at.
@@ -39,6 +43,23 @@ const bookingInvoices = pgTable("booking_invoices", {
   id: uuid("id").primaryKey(),
   requestId: uuid("request_id").notNull(),
 });
+const bookingCharges = pgTable("booking_charges", {
+  id: uuid("id").primaryKey(),
+  requestId: uuid("request_id").notNull(),
+});
+const payments = pgTable("payments", {
+  id: uuid("id").primaryKey(),
+  requestId: uuid("request_id"),
+});
+const refunds = pgTable("refunds", {
+  id: uuid("id").primaryKey(),
+  paymentId: uuid("payment_id").notNull(),
+});
+const moneybirdInvoices = pgTable("moneybird_invoices", {
+  id: uuid("id").primaryKey(),
+  requestId: uuid("request_id"),
+  creditOf: uuid("credit_of"),
+});
 const corporateContacts = pgTable("corporate_contacts", {
   id: uuid("id").primaryKey(),
   email: text("email").notNull(),
@@ -49,6 +70,14 @@ const corporateChallenges = pgTable("corporate_challenges", {
 });
 const corporateAccess = pgTable("corporate_access", {
   id: text("id").primaryKey(),
+  contactId: uuid("contact_id").notNull(),
+});
+const corporateBookers = pgTable("corporate_bookers", {
+  id: uuid("id").primaryKey(),
+  contactId: uuid("contact_id").notNull(),
+});
+const corporateAudit = pgTable("corporate_audit", {
+  id: uuid("id").primaryKey(),
   contactId: uuid("contact_id").notNull(),
 });
 const conciergeConversations = pgTable("concierge_conversations", {
@@ -130,24 +159,40 @@ try {
     console.log("\nDry run only. Re-run with ALLOW_DEV_RESET=1, --apply, and --confirm=RESET-DEV-DATA to delete these rows.");
   } else {
     const removed = await db.transaction(async (tx) => {
+      const paymentIds = () => db.select({ id: payments.id }).from(payments).where(inArray(payments.requestId, bookingIds()));
       const chats = await tx.delete(conciergeMessages).where(inArray(conciergeMessages.conversationId, conversationIds())).returning({ id: conciergeMessages.id });
       const conversations = await tx.delete(conciergeConversations).where(inArray(conciergeConversations.requestId, bookingIds())).returning({ id: conciergeConversations.id });
       const messages = await tx.delete(bookingMessages).where(inArray(bookingMessages.requestId, bookingIds())).returning({ id: bookingMessages.id });
       const invoices = await tx.delete(bookingInvoices).where(inArray(bookingInvoices.requestId, bookingIds())).returning({ id: bookingInvoices.id });
+      const charges = await tx.delete(bookingCharges).where(inArray(bookingCharges.requestId, bookingIds())).returning({ id: bookingCharges.id });
+      const refundRows = await tx.delete(refunds).where(inArray(refunds.paymentId, paymentIds())).returning({ id: refunds.id });
+      const paymentRows = await tx.delete(payments).where(inArray(payments.requestId, bookingIds())).returning({ id: payments.id });
+      // Credits reference sibling invoices without ON DELETE CASCADE — remove credits first.
+      const invoiceIds = () => db.select({ id: moneybirdInvoices.id }).from(moneybirdInvoices).where(inArray(moneybirdInvoices.requestId, bookingIds()));
+      const birdCredits = await tx.delete(moneybirdInvoices).where(inArray(moneybirdInvoices.creditOf, invoiceIds())).returning({ id: moneybirdInvoices.id });
+      const bird = await tx.delete(moneybirdInvoices).where(inArray(moneybirdInvoices.requestId, bookingIds())).returning({ id: moneybirdInvoices.id });
       const events = await tx.delete(requestEvents).where(inArray(requestEvents.requestId, bookingIds())).returning({ id: requestEvents.id });
       const requests = await tx.delete(quoteRequests).where(bookingFilter).returning({ id: quoteRequests.id });
       const challenges = await tx.delete(corporateChallenges).where(inArray(corporateChallenges.contactId, contactIds())).returning({ id: corporateChallenges.id });
       const sessions = await tx.delete(corporateAccess).where(inArray(corporateAccess.contactId, contactIds())).returning({ id: corporateAccess.id });
+      const bookers = await tx.delete(corporateBookers).where(inArray(corporateBookers.contactId, contactIds())).returning({ id: corporateBookers.id });
+      const audits = await tx.delete(corporateAudit).where(inArray(corporateAudit.contactId, contactIds())).returning({ id: corporateAudit.id });
       const contacts = await tx.delete(corporateContacts).where(contactFilter).returning({ id: corporateContacts.id });
       return {
         chats: chats.length,
         conversations: conversations.length,
         messages: messages.length,
         invoices: invoices.length,
+        charges: charges.length,
+        refunds: refundRows.length,
+        payments: paymentRows.length,
+        moneybird: bird.length + birdCredits.length,
         events: events.length,
         requests: requests.length,
         challenges: challenges.length,
         sessions: sessions.length,
+        bookers: bookers.length,
+        audits: audits.length,
         contacts: contacts.length,
       };
     });

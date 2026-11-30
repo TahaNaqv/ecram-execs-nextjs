@@ -1,6 +1,7 @@
 "use server";
 
-import { refresh } from "next/cache";
+import { refresh, updateTag } from "next/cache";
+import { BOOKING_RULES_TAG } from "@/lib/admin/booking-rules";
 import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 
@@ -29,6 +30,7 @@ export async function saveBookingRules(formData: FormData): Promise<SettingsResu
     .insert(schema.appSettings)
     .values({ key: "booking_rules", value, updatedBy: admin.id, updatedAt: now })
     .onConflictDoUpdate({ target: schema.appSettings.key, set: { value, updatedBy: admin.id, updatedAt: now } });
+  updateTag(BOOKING_RULES_TAG);
   refresh();
   return { ok: true };
 }

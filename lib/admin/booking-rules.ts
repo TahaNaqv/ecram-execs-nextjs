@@ -1,5 +1,6 @@
 import "server-only";
 import { eq } from "drizzle-orm";
+import { cacheLife, cacheTag } from "next/cache";
 import { db, schema } from "@/lib/db";
 import { DEFAULT_LEGAL } from "@/lib/legal/defaults";
 import { livePublished } from "@/lib/legal/documents";
@@ -12,16 +13,35 @@ export type BookingRules = {
 
 const DEFAULTS: BookingRules = { minNoticeHours: 2, waitingMinutes: 15, cancellationHours: 24 };
 
+/** Cache tag cleared when Settings saves booking rules (desk/actions.ts). */
+export const BOOKING_RULES_TAG = "booking-rules";
+
+/**
+ * Lead-time / waiting / cancellation rules from app_settings.
+ * Cached so public pages (home hero, book flow) can prerender without blocking on a DB read.
+ */
 export async function bookingRules(): Promise<BookingRules> {
-  const [row] = await db.select({ value: schema.appSettings.value }).from(schema.appSettings).where(eq(schema.appSettings.key, "booking_rules")).limit(1);
-  const value = row?.value;
-  if (!value || typeof value !== "object") return DEFAULTS;
-  const raw = value as Partial<BookingRules>;
-  return {
-    minNoticeHours: numberOr(raw.minNoticeHours, DEFAULTS.minNoticeHours),
-    waitingMinutes: numberOr(raw.waitingMinutes, DEFAULTS.waitingMinutes),
-    cancellationHours: numberOr(raw.cancellationHours, DEFAULTS.cancellationHours),
-  };
+  "use cache";
+  cacheTag(BOOKING_RULES_TAG);
+  try {
+    const [row] = await db.select({ value: schema.appSettings.value }).from(schema.appSettings).where(eq(schema.appSettings.key, "booking_rules")).limit(1);
+    const value = row?.value;
+    if (!value || typeof value !== "object") {
+      cacheLife("minutes");
+      return DEFAULTS;
+    }
+    const raw = value as Partial<BookingRules>;
+    cacheLife("hours");
+    return {
+      minNoticeHours: numberOr(raw.minNoticeHours, DEFAULTS.minNoticeHours),
+      waitingMinutes: numberOr(raw.waitingMinutes, DEFAULTS.waitingMinutes),
+      cancellationHours: numberOr(raw.cancellationHours, DEFAULTS.cancellationHours),
+    };
+  } catch (error) {
+    console.error("[booking-rules] could not be read; using defaults", error);
+    cacheLife("minutes");
+    return DEFAULTS;
+  }
 }
 
 /** Minutes of notice for calendars and Zod, from the hours setting. */

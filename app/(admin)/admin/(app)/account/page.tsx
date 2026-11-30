@@ -10,6 +10,7 @@ import { btn, Card, CardHeader, PageBody, PageHeader, field } from "../../_compo
 import { ActionForm } from "../../_components/action-feedback";
 import { AccountForm } from "./account-form";
 import { AuthenticatorSetup } from "./authenticator-setup";
+import { ClearTestDataCard } from "./clear-test-data-card";
 import { beginTotp, disableTotp, resetTotpFor } from "./actions";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -90,6 +91,12 @@ async function AccountScreen({ searchParams }: { searchParams: Promise<{ totp?: 
           ) : null}
         </div>
       </Card>
+      {admin.role === "owner" && process.env.NODE_ENV !== "production" && process.env.ALLOW_DEV_RESET === "1" ? (
+        <Card className="mt-6 max-w-xl border-amber-200">
+          <CardHeader title="Clear test data" description="Development only. Same wipe as npm run db:clear-test." />
+          <ClearTestDataCard />
+        </Card>
+      ) : null}
     </PageBody>
   );
 }
