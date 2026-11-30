@@ -67,6 +67,36 @@ export async function paidNet(requestId: string, mode: "test" | "live", opts: { 
   return rows.filter((r) => !opts.unrecordedOnly || !r.recorded).reduce((sum, r) => sum + r.amount - r.refunded - r.chargedBack, 0);
 }
 
+const mb = schema.moneybirdInvoices;
+
+/** Settled euros on the live Moneybird invoice (total − unpaid), or 0 when none. */
+export async function moneybirdPaidCents(requestId: string): Promise<number> {
+  const [row] = await db
+    .select({
+      cents: sql<number>`greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)`.mapWith(Number),
+    })
+    .from(mb)
+    .where(and(eq(mb.requestId, requestId), eq(mb.kind, "invoice"), isNull(mb.creditedAt)))
+    .orderBy(desc(mb.createdAt))
+    .limit(1);
+  return row?.cents ?? 0;
+}
+
+/**
+ * Actual money received for a booking: Moneybird settled balance when a live invoice exists
+ * (covers bank transfer), otherwise Mollie paid net. Same rule as the Financials ledger.
+ */
+export async function bookingReceivedCents(requestId: string, mode?: "test" | "live"): Promise<number> {
+  const [hasInvoice] = await db
+    .select({ id: mb.id })
+    .from(mb)
+    .where(and(eq(mb.requestId, requestId), eq(mb.kind, "invoice"), isNull(mb.creditedAt)))
+    .limit(1);
+  if (hasInvoice) return moneybirdPaidCents(requestId);
+  const resolved = mode ?? mollieConfig()?.mode ?? "test";
+  return paidNet(requestId, resolved);
+}
+
 /**
  * What the customer still has to pay for the booking, in cents (0 when nothing is due or it cannot be paid now). Throws
  * when Moneybird cannot be asked: the booking's full amount is never offered instead (it may be part-paid by transfer).
@@ -517,14 +547,13 @@ export async function collectConfirmedCharge(requestId: string): Promise<void> {
 }
 
 /**
- * Synchronizes quoteRequests.paymentStatus with the booking's Mollie payments.
- * Sets "PAID" only when paid net covers the booking total (never on create; never from a query-string status).
- * A €12.50 service fee on its own is "PARTIAL": the booking stays confirmed until the rest is in.
- * "UNPAID" when the latest attempt failed, was canceled, or expired.
- * "OPEN" (pending) when a payment is in progress or still to be taken — including brand-new bookings with no rows.
+ * Synchronizes quoteRequests.paymentStatus with money actually received (Mollie and/or Moneybird).
+ * Sets "PAID" only when received covers the booking total (never on create; never from booking Status alone).
+ * A €12.50 service fee on its own is "PARTIAL". "UNPAID" when the latest Mollie attempt failed.
+ * "OPEN" (pending) when nothing is received yet — including brand-new bookings.
  *
- * Worked out from our own payment rows only, which hold what Mollie's API said. A status in a request (the return link,
- * the webhook) is never trusted: Mollie sends neither, and anyone can type or post one (fixed 24 Nov 2026).
+ * Receipts come from our payment rows and Moneybird unpaid balance — never from a query-string status
+ * or the booking Status dropdown (fixed 24 Nov 2026 / 30 Nov 2026).
  */
 export async function syncBookingPaymentStatus(requestId: string): Promise<string> {
   const config = mollieConfig();
@@ -532,7 +561,7 @@ export async function syncBookingPaymentStatus(requestId: string): Promise<strin
 
   let nextStatus: "PAID" | "PARTIAL" | "OPEN" | "UNPAID" = "OPEN";
 
-  const paid = await paidNet(requestId, mode);
+  const paid = await bookingReceivedCents(requestId, mode);
   const [bookingRow] = await db
     .select({ quotedAmount: schema.quoteRequests.quotedAmount, priceEstimate: schema.quoteRequests.priceEstimate })
     .from(schema.quoteRequests)
@@ -540,7 +569,7 @@ export async function syncBookingPaymentStatus(requestId: string): Promise<strin
     .limit(1);
   const total = invoiceCents({ quotedAmount: bookingRow?.quotedAmount ?? null, priceEstimate: bookingRow?.priceEstimate ?? null }) ?? 0;
 
-  // Require a positive booking total and real paid net before PAID — zero-total / no-receipt must stay OPEN.
+  // Require a positive booking total and real receipts before PAID — zero-total / no-receipt must stay OPEN.
   if (paid > 0 && total > 0 && paid >= total) {
     nextStatus = "PAID";
   } else if (paid > 0) {
@@ -828,7 +857,7 @@ export async function sweepPayments(limit = 40): Promise<{ refreshed: number; re
           eq(p.mode, config.mode),
           eq(p.status, "paid"),
           isNull(p.moneybirdRegisteredAt),
-          inArray(schema.quoteRequests.status, ["confirmed", "completed"]),
+          inArray(schema.quoteRequests.status, ["confirmed", "paid", "completed"]),
         ),
       )
       .orderBy(p.updatedAt)

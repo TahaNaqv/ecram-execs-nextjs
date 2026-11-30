@@ -2,7 +2,7 @@ import { amsterdamNow } from "@/lib/quotes/validation";
 import type { RequestStatus } from "@/lib/quotes/constants";
 
 /** The statuses in which a booking can still need attention: everything but completed and cancelled. */
-const OPEN: readonly RequestStatus[] = ["new", "contacted", "quoted", "confirmed"];
+const OPEN: readonly RequestStatus[] = ["new", "contacted", "quoted", "confirmed", "paid"];
 
 /**
  * A booking is urgent when it is still open and the pick-up is within the next 24 hours, or started in the last six (a

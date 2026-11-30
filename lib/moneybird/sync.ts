@@ -774,6 +774,11 @@ async function refresh(row: Row): Promise<void> {
     const inv = await getInvoice(row.moneybirdId);
     // Removed in Moneybird by the accountant: keep our record, say so
     await release(row.id, inv ? { ...fromInvoice(inv), lastError: null } : { lastError: "rejected: removed in Moneybird" });
+    // Settled balance feeds paymentStatus / Financials Paid (not booking Status alone).
+    if (row.requestId) {
+      const { syncBookingPaymentStatus } = await import("@/lib/mollie/pay");
+      await syncBookingPaymentStatus(row.requestId).catch((err) => console.error(`[moneybird] payment status for ${row.reference}:`, err));
+    }
   } catch (err) {
     await release(row.id, { lastError: describeError(err) });
   }
@@ -868,7 +873,7 @@ export async function invoiceBlocksStatus(requestId: string, to: string): Promis
   // A kept service fee's own invoice (cancelled before approval) stands for the booking: it cannot come back to life
   // with only the fee invoiced. It is credited first (in Moneybird), or the booking is made again.
   if (live && isFeeRow(live) && isSent(live)) return to !== "cancelled";
-  if (to === "confirmed" || to === "completed" || to === "cancelled") return false;
+  if (to === "confirmed" || to === "paid" || to === "completed" || to === "cancelled") return false;
   return Boolean(live && isSent(live));
 }
 

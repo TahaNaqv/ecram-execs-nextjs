@@ -74,14 +74,14 @@ export function LiveStatusBadge({
   );
 }
 
-/** New, In discussion, Confirmed, Payment, Completed. A service fee does not move the bar onto Payment. */
+/** New, In discussion, Confirmed, Payment/Paid, Completed. A service fee does not move the bar onto Payment. */
 const PIPELINE = ["new", "contacted", "confirmed", "quoted", "completed"] as const;
 
 export type PipelinePayment = "none" | "fee" | "full";
 
 const pipelineIndex = (status: RequestStatus): number => {
   if (status === "completed") return 4;
-  if (status === "quoted") return 3;
+  if (status === "quoted" || status === "paid") return 3;
   if (status === "confirmed") return 2;
   if (status === "contacted") return 1;
   return 0;
@@ -108,7 +108,8 @@ export function LivePipeline({
     return <div className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-sm text-zinc-600">{cancelledNote}</div>;
   }
   const at = pipelineIndex(live);
-  const labels = [steps.pending, steps.discussion, steps.confirmed, payment === "full" && at >= 3 ? steps.paid : steps.payment, steps.completed];
+  const settled = payment === "full" || live === "paid";
+  const labels = [steps.pending, steps.discussion, steps.confirmed, settled && at >= 3 ? steps.paid : steps.payment, steps.completed];
   return (
     <ol className="grid grid-cols-5 gap-3" aria-label={progressLabel}>
       {PIPELINE.map((step, i) => {

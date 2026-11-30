@@ -87,7 +87,7 @@ export async function saveBilling(contactId: string, input: BillingInput): Promi
     .where(
       and(
         eq(schema.quoteRequests.corporateContactId, contactId),
-        inArray(schema.quoteRequests.status, ["confirmed", "completed"]),
+        inArray(schema.quoteRequests.status, ["confirmed", "paid", "completed"]),
         eq(schema.moneybirdInvoices.kind, "invoice"),
         isNull(schema.moneybirdInvoices.creditedAt),
         like(schema.moneybirdInvoices.lastError, "billing_missing%"),

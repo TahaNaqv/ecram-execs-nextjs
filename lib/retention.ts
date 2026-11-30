@@ -34,7 +34,7 @@ export const RETENTION = {
 } as const;
 
 /** A booking is live, for the chat it came from, once the team has confirmed it (and after it has been driven). */
-export const CHAT_BOOKING_STATUSES = ["confirmed", "completed"] as const;
+export const CHAT_BOOKING_STATUSES = ["confirmed", "paid", "completed"] as const;
 
 type Db = Sql | TransactionSql;
 export type RemoveFiles = (paths: string[]) => Promise<void>;
@@ -69,7 +69,7 @@ const lastContact = (sql: Db) => sql`greatest(
 const notUpcoming = (sql: Db) => sql`(r.pickup_at is null or r.pickup_at < ${nlNow(sql)} - interval '1 day')`;
 
 /** A booking that is still open and not yet driven: an account holding one cannot be erased until it is cancelled or completed. */
-const isUpcoming = (sql: Db) => sql`(r.status in ('new', 'contacted', 'quoted', 'confirmed') and r.pickup_at is not null and r.pickup_at >= ${nlNow(sql)})`;
+const isUpcoming = (sql: Db) => sql`(r.status in ('new', 'contacted', 'quoted', 'confirmed', 'paid') and r.pickup_at is not null and r.pickup_at >= ${nlNow(sql)})`;
 
 /**
  * Chats with the concierge past their period, as a WHERE fragment over `concierge_conversations c`: 90 days after the last

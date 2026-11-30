@@ -81,7 +81,7 @@ export async function trailerBookingDuring(key: string, start: Date, end: Date, 
     .from(q)
     .where(
       and(
-        inArray(q.status, ["new", "contacted", "quoted", "confirmed"]),
+        inArray(q.status, ["new", "contacted", "quoted", "confirmed", "paid"]),
         sql`${q.extras} @> ${JSON.stringify([{ key: TRAILER_KEY }])}::jsonb`,
         or(sql`${q.pickupAt} between ${earliest}::timestamp and ${latest}::timestamp`, sql`${q.returnAt} between ${earliest}::timestamp and ${latest}::timestamp`),
       ),

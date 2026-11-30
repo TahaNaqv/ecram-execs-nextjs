@@ -78,7 +78,7 @@ export async function holdConflict(
     .from(q)
     .where(
       and(
-        inArray(q.status, ["new", "contacted", "quoted", "confirmed"]),
+        inArray(q.status, ["new", "contacted", "quoted", "confirmed", "paid"]),
         // "Let us choose" holds no car, but it may hold the trailer
         or(ne(q.vehicle, "advise"), sql`${q.extras} @> ${JSON.stringify([{ key: TRAILER_KEY }])}::jsonb`),
         or(sql`${q.pickupAt} between ${lo}::timestamp and ${hi}::timestamp`, sql`${q.returnAt} between ${lo}::timestamp and ${hi}::timestamp`),
@@ -112,7 +112,7 @@ export async function clashingReference(
   return null;
 }
 
-const ACTIVE = ["new", "contacted", "quoted", "confirmed"] as const;
+const ACTIVE = ["new", "contacted", "quoted", "confirmed", "paid"] as const;
 
 type SlotBooking = {
   id?: string;

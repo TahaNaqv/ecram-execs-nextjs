@@ -14,6 +14,7 @@ import type { ActiveStatus } from "@/lib/quotes/constants";
 export type StatusChange =
   | { status: "ok"; request: QuoteRequest; followUp: () => Promise<{ emailed: boolean | null }> }
   | { status: "missing" }
+  | { status: "settle_failed"; error: string }
   | { status: "clash"; reference: string };
 
 /**
@@ -41,9 +42,10 @@ export async function setBookingStatus(
   const [current] = await db.select().from(schema.quoteRequests).where(eq(schema.quoteRequests.id, id)).limit(1);
   if (!current) return { status: "missing" };
 
-  // Confirming also fixes how long the car is held: the route's length, asked for before the fleet lock is taken
+  // Confirming (or jumping straight to Paid) also fixes how long the car is held: the route's length, asked for before the fleet lock is taken
   // (Google can be slow, and nobody else should wait on it). It is only ever an improvement on the estimate.
-  const confirming = newStatus === "confirmed" && current.status !== "confirmed";
+  const heldAlready = current.status === "confirmed" || current.status === "paid" || current.status === "completed";
+  const confirming = (newStatus === "confirmed" || newStatus === "paid") && !heldAlready;
   const hold = confirming ? await routeHold(current) : null;
   const routed = hold?.blockMinutes ?? null;
 
@@ -51,17 +53,18 @@ export async function setBookingStatus(
     let length: number | null = null;
     let back: number | null = null;
     let basis = current;
-    if (newStatus === "confirmed") {
+    if (newStatus === "confirmed" || newStatus === "paid") {
       await lockFleet(tx);
       // Read again under the lock: the car may have been changed, or the booking confirmed, meanwhile
       const [fresh] = await tx.select().from(schema.quoteRequests).where(eq(schema.quoteRequests.id, id)).limit(1);
       if (!fresh) return { missing: true } as const;
       basis = fresh;
-      if (fresh.status !== "confirmed") {
+      const alreadyHeld = fresh.status === "confirmed" || fresh.status === "paid" || fresh.status === "completed";
+      if (!alreadyHeld) {
         length = fresh.blockMinutes ?? routed;
         back = fresh.driveBackMinutes ?? hold?.driveBackMinutes ?? null;
       }
-      const clash = fresh.status === "confirmed" ? null : await clashingReference(tx, { ...fresh, blockMinutes: length, driveBackMinutes: back });
+      const clash = alreadyHeld ? null : await clashingReference(tx, { ...fresh, blockMinutes: length, driveBackMinutes: back });
       if (clash) return { clash } as const;
     }
     // Keep a final already stored on the row (the VAT-inclusive total, or one the team overrode); fill it from the
@@ -98,6 +101,19 @@ export async function setBookingStatus(
   if (!("updated" in result) || !result.updated) return { status: "missing" };
   const updated = result.updated;
 
+  // Paid: write settlement receipts so Financials / payment badge count actual money, not Status alone.
+  if (newStatus === "paid" && current.status !== "paid") {
+    const { settleBookingAsPaid } = await import("@/lib/admin/mark-paid");
+    const settled = await settleBookingAsPaid(updated.id, adminId);
+    if ("error" in settled) {
+      await db
+        .update(schema.quoteRequests)
+        .set({ status: current.status, updatedAt: new Date() })
+        .where(eq(schema.quoteRequests.id, updated.id));
+      return { status: "settle_failed", error: settled.error };
+    }
+  }
+
   const followUp = async (): Promise<{ emailed: boolean | null }> => {
     // Invoice first so the guest page can show VIEW AND PAY as soon as status changes.
     try {
@@ -116,7 +132,8 @@ export async function setBookingStatus(
         const confirmingMail = newStatus === "confirmed" && current.status !== "confirmed";
         let sent: boolean | void = false;
         if (newStatus === "new") sent = await emailBookingRecorded(updated);
-        else if (newStatus === "confirmed" && !confirmingMail) {
+        else if (newStatus === "paid" || (newStatus === "confirmed" && !confirmingMail)) {
+          // Paid has no customer letter; Confirmed is mailed only on the step into it.
           emailed = null;
         } else if (updated.corporateContactId && updated.source !== "website-corporate") {
           const [partner] = await db

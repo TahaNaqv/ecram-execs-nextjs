@@ -24,7 +24,7 @@ export const isPortalTab = (value: unknown): value is PortalTab => PORTAL_TABS.i
 export const REF_RE = /^EE-[A-Z0-9]{6}$/;
 
 /** Statuses in which a partner can still write to the team about a booking. */
-export const MESSAGEABLE: readonly RequestStatus[] = ["new", "contacted", "quoted", "confirmed"];
+export const MESSAGEABLE: readonly RequestStatus[] = ["new", "contacted", "quoted", "confirmed", "paid"];
 
 const bookingColumns = {
   id: q.id,
@@ -95,7 +95,7 @@ export function partnerOwns(contactId: string): SQL {
 
 const tabFilter: Record<PortalTab, SQL> = {
   // Every new or confirmed booking stays here, including one whose pick-up has already passed.
-  open: inArray(q.status, ["new", "contacted", "quoted", "confirmed"]),
+  open: inArray(q.status, ["new", "contacted", "quoted", "confirmed", "paid"]),
   // Marked completed, or confirmed and already driven. The second case is still listed under Open as well.
   past: or(eq(q.status, "completed"), and(eq(q.status, "confirmed"), sql`${q.pickupAt} < ${amsterdamNow}`))!,
   cancelled: eq(q.status, "cancelled"),

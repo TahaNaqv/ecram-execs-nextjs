@@ -73,7 +73,8 @@ export const STATUS_STYLE: Record<RequestStatus, string> = {
   contacted: "bg-sky-50 text-sky-800 ring-sky-200",
   quoted: "bg-amber-50 text-amber-800 ring-amber-200",
   confirmed: "bg-emerald-50 text-emerald-800 ring-emerald-200",
-  completed: "bg-emerald-50 text-emerald-800 ring-emerald-200", // Updated to green/emerald
+  paid: "bg-emerald-50 text-emerald-800 ring-emerald-200",
+  completed: "bg-emerald-50 text-emerald-800 ring-emerald-200",
   cancelled: "bg-white text-zinc-500 ring-zinc-200",
 };
 
@@ -82,7 +83,8 @@ export const STATUS_DOT: Record<RequestStatus, string> = {
   contacted: "bg-sky-500",
   quoted: "bg-amber-500",
   confirmed: "bg-emerald-500",
-  completed: "bg-emerald-500", // Updated to green/emerald dot
+  paid: "bg-emerald-500",
+  completed: "bg-emerald-500",
   cancelled: "bg-zinc-300",
 };
 

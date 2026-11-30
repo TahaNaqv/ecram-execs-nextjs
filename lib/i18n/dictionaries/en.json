@@ -1457,8 +1457,9 @@
     "statuses": {
       "new": "New",
       "contacted": "In discussion",
-      "quoted": "Paid",
+      "quoted": "Payment",
       "confirmed": "Confirmed",
+      "paid": "Paid",
       "completed": "Completed",
       "cancelled": "Cancelled"
     },
@@ -2764,6 +2765,7 @@
       "contacted": "In discussion",
       "quoted": "Awaiting confirmation",
       "confirmed": "Confirmed",
+      "paid": "Paid",
       "completed": "Completed",
       "cancelled": "Cancelled"
     },

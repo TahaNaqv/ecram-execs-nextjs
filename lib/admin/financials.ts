@@ -131,7 +131,7 @@ function settlementSql() {
     when ${q.status} = 'cancelled' and (${wasConfirmedThenCancelled()} or ${mollieRefundedSql()} > 0) then 'refunded'
     when ${receivedCentsSql()} > 0 and ${receivedCentsSql()} >= ${bookingCentsSql()} and ${bookingCentsSql()} > 0 then 'paid'
     when ${outstandingCentsSql()} > 0 and (
-      ${q.status} in ('confirmed', 'completed', 'quoted')
+      ${q.status} in ('confirmed', 'completed', 'quoted', 'paid')
       or ${receivedCentsSql()} > 0
     ) then 'pending'
     else 'excluded'
@@ -145,7 +145,7 @@ function inLedger() {
       ${receivedCentsSql()} > 0
       or ${mollieRefundedSql()} > 0
       or (
-        ${q.status} in ('confirmed', 'completed', 'quoted')
+        ${q.status} in ('confirmed', 'completed', 'quoted', 'paid')
         and ${outstandingCentsSql()} > 0
       )
       or (${q.status} = 'cancelled' and ${wasConfirmedThenCancelled()})

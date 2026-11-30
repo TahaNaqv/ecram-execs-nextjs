@@ -32,6 +32,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const result = await setBookingStatus(id, { newStatus, sendMail, adminId: admin.id });
     if (result.status === "missing") return NextResponse.json({ error: "Request not found" }, { status: 404 });
+    if (result.status === "settle_failed") return NextResponse.json({ error: result.error }, { status: 400 });
     if (result.status === "clash") {
       return NextResponse.json(
         { error: `That car is already booked at that time (${result.reference}). Give this booking another car first.`, clash: result.reference },
@@ -42,6 +43,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     revalidatePath("/admin/corporate");
     revalidatePath("/admin");
+    revalidatePath(`/admin/requests/${id}`);
+    revalidatePath("/admin/financials");
     if (result.request.corporateContactId) revalidatePath(`/admin/corporate/${result.request.corporateContactId}`);
     // emailed is true only when the mail service accepted the send; null when no mail was requested
     return NextResponse.json({

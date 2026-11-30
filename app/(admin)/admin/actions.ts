@@ -21,6 +21,7 @@ import type { RequestEventChange } from "@/lib/admin/events";
 import { storedQuoteEuros } from "@/lib/pricing/rates";
 import { syncAfter } from "@/lib/moneybird/after";
 import { invoiceBlocksDelete, invoiceBlocksStatus } from "@/lib/moneybird/sync";
+import { settleBookingAsPaid } from "@/lib/admin/mark-paid";
 import { forgetCustomer, paymentBlocksDelete } from "@/lib/mollie/pay";
 
 const MAX_FAILED = 5;
@@ -135,6 +136,14 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   const typed = before.service === "bespoke" || storedQuoteEuros(before.priceEstimate) == null ? submittedAmount : null;
   const quotedAmount = typed ?? before.quotedAmount ?? storedQuoteEuros(before.priceEstimate);
 
+  // Marking Paid requires a settleable amount up front (Financials sums actual receipts).
+  if (status === "paid" && before.status !== "paid") {
+    const total = quotedAmount ?? before.quotedAmount;
+    if (total == null || !(Number(total) > 0)) {
+      return { error: "Set an amount on the booking before marking it Paid." };
+    }
+  }
+
   // Keys and values, never prose — the history has to render in whichever language the admin
   // reading it has chosen, including for changes recorded years earlier.
   const changes: RequestEventChange[] = [];
@@ -149,14 +158,15 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   if (notifiesPartner || notifiesGuest) changes.push({ kind: "dispatch", to: status });
   if (changes.length === 0) return { ok: true };
 
-  // Confirming also fixes how long the car is held: the route's length, asked for before the fleet lock is taken
-  const confirming = status === "confirmed" && before.status !== "confirmed";
+  // Confirming (or jumping straight to Paid) also fixes how long the car is held: the route's length, asked for before the fleet lock is taken
+  const heldAlready = before.status === "confirmed" || before.status === "paid" || before.status === "completed";
+  const confirming = (status === "confirmed" || status === "paid") && !heldAlready;
   const hold = confirming ? await routeHold(before) : null;
   const routed = hold?.blockMinutes ?? null;
   const back = hold?.driveBackMinutes ?? null;
 
   const saved = await db.transaction(async (tx) => {
-    // Confirming holds the booking's car: refused while another confirmed booking holds it at that time
+    // Confirming / Paid holds the booking's car: refused while another confirmed/paid booking holds it at that time
     if (confirming) {
       await lockFleet(tx);
       const clash = await clashingReference(tx, { ...before, blockMinutes: before.blockMinutes ?? routed, driveBackMinutes: before.driveBackMinutes ?? back });
@@ -174,6 +184,19 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   });
   if (saved && "clash" in saved) return { error: hasTrailer(before.extras) ? `That car, or the luggage trailer, is already booked at that time (${saved.clash}). Give this booking another car, or remove the trailer, first.` : `That car is already booked at that time (${saved.clash}). Give this booking another car first.` };
   if (!saved) return changedMeanwhile;
+
+  // Paid: write settlement receipts so Financials / payment badge count actual money, not Status alone.
+  if (saved.status === "paid" && before.status !== "paid") {
+    const settled = await settleBookingAsPaid(saved.id, admin.id);
+    if ("error" in settled) {
+      // Roll the status back so the form is not left on Paid without receipts.
+      await db
+        .update(schema.quoteRequests)
+        .set({ status: before.status, updatedAt: sql`now()` })
+        .where(eq(schema.quoteRequests.id, saved.id));
+      return { error: settled.error };
+    }
+  }
 
   const confirmingMail = told === "confirmed" && saved.status === "confirmed" && before.status !== "confirmed";
   const toldNow = told === "confirmed" ? (confirmingMail ? told : null) : told;
@@ -201,6 +224,8 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   await syncAddonStock(before.status, saved.status, saved.extras).catch((err) => console.error("[addons] stock", err));
   revalidatePath("/admin/corporate");
   revalidatePath("/admin");
+  revalidatePath(`/admin/requests/${saved.id}`);
+  revalidatePath("/admin/financials");
   if (saved.corporateContactId) revalidatePath(`/admin/corporate/${saved.corporateContactId}`);
   refresh();
   return { ok: true };

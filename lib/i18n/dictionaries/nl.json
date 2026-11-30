@@ -1459,6 +1459,7 @@
       "contacted": "In overleg",
       "quoted": "Betaling",
       "confirmed": "Bevestigd",
+      "paid": "Betaald",
       "completed": "Afgerond",
       "cancelled": "Geannuleerd"
     },
@@ -2765,6 +2766,7 @@
       "contacted": "In overleg",
       "quoted": "Wacht op bevestiging",
       "confirmed": "Bevestigd",
+      "paid": "Betaald",
       "completed": "Afgerond",
       "cancelled": "Geannuleerd"
     },

@@ -41,7 +41,7 @@ import { UpdateForm } from "./update-form";
 import { CarsEditor } from "./cars-editor";
 import { MoneybirdCard, MoneybirdHeaderActions } from "./moneybird-card";
 import { invoiceBlocksDelete } from "@/lib/moneybird/sync";
-import { paidNet, paymentBlocksDelete } from "@/lib/mollie/pay";
+import { bookingReceivedCents, paymentBlocksDelete } from "@/lib/mollie/pay";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { mollieConfig } from "@/lib/mollie/config";
 import { can } from "@/lib/admin/access";
@@ -120,17 +120,29 @@ async function RequestDetail({ params, fromEnquiries }: Pick<PageProps<"/admin/r
   }
 }
 
-/** On a booking paid at booking: what is in so far, for the review card (null for one paid the old way, after approval). */
+/**
+ * What is in so far for the review card / header badge.
+ * Uses actual receipts (Mollie and/or Moneybird), never booking Status alone.
+ * Null only when there is no payment plan and nothing has been received (old quote flow).
+ */
 async function payState(r: QuoteRequest, totalCents: number): Promise<PayState> {
-  const config = mollieConfig();
-  if (!r.paymentPlan || !config) return null;
-  const paid = await paidNet(r.id, config.mode);
-  if (paid <= 0) return { kind: "unpaid", paid: formatEuro("0") };
+  const paid = await bookingReceivedCents(r.id, mollieConfig()?.mode);
+  if (paid <= 0) {
+    // No plan and no receipt: hide the fee/full review chrome; badge still uses OPEN/PENDING.
+    if (!r.paymentPlan) return null;
+    return { kind: "unpaid", paid: formatEuro("0") };
+  }
   const rest = Math.max(0, totalCents - paid);
-  const restOn = balanceDueOn(r.paymentPlan, r.pickupAt);
-  return rest > 0
-    ? { kind: "fee", paid: formatEuro((paid / 100).toFixed(2)), rest: formatEuro((rest / 100).toFixed(2)), restOn: restOn ? formatDate(restOn) : "" }
-    : { kind: "full", paid: formatEuro((paid / 100).toFixed(2)) };
+  if (rest > 0) {
+    const restOn = r.paymentPlan ? balanceDueOn(r.paymentPlan, r.pickupAt) : null;
+    return {
+      kind: "fee",
+      paid: formatEuro((paid / 100).toFixed(2)),
+      rest: formatEuro((rest / 100).toFixed(2)),
+      restOn: restOn ? formatDate(restOn) : "",
+    };
+  }
+  return { kind: "full", paid: formatEuro((paid / 100).toFixed(2)) };
 }
 
 async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/admin/requests/[id]">, "params"> & { fromEnquiries: boolean }) {
@@ -163,15 +175,16 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
   const history = Array.isArray(events) ? events : [];
   const price = r.priceEstimate && typeof r.priceEstimate === "object" ? r.priceEstimate : null;
   const feeOnly = paidSoFar?.kind === "fee";
-  // Never show PAID from a stored column alone — only when receipts cover the total (or fee-only PARTIAL).
-  const stalePaid = !paidSoFar || paidSoFar.kind === "unpaid";
+  // Badge follows receipts only — Status "Payment" (quoted) must not look like PAID while money is still pending.
   const paymentBadgeStatus = feeOnly
     ? "PARTIAL"
     : paidSoFar?.kind === "full"
       ? "PAID"
-      : stalePaid && (r.paymentStatus === "PAID" || r.paymentStatus === "PARTIAL")
+      : paidSoFar?.kind === "unpaid" || !paidSoFar
         ? "OPEN"
-        : r.paymentStatus;
+        : r.paymentStatus === "PAID" || r.paymentStatus === "PARTIAL"
+          ? "OPEN"
+          : r.paymentStatus;
   const bookedOn = amsterdamDay(r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt));
   const notice = leadNotice(r.pickupAt, bookedOn);
   const leadCopy =
@@ -291,7 +304,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
         <LivePipeline
           requestId={r.id}
           status={r.status}
-          payment={paidSoFar?.kind === "full" ? "full" : feeOnly ? "fee" : "none"}
+          payment={paidSoFar?.kind === "full" || r.status === "paid" ? "full" : feeOnly ? "fee" : "none"}
           steps={{
             pending: rd.pipelinePending,
             discussion: d.admin.statuses.contacted,

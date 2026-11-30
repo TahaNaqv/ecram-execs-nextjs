@@ -303,7 +303,7 @@ export const getFleetUsage = cache(async (): Promise<Record<string, FleetUsage>>
     .select({
       vehicle: q.vehicle,
       completed: sql<number>`count(*) filter (where ${q.status} = 'completed')`.mapWith(Number),
-      active: sql<number>`count(*) filter (where ${q.status} in ('new', 'contacted', 'quoted', 'confirmed'))`.mapWith(Number),
+      active: sql<number>`count(*) filter (where ${q.status} in ('new', 'contacted', 'quoted', 'confirmed', 'paid'))`.mapWith(Number),
       revenue: sql<string>`coalesce(round(sum(${bookingEuros()}) filter (where ${q.status} in ('confirmed', 'completed')), 2), 0)`,
     })
     .from(q)
@@ -385,7 +385,7 @@ function billingOf(contact: {
   };
 }
 
-const OPEN_BOOKING = ["new", "contacted", "quoted", "confirmed"];
+const OPEN_BOOKING = ["new", "contacted", "quoted", "confirmed", "paid"];
 
 function bookingEurosOf(row: { quotedAmount: string | null; priceEstimate?: { total?: unknown } | null }): number {
   return Number(bookingTotalEuros(row) ?? 0);

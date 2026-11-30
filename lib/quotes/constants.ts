@@ -1,17 +1,17 @@
 // Shared by the database schema, server code and client components (no server-only imports here).
-export const REQUEST_STATUSES = ["new", "contacted", "quoted", "confirmed", "completed", "cancelled"] as const;
+export const REQUEST_STATUSES = ["new", "contacted", "quoted", "confirmed", "paid", "completed", "cancelled"] as const;
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 
 /**
  * Statuses the dashboard offers, in the order the team moves a booking.
- * Confirmation comes before payment: new, in discussion, confirmed, then payment (quoted) or an invoice, then completed.
- * Cancelled leaves the sequence. A service-fee payment does not move a booking to paid.
+ * Confirmation comes before payment: new → in discussion → confirmed → payment (quoted) → paid → completed.
+ * Cancelled leaves the sequence. Marking Paid settles receipts for Financials (lib/admin/mark-paid.ts).
  */
-export const ACTIVE_STATUSES = ["new", "contacted", "confirmed", "quoted", "completed", "cancelled"] as const;
+export const ACTIVE_STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
 export type ActiveStatus = (typeof ACTIVE_STATUSES)[number];
 
 /** Statuses in which a website visitor can still write about their booking on its private page. */
-export const GUEST_MESSAGEABLE: readonly RequestStatus[] = ["new", "contacted", "quoted", "confirmed"];
+export const GUEST_MESSAGEABLE: readonly RequestStatus[] = ["new", "contacted", "quoted", "confirmed", "paid"];
 
 /**
  * Stable keys, never labels. The visitor picks a service in their own language, so the label

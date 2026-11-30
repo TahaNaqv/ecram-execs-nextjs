@@ -80,7 +80,7 @@ export function shiftDay(date: string, days: number) {
 }
 
 /** Everything still on the books. A cancelled request is no longer a job for that day. */
-const SHOWN = ["new", "contacted", "quoted", "confirmed", "completed"] as const;
+const SHOWN = ["new", "contacted", "quoted", "confirmed", "paid", "completed"] as const;
 
 /** The cars and every booking of one day, as the schedule draws them: a column per car, a block per booking. */
 export async function daySchedule(date: string): Promise<DaySchedule> {

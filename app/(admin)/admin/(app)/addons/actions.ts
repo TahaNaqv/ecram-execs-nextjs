@@ -85,8 +85,8 @@ export async function deleteSupplier(formData: FormData): Promise<Result> {
   refresh();
 }
 
-/** Confirmed and completed bookings hold their add-ons. Anything earlier, or a cancellation, does not. */
-const holdsStock = (status: string | null | undefined) => status === "confirmed" || status === "completed";
+/** Confirmed, paid and completed bookings hold their add-ons. Anything earlier, or a cancellation, does not. */
+const holdsStock = (status: string | null | undefined) => status === "confirmed" || status === "paid" || status === "completed";
 
 async function moveStock(picks: ExtraPick[] | null | undefined, direction: "take" | "return") {
   await Promise.all(

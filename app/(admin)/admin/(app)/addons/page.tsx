@@ -18,7 +18,7 @@ import { ProtectionCompaniesCard } from "./protection-manager";
 const { quoteRequests: q, protectionCompanies: pc } = schema;
 
 /** Bookings still to be arranged: being discussed or confirmed. */
-const OPEN_STATUSES: RequestStatus[] = ["new", "contacted", "quoted", "confirmed"];
+const OPEN_STATUSES: RequestStatus[] = ["new", "contacted", "quoted", "confirmed", "paid"];
 
 /**
  * Not yet over: the pick-up (or the return journey) is today or later in Amsterdam. pickup_at is an Amsterdam wall-clock

@@ -5,6 +5,7 @@ const TONE: Record<RequestStatus, string> = {
   contacted: "bg-ink-100 text-ink-700",
   quoted: "bg-amber-100 text-amber-900",
   confirmed: "bg-emerald-100 text-emerald-900",
+  paid: "bg-emerald-100 text-emerald-900",
   completed: "bg-ink-950 text-white",
   cancelled: "bg-ink-100 text-ink-450 line-through",
 };

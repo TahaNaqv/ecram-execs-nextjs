@@ -9,7 +9,7 @@ import { amsterdamToday, amsterdamWallToUtc, parseInstant, utcToAmsterdamParts }
 
 const { drivers: d, vehicles: v, driverAssignments: a, driverBreakBlocks: breaks, driverShifts: shifts, quoteRequests: q } = schema;
 
-const LIVE = ["new", "contacted", "quoted", "confirmed", "completed"] as const;
+const LIVE = ["new", "contacted", "quoted", "confirmed", "paid", "completed"] as const;
 
 export type BoardAssignment = {
   id: string;

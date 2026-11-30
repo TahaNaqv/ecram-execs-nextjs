@@ -275,7 +275,7 @@ export async function scheduleVehicleService(formData: FormData): Promise<{ ok: 
     .from(quoteRequests)
     .where(
       and(
-        inArray(quoteRequests.status, ["new", "contacted", "quoted", "confirmed"]),
+        inArray(quoteRequests.status, ["new", "contacted", "quoted", "confirmed", "paid"]),
         sql`(${quoteRequests.pickupAt}::date = ${serviceDate}::date or ${quoteRequests.returnAt}::date = ${serviceDate}::date)`,
       ),
     );

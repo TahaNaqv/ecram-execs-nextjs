@@ -204,21 +204,47 @@ async function moneybirdLinks(ids: string[]): Promise<Map<string, string>> {
   return links;
 }
 
-/** Paid bookings on this page, and the ones still waiting on a payment plan. One lookup covers both. */
+/**
+ * Actual receipts per booking on this page (Mollie and/or Moneybird), and which
+ * payment-plan bookings are still waiting. Matches Financials / syncBookingPaymentStatus.
+ */
 async function paymentSets(rows: QuoteRequest[]) {
   const mode = mollieConfig()?.mode;
   const ids = rows.map((r) => r.id);
-  const paidCents = new Map<string, number>();
-  if (mode && ids.length > 0) {
-    const found = await db
+  const mollieCents = new Map<string, number>();
+  const birdCents = new Map<string, number>();
+  const withInvoice = new Set<string>();
+  if (ids.length > 0) {
+    if (mode) {
+      const found = await db
+        .select({
+          id: schema.payments.requestId,
+          cents: sql<number>`coalesce(sum(${schema.payments.amountCents} - ${schema.payments.refundedCents} - ${schema.payments.chargedBackCents}), 0)::int`,
+        })
+        .from(schema.payments)
+        .where(and(inArray(schema.payments.requestId, ids), eq(schema.payments.mode, mode), eq(schema.payments.status, "paid")))
+        .groupBy(schema.payments.requestId);
+      for (const row of found) if (row.id) mollieCents.set(row.id, Number(row.cents));
+    }
+    const mb = schema.moneybirdInvoices;
+    const bird = await db
       .select({
-        id: schema.payments.requestId,
-        cents: sql<number>`coalesce(sum(${schema.payments.amountCents} - ${schema.payments.refundedCents} - ${schema.payments.chargedBackCents}), 0)::int`,
+        id: mb.requestId,
+        cents: sql<number>`greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)::int`.mapWith(Number),
       })
-      .from(schema.payments)
-      .where(and(inArray(schema.payments.requestId, ids), eq(schema.payments.mode, mode), eq(schema.payments.status, "paid")))
-      .groupBy(schema.payments.requestId);
-    for (const row of found) if (row.id) paidCents.set(row.id, Number(row.cents));
+      .from(mb)
+      .where(and(inArray(mb.requestId, ids), eq(mb.kind, "invoice"), sql`${mb.creditedAt} is null`))
+      .orderBy(desc(mb.createdAt));
+    for (const row of bird) {
+      if (!row.id || withInvoice.has(row.id)) continue;
+      withInvoice.add(row.id);
+      birdCents.set(row.id, Number(row.cents));
+    }
+  }
+  const paidCents = new Map<string, number>();
+  for (const id of ids) {
+    const received = withInvoice.has(id) ? (birdCents.get(id) ?? 0) : (mollieCents.get(id) ?? 0);
+    if (received > 0) paidCents.set(id, received);
   }
   const paid = new Set([...paidCents.entries()].filter(([, cents]) => cents > 0).map(([id]) => id));
   const waiting = new Set(

@@ -169,6 +169,7 @@ const TONE: Record<Exclude<RequestStatus, "cancelled">, string> = {
   contacted: "border-amber-400 bg-amber-50 text-amber-950",
   quoted: "border-amber-400 bg-amber-50 text-amber-950",
   confirmed: "border-emerald-500 bg-emerald-50 text-emerald-950",
+  paid: "border-emerald-500 bg-emerald-50 text-emerald-950",
   completed: "border-zinc-300 bg-zinc-100 text-zinc-600",
 };
 
