@@ -93,11 +93,18 @@ function bookedOn(q: QuoteRequest): string {
 
 /** Payment wording for a confirmation, from the lead time fixed when the booking was made. */
 function confirmationPayment(q: QuoteRequest, t: EmailCopy): string {
+  // Invoice-terms partners settle by invoice, not a Mollie "pay now" prompt.
+  if (q.invoiceTermsDays) return t.statusPayShort;
   const notice = leadNotice(q.pickupAt, bookedOn(q));
   if (notice === "short") return t.statusPayShort;
   if (notice === "long") return t.statusPayLong;
   if (notice === "mid") return t.statusPayMid;
   return t.statusPayNear;
+}
+
+/** True when confirmation copy may nudge the customer to pay online now. */
+function wantsPayNowCopy(q: QuoteRequest): boolean {
+  return mollieConfigured() && !q.invoiceTermsDays;
 }
 
 function statusFollowUp(q: QuoteRequest, t: EmailCopy, kind: PartnerEmailKind | EnquiryEmailKind): string {
@@ -653,7 +660,7 @@ export async function emailPartnerBooking({
   const copy: Record<PartnerEmailKind, [string, string]> = {
     contacted: [t.bookingSubjectContacted, message ? t.bookingIntroContacted : t.bookingIntroContactedPlain],
     quoted: [t.bookingSubjectQuoted, t.bookingIntroQuoted],
-    confirmed: [t.bookingSubjectConfirmed, mollieConfigured() ? t.bookingIntroConfirmedPay : t.bookingIntroConfirmed],
+    confirmed: [t.bookingSubjectConfirmed, wantsPayNowCopy(q) ? t.bookingIntroConfirmedPay : t.bookingIntroConfirmed],
     completed: [t.bookingSubjectCompleted, t.bookingIntroCompleted],
     cancelled: [t.bookingSubjectCancelled, t.bookingIntroCancelled],
     reply: [t.bookingSubjectReply, t.bookingIntroReply],
@@ -704,8 +711,8 @@ export async function emailEnquiryStatus({
     // Set from the status menu there is no message to quote: then the plain intro
     contacted: [t.bookingSubjectContacted, message ? t.enquiryIntroContacted : t.enquiryIntroContactedPlain],
     quoted: [t.bookingSubjectQuoted, t.enquiryIntroQuoted],
-    // With online payment on, the approval says where to pay (the booking's page, linked below)
-    confirmed: [t.bookingSubjectConfirmed, mollieConfigured() ? t.enquiryIntroConfirmedPay : t.enquiryIntroConfirmed],
+    // With online payment on (and no invoice terms), the approval says where to pay (the booking's page, linked below)
+    confirmed: [t.bookingSubjectConfirmed, wantsPayNowCopy(q) ? t.enquiryIntroConfirmedPay : t.enquiryIntroConfirmed],
     completed: [t.bookingSubjectCompleted, t.enquiryIntroCompleted],
     cancelled: [t.bookingSubjectCancelled, t.enquiryIntroCancelled],
     reply: [t.bookingSubjectReply, t.enquiryIntroReply],
