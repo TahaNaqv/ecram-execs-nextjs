@@ -92,6 +92,12 @@ if (PRODUCTION_WORD.test(host) || PRODUCTION_WORD.test(database)) {
   console.error("Refusing to run: the database host or name looks like production.");
   process.exit(1);
 }
+// Hard stop: never wipe a remote database, even with ALLOW_DEV_RESET set.
+if (!isLocal) {
+  console.error("Refusing to run: DATABASE_URL host is not localhost / 127.0.0.1 / ::1.");
+  console.error("Clear-test-data only runs against a local database.");
+  process.exit(1);
+}
 if (apply && (!confirmed || process.env.ALLOW_DEV_RESET !== "1")) {
   console.error("Refusing to write. A wipe needs all of:");
   console.error("  ALLOW_DEV_RESET=1");

@@ -73,11 +73,37 @@ export async function countTables(tables: readonly string[]): Promise<TableCount
   return counts;
 }
 
+/** Refuse wipes against anything that is not a local Postgres URL. */
+export function assertLocalDevDatabase(databaseUrl = process.env.DATABASE_URL): void {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Refusing to clear operational data: NODE_ENV is production.");
+  }
+  if (process.env.ALLOW_DEV_RESET !== "1") {
+    throw new Error("Refusing to clear operational data: ALLOW_DEV_RESET is not 1.");
+  }
+  if (!databaseUrl) throw new Error("Refusing to clear operational data: DATABASE_URL is not set.");
+  let host: string;
+  let database: string;
+  try {
+    const target = new URL(databaseUrl);
+    host = target.hostname.toLowerCase();
+    database = target.pathname.replace(/^\//, "").toLowerCase();
+  } catch {
+    throw new Error("Refusing to clear operational data: DATABASE_URL is not a valid URL.");
+  }
+  const local = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  if (!local) throw new Error("Refusing to clear operational data: database host is not local.");
+  if (/(^|[^a-z])(prod|production|live)([^a-z]|$)/.test(host) || /(^|[^a-z])(prod|production|live)([^a-z]|$)/.test(database)) {
+    throw new Error("Refusing to clear operational data: host or database name looks like production.");
+  }
+}
+
 /**
  * Truncates every operational table (CASCADE) and returns before/after counts.
- * Callers must enforce production / confirmation guards before invoking this.
+ * Always enforces local-dev / ALLOW_DEV_RESET guards before writing.
  */
 export async function clearOperationalData(): Promise<{ before: TableCounts; after: TableCounts }> {
+  assertLocalDevDatabase();
   const before = await countTables(CLEARABLE_TABLES);
   const list = CLEARABLE_TABLES.map((t) => `"${t}"`).join(", ");
   await db.execute(sql.raw(`TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE`));

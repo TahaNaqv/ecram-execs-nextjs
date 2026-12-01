@@ -217,19 +217,18 @@ export type ClearTestDataState = { ok?: boolean; error?: string; cleared?: numbe
 
 /**
  * Owner-only wipe of operational/test tables (same set as `npm run db:clear-test`).
- * Requires ALLOW_DEV_RESET=1 and is refused when NODE_ENV is production.
+ * Requires ALLOW_DEV_RESET=1, a local DATABASE_URL, and is refused when NODE_ENV is production.
  * Confirmation phrase: CLEAR-TEST-DATA.
  */
 export async function clearTestDataAction(_prev: ClearTestDataState, formData: FormData): Promise<ClearTestDataState> {
   const admin = await requireAdmin();
   if (admin.role !== "owner") return { error: "Only an owner can clear test data." };
-  if (process.env.NODE_ENV === "production") return { error: "Refused: not available in production." };
-  if (process.env.ALLOW_DEV_RESET !== "1") return { error: "Set ALLOW_DEV_RESET=1 in the server environment first." };
   if (String(formData.get("confirm") ?? "").trim() !== "CLEAR-TEST-DATA") {
     return { error: "Type CLEAR-TEST-DATA exactly to confirm." };
   }
   try {
-    const { clearOperationalData, revalidateAfterClear } = await import("@/lib/admin/clear-operational-data");
+    const { assertLocalDevDatabase, clearOperationalData, revalidateAfterClear } = await import("@/lib/admin/clear-operational-data");
+    assertLocalDevDatabase();
     const { before, after } = await clearOperationalData();
     revalidateAfterClear();
     const leftover = Object.values(after).reduce((sum, n) => sum + n, 0);
