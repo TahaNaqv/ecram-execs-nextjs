@@ -42,7 +42,7 @@ const parts12 = (offsetMinutes: number, base = NOW) => {
 
 const settings = (partial: Partial<BookingRules> = {}): BookingRules => ({
   minNoticeHours: 2,
-  minHours: 2,
+  minHours: 4,
   waitingMinutes: 15,
   cancellationHours: 24,
   ...partial,
@@ -133,10 +133,10 @@ test("stopWaitOptions starts from Settings included waiting minutes", () => {
   expect(stopWaitOptions(45)).toEqual([0, 45, 60, 90, 120, 180]);
 });
 
-test("minHoursFrom prefers explicit minHours then notice hours", () => {
+test("minHoursFrom prefers explicit minHours then the 4 h default (never notice hours)", () => {
   expect(minHoursFrom(settings({ minHours: 4, minNoticeHours: 2 }))).toBe(4);
   expect(minHoursFrom(settings({ minHours: 2, minNoticeHours: 2 }))).toBe(2);
-  expect(minHoursFrom({ minNoticeHours: 3, waitingMinutes: 15, cancellationHours: 24 } as BookingRules)).toBe(3);
+  expect(minHoursFrom({ minNoticeHours: 3, waitingMinutes: 15, cancellationHours: 24 } as BookingRules)).toBe(4);
   expect(hourlyDurations(2)[0]).toBe(2);
   expect(hourlyDurations(4)[0]).toBe(4);
 });

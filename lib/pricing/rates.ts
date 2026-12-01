@@ -69,9 +69,9 @@ const EXTRA_KM_RATE: Record<Segment, number> = { corporate: 150, public: 175 };
 
 /**
  * Fallback fewest hours a booking is billed for when Settings are unavailable.
- * Live value comes from Admin → Booking rules (`minHours` / notice hours) via {@link billedHours} / {@link priceBooking}.
+ * Live value comes from Admin → Booking rules (`minHours`) via {@link billedHours} / {@link priceBooking}.
  */
-export const MIN_HOURS = 2;
+export const MIN_HOURS = 4;
 /** Dutch VAT on passenger transport (the low rate), on the rides. */
 export const VAT_RATE = 0.09;
 /** Added once to every booking, after the rides' VAT, as the client's rate card works it out. */

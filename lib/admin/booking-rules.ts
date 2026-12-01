@@ -57,13 +57,11 @@ export async function bookingRules(): Promise<BookingRules> {
     const raw = value as Partial<BookingRules>;
     cacheLife("hours");
     const minNoticeHours = numberOr(raw.minNoticeHours, DEFAULTS.minNoticeHours);
-    // Older rows may omit minHours: derive from notice so Admin “Minimum notice” of 2 drives 2 h quotes.
+    // Older rows may omit minHours: use the 4 h default — never silently reuse notice hours.
     const minHours =
       raw.minHours !== undefined && raw.minHours !== null
         ? numberOr(raw.minHours, DEFAULTS.minHours)
-        : minNoticeHours >= 1
-          ? minNoticeHours
-          : DEFAULTS.minHours;
+        : DEFAULTS.minHours;
     return {
       minNoticeHours,
       minHours,

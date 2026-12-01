@@ -6,14 +6,14 @@ export type BookingRules = {
   minNoticeHours: number;
   /**
    * Fewest whole hours a booking is billed for (hourly selector floor and transfer floor).
-   * When omitted in older stored rows, {@link minHoursFrom} falls back to notice hours, then 2.
+   * When omitted in older stored rows, {@link minHoursFrom} uses {@link DEFAULT_BOOKING_RULES.minHours} (4).
    */
   minHours: number;
   waitingMinutes: number;
   cancellationHours: number;
 };
 
-export const DEFAULT_BOOKING_RULES: BookingRules = { minNoticeHours: 2, minHours: 2, waitingMinutes: 15, cancellationHours: 24 };
+export const DEFAULT_BOOKING_RULES: BookingRules = { minNoticeHours: 2, minHours: 4, waitingMinutes: 15, cancellationHours: 24 };
 
 /** Minutes of notice for calendars and Zod, from the hours setting (0 is allowed). */
 export function leadMinutesFrom(rules: BookingRules): number {
@@ -27,15 +27,12 @@ export function noticeHoursFrom(rules: BookingRules): number {
 
 /**
  * Minimum billed booking hours from Settings.
- * Prefer an explicit `minHours`; otherwise reuse notice hours when ≥ 1 (so Admin “Minimum notice”
- * of 2 yields 2 h quotes until a separate minimum is saved); else the rate-card default of 2.
+ * Prefer an explicit `minHours`; otherwise the rate-card default (4). Never silently reuse notice hours.
  */
 export function minHoursFrom(rules: BookingRules): number {
   const explicit = Number(rules.minHours);
   // Ceil so a fractional setting never silently drops a nearly-full hour off the floor.
   if (Number.isFinite(explicit) && explicit >= 1) return Math.min(24, Math.ceil(explicit));
-  const notice = Number(rules.minNoticeHours);
-  if (Number.isFinite(notice) && notice >= 1) return Math.min(24, Math.ceil(notice));
   return DEFAULT_BOOKING_RULES.minHours;
 }
 
