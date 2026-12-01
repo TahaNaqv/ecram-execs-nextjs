@@ -3,7 +3,7 @@ import { and, inArray, ne, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { carKey, heldKeys } from "@/lib/fleet/held";
 import { comingSoonKeys } from "@/lib/fleet/catalog";
-import { fleetPicks, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
+import { fleetPicks, vehicleModel } from "@/lib/fleet/vehicles";
 import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { blocksOf, overlaps, wallText, windowBlocks, type Block, type Window } from "@/lib/fleet/schedule";
 
@@ -148,17 +148,12 @@ async function classCapacity(tx: Db, from: string, to: string): Promise<Map<stri
     comingSoonKeys(),
   ]);
   const inService = new Set(serviced.map((row) => row.id));
-  const known = new Set<string>();
   const free = new Map<string, number>();
   for (const row of rows) {
     const key = vehicleModel(row) ?? row.id;
-    known.add(key);
+    // Capacity comes only from registered units that are on and not coming soon — no invented placeholder counts.
     if (soon.has(key) || row.status !== "available" || inService.has(row.id)) continue;
     free.set(key, (free.get(key) ?? 0) + 1);
-  }
-  // Printed models with no register row yet count as one unit only when they are not coming soon.
-  for (const key of VEHICLE_KEYS) {
-    if (!known.has(key) && !soon.has(key)) free.set(key, 1);
   }
   return free;
 }
