@@ -19,11 +19,11 @@ function amsterdamNow() {
 const minutes = (value: string) => value.replace("T", " ").slice(0, 16);
 
 /**
- * What "today" means for the headline "Today's jobs" figure: a confirmed booking whose pick-up or return
+ * What "today" means for the headline "Today's jobs" figure: a confirmed or paid booking whose pick-up or return
  * falls on today's Amsterdam date. New, contacted, quoted, completed and cancelled trips are left out.
  * The New Incoming Requests list does not use this. It is every status "new" booking, soonest first.
  */
-const TODAY_STATUSES = ["confirmed"] as const;
+const TODAY_STATUSES = ["confirmed", "paid"] as const;
 
 /** A fresh fragment each time: the same sql object must not be embedded twice in one query. */
 const amsterdamClock = () => sql`(now() at time zone 'Europe/Amsterdam')`;

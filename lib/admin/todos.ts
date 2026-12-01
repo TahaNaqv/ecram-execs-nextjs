@@ -120,7 +120,7 @@ export async function operationsTodos(): Promise<TodoItem[]> {
   const rides = await db
     .select({ extras: schema.quoteRequests.extras, pickupAt: schema.quoteRequests.pickupAt, reference: schema.quoteRequests.reference })
     .from(schema.quoteRequests)
-    .where(and(gte(schema.quoteRequests.pickupAt, today), lt(schema.quoteRequests.pickupAt, `${tomorrowKey}T23:59:59`), sql`${schema.quoteRequests.status} in ('confirmed', 'quoted', 'new')`))
+    .where(and(gte(schema.quoteRequests.pickupAt, today), lt(schema.quoteRequests.pickupAt, `${tomorrowKey}T23:59:59`), sql`${schema.quoteRequests.status} in ('confirmed', 'paid', 'quoted', 'new')`))
     .limit(40);
   const flowersTomorrow = rides.filter((ride) => (ride.extras ?? []).some((extra) => extra.key === "flowers") && (ride.pickupAt ?? "").slice(0, 10) === tomorrowKey);
   const papersToday = rides.filter((ride) => (ride.extras ?? []).some((extra) => extra.key === "newspapers") && (ride.pickupAt ?? "").slice(0, 10) === today);
