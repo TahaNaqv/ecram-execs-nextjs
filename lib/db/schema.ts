@@ -985,6 +985,8 @@ export type ConciergeMessageMeta = {
   handoff?: boolean;
   /** The car carousel was shown with this reply */
   cars?: boolean;
+  /** The add-on carousel was shown with this reply */
+  extras?: boolean;
   /** Text meant for the assistant's own reasoning was taken out of the reply before the visitor saw it */
   filtered?: boolean;
   /** The reply is a stored answer, not the model's (it failed, refused or said nothing usable) */

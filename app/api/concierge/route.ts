@@ -69,14 +69,34 @@ const GREETING =
 
 /** Only enter the booking flow when booking intent is explicit. */
 const BOOKING_INTENT =
-  /\b(book|booking|boek|boeking|reserve|reservation|reserveer|reservering|ride|rit|transfer|chauffeur|pick ?up|drop ?off|quote|offerte|price|prijs|rate|tarief|car|auto|fleet|vloot|airport|luchthaven|schiphol|rotterdam|eindhoven|passengers?|passagiers?|guests?|gasten|bags?|koffers?|luggage|bagage|extras?|add-?ons?)\b/i;
+  /\b(book|booking|boek|boeking|reserve|reservation|reserveer|reservering|ride|rit|transfer|chauffeur|pick ?up|drop ?off|quote|offerte|price|prijs|rate|tarief|car|auto|fleet|vloot|airport|luchthaven|schiphol|rotterdam|eindhoven|passengers?|passagiers?|guests?|gasten|bags?|koffers?|luggage|bagage|extras?|add[\s-]?ons?)\b/i;
 
-/** Visitor is asking about add-ons / extras (list, prices, what's included). */
+/** Visitor is asking about add-ons / extras (list, prices, images/photos/pictures, what's included). */
 const ADDON_QUERY =
-  /\b(add-?ons?|extras?|champagne|mo[eë]t|chocolates?|flowers?|floral|newspapers?|bundle)\b/i;
+  /\b(add[\s-]?ons?|extras?|extra'?s|champagne|mo[eë]t|chocolates?|chocola|flowers?|bloemen|floral|newspapers?|kranten|bundle|bijboekingen?|see\s+(the\s+)?add|show\s+(me\s+)?(the\s+)?add|(images?|photos?|pictures?).{0,40}(add|extra|pric)|(add|extra).{0,40}(images?|photos?|pictures?|pric))\b/i;
+
+/** Visitor is asking about cars / the fleet (list, rates, which vehicles). */
+const CAR_QUERY =
+  /\b(cars?|fleet|vehicles?|auto'?s?|wagen(park)?|vloot|voertuigen|which car|welke auto|show (me )?the cars|toon (de )?auto)\b/i;
 
 /**
- * Plain-text add-on catalogue with prices for the system prompt.
+ * Follow-ups after add-ons/cars were discussed: "with prices", typos ("proces"),
+ * "show me all", "could you show with proces", etc.
+ */
+const LIST_FOLLOWUP =
+  /\b(with\s+pr\w*|show(\s+me)?(\s+with)?(\s+pr\w*)?|show(\s+me)?\s+all|list(\s+(them|all))?|all(\s+of\s+them)?|what\s+(do\s+they|does\s+(it|that))\s+cost|how\s+much|prijzen?|toon(\s+(ze|alles))?|allemaal|hoeveel(\s+kost(en)?)?|laat(\s+(ze|alles))?\s*zien|proces|prises?|pric(?:e|es|ing)?)\b/i;
+
+/** Price / show wording (incl. common typos) used when the prior topic was add-ons. */
+const PRICE_OR_SHOW =
+  /\b(pric(?:e|es|ing)?|proces|prises?|prize|cost|how\s+much|prijs|prijzen|kosten?|show|list|toon|zien|all|allemaal|them|ze|alles)\b/i;
+
+type Turn = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+/**
+ * Plain-text add-on catalogue with prices for the system prompt and replies.
  * Names come from the dictionary; unit prices and VAT from lib/pricing/extras.ts
  * (same catalogue the booking flow and quote engine use — never invent figures).
  */
@@ -90,10 +110,113 @@ function addOnCatalog(names: ExtraNames, locale: string): string {
   }).join("\n");
 }
 
-type Turn = {
-  role: "user" | "assistant";
-  content: string;
+/** One-line price summary from extras.ts for the visitor-facing reply (locale-formatted, before VAT). */
+function addOnPriceLine(names: ExtraNames, locale: string): string {
+  return IN_CAR_EXTRA_KEYS.map((key) => {
+    const spec = EXTRAS[key];
+    return `${extraName(names, { key })} ${formatCents(spec.unit, locale)}`;
+  }).join(" · ");
+}
+
+/** Most recent topic in history for short follow-ups like "with prices" / "show me all". */
+function lastCarouselTopic(history: Turn[]): "addons" | "cars" | null {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const text = history[i]?.content ?? "";
+    // Assistant replies that already listed add-ons / Moët / champagne count as the add-ons topic.
+    if (
+      ADDON_QUERY.test(text) ||
+      /\b(mo[eë]t|van soest|floral|newspaper|bijboekingen|add-?ons?\s+are\s+shown|carousel\s+below)\b/i.test(text)
+    ) {
+      return "addons";
+    }
+    if (CAR_QUERY.test(text)) return "cars";
+  }
+  return null;
+}
+
+/** Name or email given so the visitor can continue (e.g. after being asked before seeing add-ons). */
+function looksLikeContactReply(message: string): boolean {
+  const text = message.trim();
+  if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(text)) return true;
+  return /^[A-Za-z][A-Za-z'`.-]*(?:\s+[A-Za-z][A-Za-z'`.-]*){0,3}$/.test(text) && text.length >= 2 && text.length <= 60;
+}
+
+/** True when this turn should show the priced add-ons carousel (direct ask, price follow-up, or name after add-ons). */
+function wantsAddonPrices(message: string, history: Turn[]): boolean {
+  if (ADDON_QUERY.test(message)) return true;
+  if (lastCarouselTopic(history) !== "addons") return false;
+  if (LIST_FOLLOWUP.test(message) || PRICE_OR_SHOW.test(message)) return true;
+  // Visitor supplied their name/email after asking about add-ons — show the carousel now.
+  return looksLikeContactReply(message);
+}
+
+export type ExtrasCarouselItem = {
+  key: string;
+  name: string;
+  priceCents: number;
+  price: string;
+  vatRate: number;
+  image: string;
 };
+
+/** Card data for the chat add-ons carousel — always from lib/pricing/extras.ts. */
+function buildExtrasCarouselItems(names: ExtraNames, locale: string): ExtrasCarouselItem[] {
+  return IN_CAR_EXTRA_KEYS.map((key) => {
+    const spec = EXTRAS[key];
+    return {
+      key,
+      name: extraName(names, { key }),
+      priceCents: spec.unit,
+      price: formatCents(spec.unit, locale),
+      vatRate: spec.vatRate,
+      image: spec.image,
+    };
+  });
+}
+
+/** Deterministic priced add-ons reply from extras.ts + structured carousel (never invent prices / never open booking steps). */
+function addonPricesPayload(
+  names: ExtraNames,
+  locale: string,
+  draft: Draft,
+): {
+  reply: string;
+  handoff: false;
+  ready: false;
+  extras: true;
+  addons: ExtrasCarouselItem[];
+  carousel: { type: "extras"; items: ExtrasCarouselItem[] };
+  draft?: Draft;
+} {
+  const items = buildExtrasCarouselItems(names, locale);
+  const prices = addOnPriceLine(names, locale);
+  const reply =
+    locale === "nl"
+      ? `De bijboekingen met prijzen (vóór BTW): ${prices}. Kies in de lijst hieronder — of kies geen.`
+      : `Here are the add-ons with prices (before VAT): ${prices}. Choose from the list below — or choose none.`;
+  return {
+    reply,
+    handoff: false,
+    ready: false,
+    extras: true,
+    addons: items,
+    carousel: { type: "extras", items },
+    ...(Object.keys(draft).length > 0 ? { draft } : {}),
+  };
+}
+
+/** Fleet keys the car carousel may show for this draft (capacity + availability filter). */
+function carsForDraft(draft: Draft, unavailable: ReadonlySet<string>): string[] {
+  return FLEET.map((vehicle) => vehicle.key).filter((key) => {
+    if (unavailable.has(key)) return false;
+    const car = vehicleByKey(key);
+    if (!car) return false;
+    const seats = car.specs?.passengers ?? 0;
+    if (draft.passengers != null && draft.passengers > seats) return false;
+    if (draft.bags != null && draft.bags > bagCapacity(car)) return false;
+    return true;
+  });
+}
 
 /**
  * Cleans conversation history:
@@ -514,9 +637,11 @@ export async function POST(req: Request) {
             ? { quote: pricedQuote }
             : {}),
 
-          ...(!assessed.ready &&
-          assessed.missing.includes("extras")
-            ? { extras: true }
+          ...(!assessed.ready && assessed.missing.includes("extras")
+            ? (() => {
+                const items = buildExtrasCarouselItems(dict.addOns, locale);
+                return { extras: true as const, addons: items, carousel: { type: "extras" as const, items } };
+              })()
             : {}),
         },
       };
@@ -597,20 +722,28 @@ export async function POST(req: Request) {
         }
       }
 
-      if (ADDON_QUERY.test(message)) {
+      const wantsAddOns = wantsAddonPrices(message, conversationHistory);
+      const followTopic = LIST_FOLLOWUP.test(message) || PRICE_OR_SHOW.test(message) ? lastCarouselTopic(conversationHistory) : null;
+      const wantsCars = CAR_QUERY.test(message) || followTopic === "cars";
+
+      if (wantsAddOns) {
+        return finish(addonPricesPayload(dict.addOns, locale, incoming), { fallback: true, ready: false, extras: true }, incoming);
+      }
+
+      if (wantsCars) {
+        const keys = carsForDraft(incoming, await unavailableVehicleKeys());
         return finish(
           {
-            reply: section.bookNeed
-              ? interpolate(section.bookNeed, {
-                  fields: dict.booking.stepExtras,
-                })
-              : dict.booking.stepExtras,
+            reply:
+              locale === "nl"
+                ? "Hier zijn onze elektrische executive auto's — kies er een in de lijst."
+                : "Here are our electric executive cars — choose one from the list below.",
             handoff: false,
             draft: incoming,
             ready: false,
-            extras: true,
+            ...(keys.length > 0 ? { cars: keys } : {}),
           },
-          { fallback: true, ready: false },
+          { fallback: true, ready: false, cars: keys.length > 0 },
           incoming,
         );
       }
@@ -706,10 +839,11 @@ ANSWER THE QUESTION ASKED:
 ADD-ONS (answer from this list, with prices, whenever asked):
 ${addOnCatalog(dict.addOns, locale)}
 
-Up to 5 of each. When the visitor asks about add-ons, extras or their prices, state the prices in one short sentence; the full scrollable add-on list with prices is displayed under your reply automatically, so do not read out the whole list in words. Then ask for the journey so the booking can be completed.
+Up to 5 of each. When the visitor asks about add-ons, extras or their prices (including follow-ups like "with prices" or "show me all"), give one short sentence that names the prices from the list above; the scrollable add-on carousel with those same prices is attached under your reply automatically every time — never skip it or invent other figures. Then ask for the journey so the booking can be completed.
 
 LISTS AND PROCESSES:
-- When the visitor asks for a list or a process (add-ons, cars, how booking works), do not describe it at length. Give one short sentence; the on-screen list or card carries the detail.
+- When the visitor asks for a list or a process (add-ons, cars, how booking works), do not describe it at length. Give one short sentence; the on-screen carousel or card carries the detail and is always shown under your reply for add-ons and cars.
+- When the visitor asks to see the cars or the fleet, call show_cars so the car carousel appears; do not list every car in words.
 - After any such answer, move the visitor toward completing the booking, one missing step at a time.
 
 BOOKING FLOW (follow this order):
@@ -762,12 +896,21 @@ CRITICAL RULES:
     let picker: "at" | undefined;
     let quote: ChatQuote | null = null;
 
-    const asksAddOns = ADDON_QUERY.test(message);
+    const asksAddOns = wantsAddonPrices(message, conversationHistory);
+    const followTopic = LIST_FOLLOWUP.test(message) || PRICE_OR_SHOW.test(message) ? lastCarouselTopic(conversationHistory) : null;
+    const asksCars = CAR_QUERY.test(message) || followTopic === "cars";
+
+    // Price / list ask for add-ons: answer from extras.ts and show the carousel — never the booking 5-step prompt.
+    if (asksAddOns) {
+      return finish(addonPricesPayload(dict.addOns, locale, draft), { extras: true }, draft);
+    }
 
     const state = () => {
       const hasBookingContext =
         Object.keys(draft).length > 0 ||
-        BOOKING_INTENT.test(message);
+        BOOKING_INTENT.test(message) ||
+        asksAddOns ||
+        asksCars;
 
       const assessed =
         Object.keys(draft).length > 0
@@ -780,6 +923,15 @@ CRITICAL RULES:
               leadMinutes,
             )
           : null;
+
+      const showExtras =
+        asksAddOns ||
+        Boolean(
+          hasBookingContext &&
+            assessed &&
+            !assessed.ready &&
+            assessed.missing.includes("extras"),
+        );
 
       return {
         ...(Object.keys(draft).length > 0
@@ -808,24 +960,19 @@ CRITICAL RULES:
           ? { quote }
           : {}),
 
-        ...(hasBookingContext && cars
-          ? { cars }
-          : {}),
+        // Carousel whenever cars were resolved (tool or forced intent) — never gate on draft alone.
+        ...(cars && cars.length > 0 ? { cars } : {}),
 
         ...(hasBookingContext && picker
           ? { picker }
           : {}),
 
-        ...(hasBookingContext &&
-        assessed &&
-        !assessed.ready &&
-        assessed.missing.includes("extras")
-          ? { extras: true }
-          : {}),
-
-        // Visitor asked about add-ons: always show the scrollable list with prices.
-        ...(asksAddOns && draft.name && draft.email
-          ? { extras: true }
+        // Add-on carousel on every add-on ask / booking extras step — prices from extras.ts.
+        ...(showExtras
+          ? (() => {
+              const items = buildExtrasCarouselItems(dict.addOns, locale);
+              return { extras: true as const, addons: items, carousel: { type: "extras" as const, items } };
+            })()
           : {}),
       };
     };
@@ -856,14 +1003,37 @@ CRITICAL RULES:
     };
 
     const fallback = async () => {
+      if (asksCars && (!cars || cars.length === 0)) {
+        cars = carsForDraft(draft, unavailable);
+      }
       const match = bestMatch(message, faqs);
       const shown = await priced();
 
-      const reply =
+      let reply =
         match?.answer ??
         (Object.keys(draft).length > 0
           ? (await cardFor(draft)).reply
           : section.fallbackScope);
+
+      const replyAboutAddons =
+        asksAddOns ||
+        /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
+          reply,
+        );
+
+      if (replyAboutAddons) {
+        const prices = addOnPriceLine(dict.addOns, locale);
+        if (!/€|\beur\b/i.test(reply)) {
+          reply = `${reply} ${prices}.`.trim();
+        }
+      }
+
+      const extrasPayload = replyAboutAddons
+        ? (() => {
+            const items = buildExtrasCarouselItems(dict.addOns, locale);
+            return { extras: true as const, addons: items, carousel: { type: "extras" as const, items } };
+          })()
+        : {};
 
       return finish(
         {
@@ -872,10 +1042,13 @@ CRITICAL RULES:
             !match?.answer &&
             Object.keys(draft).length === 0,
           ...shown,
+          ...extrasPayload,
+          ...(asksCars && cars && cars.length > 0 ? { cars } : {}),
         },
         {
           fallback: true,
-          cars: Boolean(cars),
+          cars: Boolean(cars && cars.length > 0) || Boolean(asksCars && cars && cars.length > 0),
+          extras: Boolean(replyAboutAddons || shown.extras),
           ready: shown.ready,
         },
         draft,
@@ -978,36 +1151,16 @@ CRITICAL RULES:
       for (const call of calls) {
         if (call.name === SHOW_CARS_TOOL.name) {
           const excluded: string[] = [];
-
-          cars = FLEET.map((vehicle) => vehicle.key).filter(
-            (key) => {
-              if (unavailable.has(key)) return false;
-
-              const car = vehicleByKey(key);
-              if (!car) return false;
-
-              const seats =
-                car.specs?.passengers ?? 0;
-
-              if (
-                draft.passengers != null &&
-                draft.passengers > seats
-              ) {
-                excluded.push(car.name);
-                return false;
-              }
-
-              if (
-                draft.bags != null &&
-                draft.bags > bagCapacity(car)
-              ) {
-                excluded.push(car.name);
-                return false;
-              }
-
-              return true;
-            },
-          );
+          cars = carsForDraft(draft, unavailable);
+          for (const vehicle of FLEET) {
+            if (unavailable.has(vehicle.key)) continue;
+            if (cars.includes(vehicle.key)) continue;
+            const car = vehicleByKey(vehicle.key);
+            if (!car) continue;
+            const seats = car.specs?.passengers ?? 0;
+            if (draft.passengers != null && draft.passengers > seats) excluded.push(car.name);
+            else if (draft.bags != null && draft.bags > bagCapacity(car)) excluded.push(car.name);
+          }
 
           const day = draft.at
             ? (dayKind(draft.at) ?? "weekday")
@@ -1154,21 +1307,50 @@ CRITICAL RULES:
 
     if (!cleanReply) return fallback();
 
+    // Fleet ask without a successful show_cars call: still attach the carousel.
+    if (asksCars && (!cars || cars.length === 0)) {
+      cars = carsForDraft(draft, unavailable);
+    }
+
     const shown = await priced();
 
-    const reply =
+    let reply =
       shown.ready && CANNOT_SEND.test(cleanReply)
         ? section.bookPress
         : cleanReply;
+
+    // If the model (or visitor) talked about add-ons, always attach the structured extras carousel.
+    const replyAboutAddons =
+      asksAddOns ||
+      /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
+        reply,
+      );
+
+    if (replyAboutAddons) {
+      const prices = addOnPriceLine(dict.addOns, locale);
+      if (!/€|\beur\b/i.test(reply)) {
+        reply = `${reply} ${prices}.`.trim();
+      }
+    }
+
+    const extrasPayload = replyAboutAddons
+      ? (() => {
+          const items = buildExtrasCarouselItems(dict.addOns, locale);
+          return { extras: true as const, addons: items, carousel: { type: "extras" as const, items } };
+        })()
+      : {};
 
     return finish(
       {
         reply,
         handoff: shouldHandoff,
         ...shown,
+        ...extrasPayload,
+        ...(asksCars && cars && cars.length > 0 ? { cars } : {}),
       },
       {
-        cars: Boolean(cars),
+        cars: Boolean(cars && cars.length > 0),
+        extras: Boolean(replyAboutAddons || shown.extras),
         filtered:
           reply !== spoken || tagged.outside,
         ready: shown.ready,

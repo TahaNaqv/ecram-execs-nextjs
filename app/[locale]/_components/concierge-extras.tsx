@@ -3,7 +3,15 @@
 import { useRef, useState } from "react";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
-import { CHOCOLATE_OPTIONS, IN_CAR_EXTRA_KEYS, EXTRAS, MAX_PER_EXTRA, type ExtraKey, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
+import {
+  CHOCOLATE_OPTIONS,
+  EXTRAS,
+  IN_CAR_EXTRA_KEYS,
+  MAX_PER_EXTRA,
+  type ExtraKey,
+  type ExtraNames,
+  type ExtraPick,
+} from "@/lib/pricing/extras";
 import { formatCents } from "@/lib/pricing/rates";
 
 /** The booking form's own words for the add-on step, used on the chat's scroller. */
@@ -24,6 +32,16 @@ export type ExtrasCopy = {
   slide: string;
 };
 
+/** Structured card from the API (or built locally from extras.ts). */
+export type ExtrasCarouselItem = {
+  key: string;
+  name: string;
+  priceCents: number;
+  price: string;
+  vatRate: number;
+  image: string;
+};
+
 /** The same zoom as the booking cards, inside this strip's wider photo frame. */
 const PHOTO_SCALE: Partial<Record<ExtraKey, string>> = {
   chocolates: "origin-center scale-[1.26]",
@@ -36,23 +54,55 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
   </svg>
 );
 
+function isExtraKey(key: string): key is ExtraKey {
+  return (IN_CAR_EXTRA_KEYS as readonly string[]).includes(key);
+}
+
+/** Build carousel cards from extras.ts when the API did not send items. */
+export function extrasCarouselFromCatalog(names: ExtraNames, locale: Locale): ExtrasCarouselItem[] {
+  return IN_CAR_EXTRA_KEYS.map((key) => {
+    const spec = EXTRAS[key];
+    return {
+      key,
+      name: names[key],
+      priceCents: spec.unit,
+      price: formatCents(spec.unit, locale),
+      vatRate: spec.vatRate,
+      image: spec.image,
+    };
+  });
+}
+
 /**
- * The add-ons as the same swipeable strip as the cars: one product in view, its photo and price, and a count. The visitor
- * can take several, then confirm once. An empty selection is "no add-ons".
+ * The add-ons as the same swipeable strip as the cars: image, title, price (before VAT from extras.ts),
+ * and Add / quantity controls. Confirm once; an empty selection is "no add-ons".
  */
-export function ExtrasCarousel({ names, copy, locale, disabled, onConfirm }: {
+export function ExtrasCarousel({
+  names,
+  copy,
+  locale,
+  disabled,
+  items: itemsProp,
+  onConfirm,
+}: {
   names: ExtraNames;
   copy: ExtrasCopy;
   locale: Locale;
   disabled?: boolean;
+  /** Prefer the API carousel payload; falls back to extras.ts on the client. */
+  items?: ExtrasCarouselItem[];
   onConfirm: (picks: ExtraPick[]) => void;
 }) {
-  const slides = IN_CAR_EXTRA_KEYS.length;
+  const fromProp =
+    itemsProp && itemsProp.length > 0
+      ? itemsProp.filter((item) => isExtraKey(item.key))
+      : [];
+  const items = fromProp.length > 0 ? fromProp : extrasCarouselFromCatalog(names, locale);
+  const slides = items.length;
   const track = useRef<HTMLUListElement>(null);
   const [index, setIndex] = useState(0);
   const [picks, setPicks] = useState<ExtraPick[]>([]);
   const [chocolate, setChocolate] = useState<string>(CHOCOLATE_OPTIONS[0]);
-  const euro = (cents: number) => formatCents(cents, locale);
 
   const onScroll = () => {
     const el = track.current;
@@ -68,7 +118,10 @@ export function ExtrasCarousel({ names, copy, locale, disabled, onConfirm }: {
     const target = el?.children[next] as HTMLElement | undefined;
     if (!el || !target) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    el.scrollTo({ left: target.offsetLeft - el.offsetLeft - (el.clientWidth - target.offsetWidth) / 2, behavior: reduce ? "auto" : "smooth" });
+    el.scrollTo({
+      left: target.offsetLeft - el.offsetLeft - (el.clientWidth - target.offsetWidth) / 2,
+      behavior: reduce ? "auto" : "smooth",
+    });
     setIndex(next);
   };
 
@@ -78,8 +131,11 @@ export function ExtrasCarousel({ names, copy, locale, disabled, onConfirm }: {
     setPicks(count > 0 ? [...rest, { key, count, ...(option ? { option } : {}) }] : rest);
   };
 
-  const arrow = "grid size-8 shrink-0 cursor-pointer place-items-center rounded-full border border-ink-600 bg-ink-850 text-ink-200 transition-colors hover:border-ink-400 hover:text-white disabled:cursor-default disabled:opacity-30";
+  const arrow =
+    "grid size-8 shrink-0 cursor-pointer place-items-center rounded-full border border-ink-600 bg-ink-850 text-ink-200 transition-colors hover:border-ink-400 hover:text-white disabled:cursor-default disabled:opacity-30";
   const chosen = picks.length > 0;
+
+  if (slides === 0) return null;
 
   return (
     <section aria-roledescription="carousel" aria-label={copy.label} className="mt-3 w-full min-w-0">
@@ -94,11 +150,14 @@ export function ExtrasCarousel({ names, copy, locale, disabled, onConfirm }: {
         }}
         className="m-0 flex w-full list-none snap-x snap-mandatory gap-3 overflow-x-auto p-0 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {IN_CAR_EXTRA_KEYS.map((key, i) => {
+        {items.map((item, i) => {
+          const key = item.key as ExtraKey;
           const spec = EXTRAS[key];
           const count = countOf(key);
           const option = spec.options ? (picks.find((pick) => pick.key === key)?.option ?? chocolate) : undefined;
-          const name = names[key];
+          const name = item.name || names[key];
+          const priceLabel = item.price || formatCents(item.priceCents || spec.unit, locale);
+          const vatPct = Math.round((item.vatRate ?? spec.vatRate) * 100);
           return (
             <li
               key={key}
@@ -108,13 +167,19 @@ export function ExtrasCarousel({ names, copy, locale, disabled, onConfirm }: {
               className={`w-[82%] shrink-0 snap-center overflow-hidden rounded-2xl border bg-ink-850 ${count > 0 ? "border-white" : "border-ink-700"}`}
             >
               <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#ffffff]">
-                {/* eslint-disable-next-line @next/next/no-img-element -- a small product photo from /public, as on the booking form */}
-                <img src={spec.image} alt="" loading="lazy" draggable={false} className={`absolute inset-0 h-full w-full object-contain ${PHOTO_SCALE[key] ?? ""}`} />
+                {/* eslint-disable-next-line @next/next/no-img-element -- product photo from /public / extras catalog */}
+                <img
+                  src={item.image || spec.image}
+                  alt=""
+                  loading="lazy"
+                  draggable={false}
+                  className={`absolute inset-0 h-full w-full object-contain ${PHOTO_SCALE[key] ?? ""}`}
+                />
               </div>
               <div className="flex flex-col gap-2.5 p-3.5">
                 <span className="text-[14px] font-semibold leading-snug text-white">{name}</span>
                 <span className="text-[13px] font-medium text-white tabular-nums">
-                  {interpolate(copy.price, { price: euro(spec.unit), rate: Math.round(spec.vatRate * 100) })}
+                  {interpolate(copy.price, { price: priceLabel, rate: vatPct })}
                 </span>
                 {spec.options && (
                   <fieldset className="m-0 grid grid-cols-2 gap-1.5 border-0 p-0">
@@ -160,7 +225,9 @@ export function ExtrasCarousel({ names, copy, locale, disabled, onConfirm }: {
                     >
                       −
                     </button>
-                    <span className="text-[13px] font-semibold tabular-nums">{count > 1 ? `${count} × ${copy.added}` : `✓ ${copy.added}`}</span>
+                    <span className="text-[13px] font-semibold tabular-nums">
+                      {count > 1 ? `${count} × ${copy.added}` : `✓ ${copy.added}`}
+                    </span>
                     <button
                       type="button"
                       onClick={() => count < MAX_PER_EXTRA && setCount(key, count + 1, option)}
@@ -183,8 +250,8 @@ export function ExtrasCarousel({ names, copy, locale, disabled, onConfirm }: {
           <Chevron direction="left" />
         </button>
         <div className="flex items-center gap-1.5" aria-hidden="true">
-          {IN_CAR_EXTRA_KEYS.map((key, i) => (
-            <span key={key} className={`size-1.5 rounded-full ${i === index ? "bg-white" : "bg-ink-600"}`} />
+          {items.map((item, i) => (
+            <span key={item.key} className={`size-1.5 rounded-full ${i === index ? "bg-white" : "bg-ink-600"}`} />
           ))}
         </div>
         <button type="button" onClick={() => go(index + 1)} disabled={index === slides - 1} aria-label={copy.next} className={arrow}>

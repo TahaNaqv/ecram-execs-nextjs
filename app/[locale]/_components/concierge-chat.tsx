@@ -10,7 +10,7 @@ import { capacityProblem } from "./booking/trip";
 import type { FleetDictionary } from "./booking/vehicle-details";
 import type { DateTimeCopy } from "@/components/date-time-field";
 import { CarCarousel } from "./concierge-cars";
-import { ExtrasCarousel } from "./concierge-extras";
+import { ExtrasCarousel, extrasCarouselFromCatalog, type ExtrasCarouselItem } from "./concierge-extras";
 import { extrasLine, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
 import { DatePrompt } from "./concierge-date";
 import type { Locale } from "@/lib/i18n/config";
@@ -23,11 +23,34 @@ type Message = {
   cars?: string[];
   /** The add-ons to show under this message, as the same kind of carousel */
   extras?: boolean;
+  /** Structured extras carousel cards from the API (extras.ts prices/images). */
+  addons?: ExtrasCarouselItem[];
   /** The sent booking's own page, where its review is followed (the private link) */
   link?: string;
   /** A date and time picker for the pick-up under this message */
   picker?: "at";
 };
+
+function parseExtrasCarousel(data: Record<string, unknown>): ExtrasCarouselItem[] | undefined {
+  const fromCarousel =
+    data.carousel &&
+    typeof data.carousel === "object" &&
+    (data.carousel as { type?: string }).type === "extras" &&
+    Array.isArray((data.carousel as { items?: unknown }).items)
+      ? (data.carousel as { items: ExtrasCarouselItem[] }).items
+      : null;
+  const fromAddons = Array.isArray(data.addons) ? (data.addons as ExtrasCarouselItem[]) : null;
+  const list = fromCarousel ?? fromAddons;
+  if (!list || list.length === 0) return undefined;
+  return list.filter(
+    (item) =>
+      item &&
+      typeof item === "object" &&
+      typeof item.key === "string" &&
+      typeof item.image === "string" &&
+      typeof item.priceCents === "number",
+  );
+}
 
 
 type Copy = {
@@ -324,6 +347,47 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
         // The receipt arrives with the finished card, and only then
         setQuote(finished && isQuote(data.quote) ? data.quote : null);
       }
+      // Force the extras carousel whenever the API, the user ask, or the assistant reply is about add-ons.
+      const replyText = typeof data.reply === "string" ? data.reply : "";
+      const askedExtrasDirect =
+        /\b(add[\s-]?ons?|extras?|champagne|chocolates?|flowers?|newspapers?|(images?|photos?|pictures?).{0,40}(add|extra|pric)|(add|extra).{0,40}(images?|photos?|pictures?|pric))\b/i.test(
+          trimmed,
+        );
+      const replyAboutExtras =
+        /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|(photos?|pictures?).{0,24}pric|with prices?\s*\(before|carousel\s+below|choose from the list below|list below)\b/i.test(
+          replyText,
+        );
+      const recentAddonTopic = nextMessages.some((m) =>
+        /\b(add[\s-]?ons?|extras?|champagne|mo[eë]t|chocolates?|flowers?|newspapers?|bijboekingen|carousel\s+below)\b/i.test(
+          m.text,
+        ),
+      );
+      const priceFollowUp =
+        recentAddonTopic &&
+        /\b(pric(?:e|es|ing)?|proces|prises?|prize|cost|how\s+much|prijs|show|list|all|them|with|photos?|pictures?)\b/i.test(
+          trimmed,
+        );
+      const contactAfterAddons =
+        recentAddonTopic &&
+        (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(trimmed) ||
+          (/^[A-Za-z][A-Za-z'`.-]*(?:\s+[A-Za-z][A-Za-z'`.-]*){0,3}$/.test(trimmed) && trimmed.length <= 60));
+      const parsedAddons = parseExtrasCarousel(data as Record<string, unknown>);
+      const showExtras =
+        data.extras === true ||
+        data.extras === "true" ||
+        data.extras === 1 ||
+        Boolean(parsedAddons?.length) ||
+        askedExtrasDirect ||
+        replyAboutExtras ||
+        priceFollowUp ||
+        contactAfterAddons;
+      // Always have card data from extras.ts when showing the carousel (API payload or local catalog).
+      const addonItems =
+        parsedAddons && parsedAddons.length > 0
+          ? parsedAddons
+          : showExtras
+            ? extrasCarouselFromCatalog(addOns, locale as Locale)
+            : undefined;
       setMessages((prev) => [
         ...prev,
         {
@@ -331,7 +395,8 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
           text: data.reply || copy.noAnswer,
           handoff: data.handoff ?? false,
           cars: Array.isArray(data.cars) && data.cars.length > 0 ? data.cars : undefined,
-          extras: data.extras === true,
+          extras: showExtras,
+          addons: addonItems,
           picker: data.picker === "at" ? "at" : undefined,
         },
       ]);
@@ -454,8 +519,9 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
   }
 
   const lastCars = messages.map((m) => Boolean(m.cars)).lastIndexOf(true);
-  const lastExtras = messages.map((m) => Boolean(m.extras)).lastIndexOf(true);
-  const extrasOpen = draft.extras === undefined;
+  const lastExtras = messages
+    .map((m) => Boolean(m.extras) || Boolean(m.addons && m.addons.length > 0))
+    .lastIndexOf(true);
   return (
     <div className="flex flex-col flex-1 min-h-[460px] max-h-[560px]">
       <div className="flex shrink-0 items-center justify-between gap-4 border-b border-b-ink-600 bg-[linear-gradient(180deg,var(--color-ink-800),var(--color-ink-900))] px-[22px] py-4">
@@ -564,23 +630,25 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
                   />
                 </div>
               )}
-              {m.extras && i === lastExtras && extrasOpen && (
-                <div className="self-stretch">
+              {/* Inline add-ons carousel under the latest extras message (same full-width strip as cars). */}
+              {(m.extras || (m.addons && m.addons.length > 0)) && i === lastExtras && (
+                <div className="w-full min-w-0 self-stretch">
                   <ExtrasCarousel
                     names={addOns}
                     locale={locale as Locale}
+                    items={m.addons?.length ? m.addons : extrasCarouselFromCatalog(addOns, locale as Locale)}
                     disabled={waiting || sending}
                     onConfirm={confirmExtras}
                     copy={{
-                      label: cardCopy.reviewExtras,
-                      price: cardCopy.extrasPrice,
-                      add: cardCopy.extrasAdd,
-                      added: cardCopy.extrasAdded,
-                      fewer: cardCopy.extrasFewer,
-                      more: cardCopy.extrasMore,
-                      selection: cardCopy.extrasSelection,
-                      continue: cardCopy.extrasContinue,
-                      skip: cardCopy.extrasSkip,
+                      label: cardCopy.reviewExtras || "Add-ons",
+                      price: cardCopy.extrasPrice || "{price} excl. {rate}% BTW / VAT",
+                      add: cardCopy.extrasAdd || "Add",
+                      added: cardCopy.extrasAdded || "Added",
+                      fewer: cardCopy.extrasFewer || "Fewer {item}",
+                      more: cardCopy.extrasMore || "More {item}",
+                      selection: cardCopy.extrasSelection || "Selection",
+                      continue: cardCopy.extrasContinue || "Continue",
+                      skip: cardCopy.extrasSkip || "Skip, no add-ons",
                       prev: copy.carPrev,
                       next: copy.carNext,
                       slide: copy.carSlide,
