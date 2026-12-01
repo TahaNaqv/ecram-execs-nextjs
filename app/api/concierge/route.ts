@@ -1088,10 +1088,11 @@ CRITICAL RULES:
           : section.fallbackScope);
 
       // Do not re-attach the catalogue after a skip / answered extras, or when the booking step already provided it.
+      const shownHasExtras = "extras" in shown && Boolean(shown.extras);
       const replyAboutAddons =
         !isAddonCarouselReply(message) &&
         draft.extras === undefined &&
-        !shown.extras &&
+        !shownHasExtras &&
         (asksAddOns ||
           /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
             reply,
@@ -1130,7 +1131,7 @@ CRITICAL RULES:
         {
           fallback: true,
           cars: Boolean(cars && cars.length > 0) || Boolean(asksCars && cars && cars.length > 0),
-          extras: Boolean(replyAboutAddons || shown.extras),
+          extras: Boolean(replyAboutAddons || shownHasExtras),
           ready: shown.ready,
         },
         draft,
@@ -1402,10 +1403,11 @@ CRITICAL RULES:
         : cleanReply;
 
     // Attach an informational catalogue only for a fresh add-on ask — never after skip / answered extras / booking step.
+    const shownHasExtras = "extras" in shown && Boolean(shown.extras);
     const replyAboutAddons =
       !isAddonCarouselReply(message) &&
       draft.extras === undefined &&
-      !shown.extras &&
+      !shownHasExtras &&
       (asksAddOns ||
         /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
           reply,
@@ -1441,7 +1443,7 @@ CRITICAL RULES:
       },
       {
         cars: Boolean(cars && cars.length > 0),
-        extras: Boolean(replyAboutAddons || shown.extras),
+        extras: Boolean(replyAboutAddons || shownHasExtras),
         filtered:
           reply !== spoken || tagged.outside,
         ready: shown.ready,
