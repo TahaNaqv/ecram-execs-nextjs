@@ -169,8 +169,8 @@ export async function daySchedule(date: string): Promise<DaySchedule> {
       firstStart = Math.min(firstStart ?? Infinity, Math.max(block.start, dayStart) - dayStart);
       const outward = block.leg === "outward";
       if (outward) outwardToday = true;
-      // Only a confirmed booking holds the car through the turnaround. The others are shown, and nothing more.
-      const heldUntil = status === "confirmed" ? block.end : block.tripEnd;
+      // Confirmed and paid bookings hold the car through the turnaround. The others are shown, and nothing more.
+      const heldUntil = status === "confirmed" || status === "paid" ? block.end : block.tripEnd;
       const drawn: DayBlock = {
         id: row.id,
         reference: row.reference,
@@ -195,8 +195,8 @@ export async function daySchedule(date: string): Promise<DaySchedule> {
       for (const target of held) target.blocks.push({ ...drawn });
     }
     if (onThisDay) jobs++;
-    // Only a confirmed trip with somewhere to go is drawn on the day map
-    if (onThisDay && status === "confirmed" && firstStart !== null && ROUTED_SERVICES.has(row.service) && row.collection && row.destination) {
+    // Confirmed and paid trips with somewhere to go are drawn on the day map
+    if (onThisDay && (status === "confirmed" || status === "paid") && firstStart !== null && ROUTED_SERVICES.has(row.service) && row.collection && row.destination) {
       // A trip that is only on this day for its return journey runs the other way
       const back = !outwardToday;
       trips.push({
@@ -229,9 +229,9 @@ export async function daySchedule(date: string): Promise<DaySchedule> {
     }
   }
 
-  // Two confirmed bookings in one car at the same time: only old data (from before the schedule) can do this. Mark both.
+  // Two confirmed/paid bookings in one car at the same time: only old data (from before the schedule) can do this. Mark both.
   for (const column of [...columns.values()]) {
-    const held = column.blocks.filter((b) => b.status === "confirmed");
+    const held = column.blocks.filter((b) => b.status === "confirmed" || b.status === "paid");
     for (const a of held) {
       if (held.some((b) => b !== a && overlaps(a, b))) a.clash = true;
     }

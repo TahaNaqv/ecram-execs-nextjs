@@ -18,7 +18,7 @@ const input = z.object({
 });
 
 /**
- * Gives a booking its car. A confirmed booking holds the car, so the change is refused while another confirmed booking
+ * Gives a booking its car. A confirmed or paid booking holds the car, so the change is refused while another held booking
  * holds that car at that time (the look and the save happen together under the fleet lock). Any other booking keeps the
  * choice until it is confirmed.
  */
@@ -40,7 +40,7 @@ export async function assignVehicle(_prev: AssignState, formData: FormData): Pro
     if (vehicle && vehicle !== "advise" && hasTrailer(before.extras) && !carsTowTrailer([vehicle, ...fleetPicks(before.vehicles).slice(1).map((p) => p.key)])) {
       return { error: "The Audi E-Tron GT cannot tow the luggage trailer. Choose another car, or remove the trailer first." } as const;
     }
-    if (before.status === "confirmed") {
+    if (before.status === "confirmed" || before.status === "paid") {
       const clash = await clashingReference(tx, { ...before, vehicle });
       if (clash) return { error: hasTrailer(before.extras) ? `That car, or the luggage trailer, is already booked at that time (${clash}). Choose another car, or remove the trailer.` : `That car is already booked at that time (${clash}). Choose another car.` } as const;
     }
