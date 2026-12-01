@@ -22,12 +22,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!parsedStatus.success) return NextResponse.json({ error: "Unknown status" }, { status: 400 });
     const newStatus = parsedStatus.data;
 
-    // Mark Paid: finance/approver roles only (same gate as updateRequest).
+    // Paid is set only by the payment processing flow / verified gateway — never from the admin status menu.
     if (newStatus === "paid") {
-      const mayMarkPaid = can(admin.role, admin.permissions, "approve") || can(admin.role, admin.permissions, "financials");
-      if (!mayMarkPaid) {
-        return NextResponse.json({ error: "Only finance or approver roles can mark a booking Paid." }, { status: 403 });
-      }
+      return NextResponse.json(
+        {
+          error:
+            "Manual transition to 'Paid' is disabled. Paid status must be triggered through the payment processing flow or verified gateway.",
+        },
+        { status: 400 },
+      );
+    }
+    if ((newStatus as string) === "payment") {
+      return NextResponse.json({ error: "Unknown status" }, { status: 400 });
     }
 
     // Once Moneybird has sent the invoice the booking stays confirmed, is completed, or is cancelled (and then credited)

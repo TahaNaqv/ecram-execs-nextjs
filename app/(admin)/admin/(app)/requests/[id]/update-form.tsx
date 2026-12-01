@@ -14,14 +14,12 @@ type Props = {
   quotedAmount: string | null;
   /** Priced by the rate card (not bespoke): the amount follows the cars and the trip, and is not typed in */
   priced?: boolean;
-  /** Finance/approver roles may choose Paid; others keep it only when already set. */
-  canMarkPaid?: boolean;
   internalNotes: string | null;
   statusLabels: Record<RequestStatus, string>;
   copy: { save: string; saving: string; status: string; quotedAmount: string; internalNotes: string; amountPlaceholder: string; internalPlaceholder: string; cancelWarn?: string; cancelGo?: string; cancelBack?: string };
 };
 
-export function UpdateForm({ id, status, quotedAmount, priced = false, canMarkPaid = false, internalNotes, statusLabels, copy }: Props) {
+export function UpdateForm({ id, status, quotedAmount, priced = false, internalNotes, statusLabels, copy }: Props) {
   const [state, action, pending] = useActionState<UpdateState, FormData>(updateRequest, {});
   useActionNotice(state, "Status updated!");
   const [warn, setWarn] = useState(false);
@@ -65,11 +63,13 @@ export function UpdateForm({ id, status, quotedAmount, priced = false, canMarkPa
         <div className="relative">
           <select id="req-status" name="status" value={(ACTIVE_STATUSES as readonly string[]).includes(chosen) ? chosen : "new"} onChange={(event) => { const next = event.target.value; setChosen(next); setWarn(next === "cancelled" && status !== "cancelled" ? warn : false); if ((ACTIVE_STATUSES as readonly string[]).includes(next)) publishBookingStatus(id, next as RequestStatus); }} className={`${field} h-10 cursor-pointer appearance-none pr-9`}>
             {ACTIVE_STATUSES.filter((s) => {
+              if ((s as string) === "payment") return false;
               if (s === "cancelled" && s !== status) return false;
-              if (s === "paid" && !canMarkPaid && s !== status) return false;
+              // Paid is set by the payment flow only; keep the option solely when already Paid so the menu matches the booking.
+              if (s === "paid" && s !== status) return false;
               return true;
             }).map((s) => (
-              <option key={s} value={s}>
+              <option key={s} value={s} disabled={s === "paid"}>
                 {statusLabels[s]}
               </option>
             ))}

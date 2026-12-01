@@ -1,6 +1,8 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import nodemailer, { type Transporter } from "nodemailer";
+import { db, schema } from "@/lib/db";
 import type { DriverApplication, QuoteRequest } from "@/lib/db/schema";
 import { colourLabel, makeLabel } from "@/lib/partners/criteria";
 import { serviceLabel } from "@/lib/quotes/constants";
@@ -573,20 +575,54 @@ export async function notifyTeamChargeback(q: QuoteRequest, cents: number) {
 
 /** Thanks the customer for their online payment, with the amount and a link to their booking. Mollie sends no receipt of its own. */
 export async function emailPaymentReceived(q: QuoteRequest, cents: number) {
-  if (!q.email) return false;
-  const { email: t } = await getDictionary(spokenLocale(q.locale));
-  const values = { reference: q.reference, amount: formatCurrency(cents / 100) };
-  const saved = await templateOverride("payment_notice");
+  const email = q.email?.trim();
+  const name = q.name?.trim();
+  const reference = q.reference?.trim();
+  const amount = Number.isFinite(cents) && cents > 0 ? formatCurrency(cents / 100) : "";
+  const pickup = q.pickupAt ? q.pickupAt.slice(0, 16).replace("T", " ") : "";
+  const vehicle =
+    q.vehicle && (vehicleByKey(q.vehicle)?.name ?? (q.vehicle === "advise" ? "Advise me" : q.vehicle));
   const link = customerLink(q);
+  // Never fire an empty payment email: need recipient, name, reference, amount, and a booking/receipt link.
+  if (!email || !name || !reference || !amount || !link) return false;
+
+  const { email: t } = await getDictionary(spokenLocale(q.locale));
+  const [invoice] = await db
+    .select({ url: schema.moneybirdInvoices.url, paymentUrl: schema.moneybirdInvoices.paymentUrl })
+    .from(schema.moneybirdInvoices)
+    .where(and(eq(schema.moneybirdInvoices.requestId, q.id), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)))
+    .orderBy(desc(schema.moneybirdInvoices.createdAt))
+    .limit(1)
+    .catch(() => [] as { url: string | null; paymentUrl: string | null }[]);
+  const receipt = invoice?.url || invoice?.paymentUrl || link;
+  const values = {
+    reference,
+    name,
+    amount,
+    date: pickup,
+    vehicle: vehicle || "",
+    link: receipt,
+  };
+  const saved = await templateOverride("payment_notice");
+  const subject = fillTemplate(saved?.subject ?? t.paymentReceivedSubject, values);
+  const intro = fillTemplate(saved?.body ?? t.paymentReceivedIntro, values);
+  if (!subject.trim() || !intro.trim()) return false;
+  const details = [
+    pickup ? `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Pick-up</td><td>${esc(pickup)}</td></tr>` : "",
+    vehicle ? `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Vehicle</td><td>${esc(vehicle)}</td></tr>` : "",
+    `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Reference</td><td>${esc(reference)}</td></tr>`,
+    `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Amount</td><td>${esc(amount)}</td></tr>`,
+  ].join("");
   const html = `
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
-      <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
-      <p>${esc(fillTemplate(saved?.body ?? t.paymentReceivedIntro, values))}</p>
-      ${link ? `<p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>` : ""}
+      <p>${esc(interpolate(t.greeting, { name: name.split(" ")[0] }))}</p>
+      <p>${esc(intro)}</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 16px;font-family:Arial,sans-serif;font-size:14px">${details}</table>
+      <p><a href="${esc(receipt)}">${esc(t.bookingOpenLink)}</a></p>
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
-  return send("quote", q.reference, "payment received", { from: mailFrom(), to: [q.email], subject: fillTemplate(saved?.subject ?? t.paymentReceivedSubject, values), html });
+  return send("quote", reference, "payment received", { from: mailFrom(), to: [email], subject, html });
 }
 
 /**

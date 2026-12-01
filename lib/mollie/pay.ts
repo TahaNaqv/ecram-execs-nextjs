@@ -591,6 +591,19 @@ export async function syncBookingPaymentStatus(requestId: string): Promise<strin
     .set({ paymentStatus: nextStatus })
     .where(eq(schema.quoteRequests.id, requestId));
 
+  // Fully settled through Mollie / receipts: advance booking status to paid (not via the admin status menu).
+  if (nextStatus === "PAID") {
+    await db
+      .update(schema.quoteRequests)
+      .set({ status: "paid", updatedAt: new Date() })
+      .where(
+        and(
+          eq(schema.quoteRequests.id, requestId),
+          inArray(schema.quoteRequests.status, ["new", "contacted", "quoted", "confirmed"]),
+        ),
+      );
+  }
+
   return nextStatus;
 }
 

@@ -10,7 +10,6 @@ import { z } from "zod";
 import { DUMMY_HASH, verifyPassword } from "@/lib/auth/password";
 import { verifyTotp } from "@/lib/auth/totp";
 import { createSession, destroySession, requireAdmin } from "@/lib/auth/session";
-import { can } from "@/lib/admin/access";
 import { db, schema } from "@/lib/db";
 import { clashingReference, lockFleet } from "@/lib/fleet/availability";
 import { routeHold } from "@/lib/fleet/route";
@@ -22,13 +21,10 @@ import type { RequestEventChange } from "@/lib/admin/events";
 import { storedQuoteEuros } from "@/lib/pricing/rates";
 import { syncAfter } from "@/lib/moneybird/after";
 import { invoiceBlocksDelete, invoiceBlocksStatus } from "@/lib/moneybird/sync";
-import { settleBookingAsPaid } from "@/lib/admin/mark-paid";
 import { forgetCustomer, paymentBlocksDelete } from "@/lib/mollie/pay";
 
-/** Owners/managers (approve or financials) may mark a booking Paid. */
-function mayMarkPaid(admin: Awaited<ReturnType<typeof requireAdmin>>) {
-  return can(admin.role, admin.permissions, "approve") || can(admin.role, admin.permissions, "financials");
-}
+const MANUAL_PAID_BLOCKED =
+  "Manual transition to 'Paid' is disabled. Paid status must be triggered through the payment processing flow or verified gateway.";
 
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -142,15 +138,12 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   const typed = before.service === "bespoke" || storedQuoteEuros(before.priceEstimate) == null ? submittedAmount : null;
   const quotedAmount = typed ?? before.quotedAmount ?? storedQuoteEuros(before.priceEstimate);
 
-  // Marking Paid: finance/approver only, and a settleable amount up front (Financials sums actual receipts).
+  // Paid is set only by the payment processing flow / verified gateway — never from the admin status menu.
   if (status === "paid" && before.status !== "paid") {
-    if (!mayMarkPaid(admin)) {
-      return { error: "Only finance or approver roles can mark a booking Paid." };
-    }
-    const total = quotedAmount ?? before.quotedAmount;
-    if (total == null || !(Number(total) > 0)) {
-      return { error: "Set an amount on the booking before marking it Paid." };
-    }
+    return { error: MANUAL_PAID_BLOCKED };
+  }
+  if ((status as string) === "payment") {
+    return { error: "Unknown status." };
   }
 
   // Keys and values, never prose — the history has to render in whichever language the admin
@@ -193,19 +186,6 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   });
   if (saved && "clash" in saved) return { error: hasTrailer(before.extras) ? `That car, or the luggage trailer, is already booked at that time (${saved.clash}). Give this booking another car, or remove the trailer, first.` : `That car is already booked at that time (${saved.clash}). Give this booking another car first.` };
   if (!saved) return changedMeanwhile;
-
-  // Paid: write settlement receipts so Financials / payment badge count actual money, not Status alone.
-  if (saved.status === "paid" && before.status !== "paid") {
-    const settled = await settleBookingAsPaid(saved.id, admin.id);
-    if ("error" in settled) {
-      // Roll the status back so the form is not left on Paid without receipts.
-      await db
-        .update(schema.quoteRequests)
-        .set({ status: before.status, updatedAt: sql`now()` })
-        .where(eq(schema.quoteRequests.id, saved.id));
-      return { error: settled.error };
-    }
-  }
 
   const confirmingMail = told === "confirmed" && saved.status === "confirmed" && before.status !== "confirmed";
   const toldNow = told === "confirmed" ? (confirmingMail ? told : null) : told;
