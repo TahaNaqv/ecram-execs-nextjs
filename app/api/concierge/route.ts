@@ -135,18 +135,32 @@ function lastCarouselTopic(history: Turn[]): "addons" | "cars" | null {
 }
 
 /**
+ * Visitor declined add-ons ("Skip", "Skip, no add-ons", "none", "no extras", …).
+ * Must not re-open the priced catalogue or the interactive carousel.
+ */
+function isExtrasSkip(message: string): boolean {
+  const text = message.trim();
+  if (!text) return false;
+  if (/^skip\b/i.test(text)) return true;
+  if (/\b(no|without|geen)\s+add[\s-]?ons?\b/i.test(text)) return true;
+  if (/\b(no|without|geen)\s+extras?\b/i.test(text)) return true;
+  if (/^(none|nope|nothing|geen|niets|niks)[.!]?\s*$/i.test(text)) return true;
+  if (/^(no|nee)[.!]?\s*$/i.test(text)) return true;
+  return false;
+}
+
+/**
  * Carousel confirmations and booking replies must not re-trigger the priced add-ons early-return
  * ("Skip, no add-ons", "1 × Moët…", a name/email, a short yes/no).
  */
 function isAddonCarouselReply(message: string): boolean {
   const text = message.trim();
   if (!text) return true;
-  if (/^skip\b/i.test(text)) return true;
-  if (/\bno add[\s-]?ons?\b/i.test(text)) return true;
+  if (isExtrasSkip(text)) return true;
   if (/\d+\s*[×x]\s+/i.test(text)) return true;
   if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(text)) return true;
   if (/^[A-Za-z][A-Za-z'`.-]*(?:\s+[A-Za-z][A-Za-z'`.-]*){0,3}$/.test(text) && text.length <= 60) return true;
-  if (/^(yes|no|ok|okay|sure|thanks|thank you|ja|nee|prima)\b/i.test(text)) return true;
+  if (/^(yes|ok|okay|sure|thanks|thank you|ja|prima)\b/i.test(text)) return true;
   return false;
 }
 
@@ -193,24 +207,38 @@ function addonPricesPayload(
   handoff: false;
   ready: false;
   extras: true;
+  /** Informational catalogue only — no Add / Skip controls outside an active booking. */
+  extrasInteractive: false;
   addons: ExtrasCarouselItem[];
-  carousel: { type: "extras"; items: ExtrasCarouselItem[] };
+  carousel: { type: "extras"; items: ExtrasCarouselItem[]; interactive: false };
   draft?: Draft;
 } {
   const items = buildExtrasCarouselItems(names, locale);
   const prices = addOnPriceLine(names, locale);
   const reply =
     locale === "nl"
-      ? `De bijboekingen met prijzen (vóór BTW): ${prices}. Kies in de lijst hieronder — of kies geen.`
-      : `Here are the add-ons with prices (before VAT): ${prices}. Choose from the list below — or choose none.`;
+      ? `De bijboekingen met prijzen (vóór BTW): ${prices}.`
+      : `Here are the add-ons with prices (before VAT): ${prices}.`;
   return {
     reply,
     handoff: false,
     ready: false,
     extras: true,
+    extrasInteractive: false,
     addons: items,
-    carousel: { type: "extras", items },
+    carousel: { type: "extras", items, interactive: false },
     ...(Object.keys(draft).length > 0 ? { draft } : {}),
+  };
+}
+
+/** Interactive booking-step carousel: Add / quantity / Skip are shown under the reply. */
+function bookingExtrasPayload(names: ExtraNames, locale: string) {
+  const items = buildExtrasCarouselItems(names, locale);
+  return {
+    extras: true as const,
+    extrasInteractive: true as const,
+    addons: items,
+    carousel: { type: "extras" as const, items, interactive: true as const },
   };
 }
 
@@ -542,10 +570,20 @@ export async function POST(req: Request) {
       message,
     );
 
-    const incoming = absorbParty(
+    let incoming = absorbParty(
       cleanDraft(body?.draft),
       message,
     );
+
+    // Skip / "no add-ons" during the booking extras step: record none and move on — never re-show the catalogue.
+    let skippedExtrasStep = false;
+    if (isExtrasSkip(message) && incoming.extras === undefined && Object.keys(incoming).length > 0) {
+      const peek = assess(incoming, dict.forms, locale, new Set(), dict.addOns, leadMinutes);
+      if (peek.missing.length === 1 && peek.missing[0] === "extras") {
+        incoming = { ...incoming, extras: [] };
+        skippedExtrasStep = true;
+      }
+    }
 
     const wantsBooking =
       Object.keys(incoming).length > 0 ||
@@ -647,10 +685,7 @@ export async function POST(req: Request) {
             : {}),
 
           ...(!assessed.ready && assessed.missing.includes("extras")
-            ? (() => {
-                const items = buildExtrasCarouselItems(dict.addOns, locale);
-                return { extras: true as const, addons: items, carousel: { type: "extras" as const, items } };
-              })()
+            ? bookingExtrasPayload(dict.addOns, locale)
             : {}),
         },
       };
@@ -669,6 +704,29 @@ export async function POST(req: Request) {
           ...heldCard.card,
         },
         { ready: heldCard.ready },
+        incoming,
+      );
+    }
+
+    // Skip accepted: advance without re-listing Moët / the add-ons carousel.
+    if (skippedExtrasStep) {
+      const heldCard = await cardFor(incoming);
+      const skipAck =
+        locale === "nl"
+          ? heldCard.ready
+            ? heldCard.reply
+            : "Akkoord, geen bijboekingen. " + heldCard.reply
+          : heldCard.ready
+            ? heldCard.reply
+            : "Got it, no add-ons included. " + heldCard.reply;
+      return finish(
+        {
+          reply: skipAck,
+          handoff: false,
+          ...heldCard.card,
+          draft: incoming,
+        },
+        { ready: heldCard.ready, extras: false },
         incoming,
       );
     }
@@ -933,14 +991,12 @@ CRITICAL RULES:
             )
           : null;
 
-      const showExtras =
-        asksAddOns ||
-        Boolean(
-          hasBookingContext &&
-            assessed &&
-            !assessed.ready &&
-            assessed.missing.includes("extras"),
-        );
+      const needsBookingExtras = Boolean(
+        hasBookingContext && assessed && !assessed.ready && assessed.missing.includes("extras"),
+      );
+      // Informational catalogue (no Add buttons) vs booking step (interactive). Never both after skip / extras answered.
+      const showExtrasInfo = asksAddOns && !needsBookingExtras && draft.extras === undefined && !isExtrasSkip(message);
+      const showExtrasBooking = needsBookingExtras;
 
       return {
         ...(Object.keys(draft).length > 0
@@ -976,13 +1032,20 @@ CRITICAL RULES:
           ? { picker }
           : {}),
 
-        // Add-on carousel on every add-on ask / booking extras step — prices from extras.ts.
-        ...(showExtras
-          ? (() => {
-              const items = buildExtrasCarouselItems(dict.addOns, locale);
-              return { extras: true as const, addons: items, carousel: { type: "extras" as const, items } };
-            })()
-          : {}),
+        ...(showExtrasBooking
+          ? bookingExtrasPayload(dict.addOns, locale)
+          : showExtrasInfo
+            ? {
+                extras: true as const,
+                extrasInteractive: false as const,
+                addons: buildExtrasCarouselItems(dict.addOns, locale),
+                carousel: {
+                  type: "extras" as const,
+                  items: buildExtrasCarouselItems(dict.addOns, locale),
+                  interactive: false as const,
+                },
+              }
+            : {}),
       };
     };
 
@@ -1024,11 +1087,15 @@ CRITICAL RULES:
           ? (await cardFor(draft)).reply
           : section.fallbackScope);
 
+      // Do not re-attach the catalogue after a skip / answered extras, or when the booking step already provided it.
       const replyAboutAddons =
-        asksAddOns ||
-        /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
-          reply,
-        );
+        !isAddonCarouselReply(message) &&
+        draft.extras === undefined &&
+        !shown.extras &&
+        (asksAddOns ||
+          /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
+            reply,
+          ));
 
       if (replyAboutAddons) {
         const prices = addOnPriceLine(dict.addOns, locale);
@@ -1038,10 +1105,16 @@ CRITICAL RULES:
       }
 
       const extrasPayload = replyAboutAddons
-        ? (() => {
-            const items = buildExtrasCarouselItems(dict.addOns, locale);
-            return { extras: true as const, addons: items, carousel: { type: "extras" as const, items } };
-          })()
+        ? {
+            extras: true as const,
+            extrasInteractive: false as const,
+            addons: buildExtrasCarouselItems(dict.addOns, locale),
+            carousel: {
+              type: "extras" as const,
+              items: buildExtrasCarouselItems(dict.addOns, locale),
+              interactive: false as const,
+            },
+          }
         : {};
 
       return finish(
@@ -1328,12 +1401,15 @@ CRITICAL RULES:
         ? section.bookPress
         : cleanReply;
 
-    // If the model (or visitor) talked about add-ons, always attach the structured extras carousel.
+    // Attach an informational catalogue only for a fresh add-on ask — never after skip / answered extras / booking step.
     const replyAboutAddons =
-      asksAddOns ||
-      /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
-        reply,
-      );
+      !isAddonCarouselReply(message) &&
+      draft.extras === undefined &&
+      !shown.extras &&
+      (asksAddOns ||
+        /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
+          reply,
+        ));
 
     if (replyAboutAddons) {
       const prices = addOnPriceLine(dict.addOns, locale);
@@ -1343,10 +1419,16 @@ CRITICAL RULES:
     }
 
     const extrasPayload = replyAboutAddons
-      ? (() => {
-          const items = buildExtrasCarouselItems(dict.addOns, locale);
-          return { extras: true as const, addons: items, carousel: { type: "extras" as const, items } };
-        })()
+      ? {
+          extras: true as const,
+          extrasInteractive: false as const,
+          addons: buildExtrasCarouselItems(dict.addOns, locale),
+          carousel: {
+            type: "extras" as const,
+            items: buildExtrasCarouselItems(dict.addOns, locale),
+            interactive: false as const,
+          },
+        }
       : {};
 
     return finish(

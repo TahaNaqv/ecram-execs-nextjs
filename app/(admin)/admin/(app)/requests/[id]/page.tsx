@@ -175,7 +175,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
   const history = Array.isArray(events) ? events : [];
   const price = r.priceEstimate && typeof r.priceEstimate === "object" ? r.priceEstimate : null;
   const feeOnly = paidSoFar?.kind === "fee";
-  // Badge follows receipts only — Status "Payment" (quoted) must not look like PAID while money is still pending.
+  // Badge follows receipts only — Status "Paid" (quoted) must not look like PAID while money is still pending.
   const paymentBadgeStatus = feeOnly
     ? "PARTIAL"
     : paidSoFar?.kind === "full"
@@ -229,7 +229,8 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
             <div className="flex flex-wrap items-center gap-2">
               <LiveStatusBadge requestId={r.id} status={r.status} labels={statusLabels} size="md" />
               <UrgentBadge request={r} size="md" />
-              {paymentBadgeStatus ? (
+              {/* One workflow badge is enough when status is Paid. Extra payment pill only for PAID/PARTIAL on earlier steps. */}
+              {r.status !== "paid" && (paymentBadgeStatus === "PAID" || paymentBadgeStatus === "PARTIAL") ? (
                 <PaymentStatusBadge
                   status={paymentBadgeStatus}
                   size="md"
@@ -309,8 +310,8 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
             pending: rd.pipelinePending,
             discussion: d.admin.statuses.contacted,
             confirmed: rd.pipelineConfirmed,
-            payment: d.admin.statuses.quoted,
-            paid: rd.pipelineSettled,
+            payment: d.admin.statuses.paid,
+            paid: d.admin.statuses.paid,
             completed: rd.pipelineCompleted,
           }}
           progressLabel={d.admin.common.progress}

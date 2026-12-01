@@ -15,7 +15,12 @@ export type StatusChange =
   | { status: "ok"; request: QuoteRequest; followUp: () => Promise<{ emailed: boolean | null }> }
   | { status: "missing" }
   | { status: "settle_failed"; error: string }
+  | { status: "forbidden"; error: string }
   | { status: "clash"; reference: string };
+
+/** Paid is set only by Mollie / the payment webhook — never by an admin status change. */
+export const MANUAL_PAID_BLOCKED =
+  "Manual making the status to paid is not possible. Payments must be processed automatically via the customer payment link.";
 
 /**
  * Sets a booking's status: the admin's status menu and Approve (app/api/admin/requests/[id]/authorise), and the automatic
@@ -39,13 +44,16 @@ export async function setBookingStatus(
   id: string,
   { newStatus, sendMail, adminId, onlyFrom }: { newStatus: ActiveStatus; sendMail: boolean; adminId: string | null; onlyFrom?: ActiveStatus },
 ): Promise<StatusChange> {
+  // Paid remains exclusive to payment webhooks (lib/mollie/pay.ts → syncBookingPaymentStatus).
+  if (newStatus === "paid") return { status: "forbidden", error: MANUAL_PAID_BLOCKED };
+
   const [current] = await db.select().from(schema.quoteRequests).where(eq(schema.quoteRequests.id, id)).limit(1);
   if (!current) return { status: "missing" };
 
-  // Confirming (or jumping straight to Paid) also fixes how long the car is held: the route's length, asked for before the fleet lock is taken
+  // Confirming also fixes how long the car is held: the route's length, asked for before the fleet lock is taken
   // (Google can be slow, and nobody else should wait on it). It is only ever an improvement on the estimate.
   const heldAlready = current.status === "confirmed" || current.status === "paid" || current.status === "completed";
-  const confirming = (newStatus === "confirmed" || newStatus === "paid") && !heldAlready;
+  const confirming = newStatus === "confirmed" && !heldAlready;
   const hold = confirming ? await routeHold(current) : null;
   const routed = hold?.blockMinutes ?? null;
 
@@ -53,7 +61,7 @@ export async function setBookingStatus(
     let length: number | null = null;
     let back: number | null = null;
     let basis = current;
-    if (newStatus === "confirmed" || newStatus === "paid") {
+    if (newStatus === "confirmed") {
       await lockFleet(tx);
       // Read again under the lock: the car may have been changed, or the booking confirmed, meanwhile
       const [fresh] = await tx.select().from(schema.quoteRequests).where(eq(schema.quoteRequests.id, id)).limit(1);
@@ -101,19 +109,6 @@ export async function setBookingStatus(
   if (!("updated" in result) || !result.updated) return { status: "missing" };
   const updated = result.updated;
 
-  // Paid: write settlement receipts so Financials / payment badge count actual money, not Status alone.
-  if (newStatus === "paid" && current.status !== "paid") {
-    const { settleBookingAsPaid } = await import("@/lib/admin/mark-paid");
-    const settled = await settleBookingAsPaid(updated.id, adminId);
-    if ("error" in settled) {
-      await db
-        .update(schema.quoteRequests)
-        .set({ status: current.status, updatedAt: new Date() })
-        .where(eq(schema.quoteRequests.id, updated.id));
-      return { status: "settle_failed", error: settled.error };
-    }
-  }
-
   const followUp = async (): Promise<{ emailed: boolean | null }> => {
     // Invoice first so the guest page can show VIEW AND PAY as soon as status changes.
     try {
@@ -132,8 +127,8 @@ export async function setBookingStatus(
         const confirmingMail = newStatus === "confirmed" && current.status !== "confirmed";
         let sent: boolean | void = false;
         if (newStatus === "new") sent = await emailBookingRecorded(updated);
-        else if (newStatus === "paid" || (newStatus === "confirmed" && !confirmingMail)) {
-          // Paid has no customer letter; Confirmed is mailed only on the step into it.
+        else if (newStatus === "confirmed" && !confirmingMail) {
+          // Confirmed is mailed only on the step into it.
           emailed = null;
         } else if (updated.corporateContactId && updated.source !== "website-corporate") {
           const [partner] = await db

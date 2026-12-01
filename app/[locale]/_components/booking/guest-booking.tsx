@@ -254,7 +254,7 @@ export function GuestBookingView({
                 {payBlocked && safeCheckout ? <p className="m-0 w-full text-[13px] text-ink-700">{bookingCopy.payLiveBlocked}</p> : null}
                 {payError ? <p role="alert" className="m-0 w-full text-[13px] text-error">{payError}</p> : null}
                 {safeCheckout ? (
-                  <a href={safeCheckout} target="_blank" rel="noopener noreferrer" className="inline-flex cursor-pointer rounded-full bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase no-underline hover:bg-ink-800">
+                  <a href={safeCheckout} className="inline-flex cursor-pointer rounded-full bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase no-underline hover:bg-ink-800">
                     {bookingCopy.payLiveNow}
                   </a>
                 ) : (

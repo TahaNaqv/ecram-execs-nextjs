@@ -25,11 +25,25 @@ type Message = {
   extras?: boolean;
   /** Structured extras carousel cards from the API (extras.ts prices/images). */
   addons?: ExtrasCarouselItem[];
+  /** Add / Skip controls — only during an active booking extras step. */
+  extrasInteractive?: boolean;
   /** The sent booking's own page, where its review is followed (the private link) */
   link?: string;
   /** A date and time picker for the pick-up under this message */
   picker?: "at";
 };
+
+/** Skip / none replies must not re-open the add-ons carousel (even when the text contains "add-ons"). */
+function isExtrasSkipReply(message: string): boolean {
+  const text = message.trim();
+  if (!text) return false;
+  if (/^skip\b/i.test(text)) return true;
+  if (/\b(no|without|geen)\s+add[\s-]?ons?\b/i.test(text)) return true;
+  if (/\b(no|without|geen)\s+extras?\b/i.test(text)) return true;
+  if (/^(none|nope|nothing|geen|niets|niks)[.!]?\s*$/i.test(text)) return true;
+  if (/^(no|nee)[.!]?\s*$/i.test(text)) return true;
+  return false;
+}
 
 function parseExtrasCarousel(data: Record<string, unknown>): ExtrasCarouselItem[] | undefined {
   const fromCarousel =
@@ -347,13 +361,16 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
         // The receipt arrives with the finished card, and only then
         setQuote(finished && isQuote(data.quote) ? data.quote : null);
       }
-      // Force the extras carousel whenever the API, the user ask, or the assistant reply is about add-ons.
+      // Show the extras carousel only when the API says so — never force it back after Skip / "no add-ons".
       const replyText = typeof data.reply === "string" ? data.reply : "";
+      const skippedExtras = isExtrasSkipReply(trimmed);
       const askedExtrasDirect =
+        !skippedExtras &&
         /\b(add[\s-]?ons?|extras?|champagne|chocolates?|flowers?|newspapers?|(images?|photos?|pictures?).{0,40}(add|extra|pric)|(add|extra).{0,40}(images?|photos?|pictures?|pric))\b/i.test(
           trimmed,
         );
       const replyAboutExtras =
+        !skippedExtras &&
         /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|(photos?|pictures?).{0,24}pric|with prices?\s*\(before|carousel\s+below|choose from the list below|list below)\b/i.test(
           replyText,
         );
@@ -363,31 +380,31 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
         ),
       );
       const priceFollowUp =
+        !skippedExtras &&
         recentAddonTopic &&
         /\b(pric(?:e|es|ing)?|proces|prises?|prize|cost|how\s+much|prijs|show|list|all|them|with|photos?|pictures?)\b/i.test(
           trimmed,
         );
-      const contactAfterAddons =
-        recentAddonTopic &&
-        (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(trimmed) ||
-          (/^[A-Za-z][A-Za-z'`.-]*(?:\s+[A-Za-z][A-Za-z'`.-]*){0,3}$/.test(trimmed) && trimmed.length <= 60));
       const parsedAddons = parseExtrasCarousel(data as Record<string, unknown>);
+      const apiWantsExtras =
+        data.extras === true || data.extras === "true" || data.extras === 1 || Boolean(parsedAddons?.length);
+      // Never re-open the carousel after a skip, a typed pick ("1 × …"), or when extras are already on the draft.
+      const extrasAlreadyAnswered = Array.isArray((data.draft as { extras?: unknown } | undefined)?.extras) || Array.isArray(nextDraft?.extras);
       const showExtras =
-        data.extras === true ||
-        data.extras === "true" ||
-        data.extras === 1 ||
-        Boolean(parsedAddons?.length) ||
-        askedExtrasDirect ||
-        replyAboutExtras ||
-        priceFollowUp ||
-        contactAfterAddons;
-      // Always have card data from extras.ts when showing the carousel (API payload or local catalog).
+        !skippedExtras &&
+        !extrasAlreadyAnswered &&
+        (apiWantsExtras || askedExtrasDirect || replyAboutExtras || priceFollowUp);
       const addonItems =
         parsedAddons && parsedAddons.length > 0
           ? parsedAddons
           : showExtras
             ? extrasCarouselFromCatalog(addOns, locale as Locale)
             : undefined;
+      const carouselInteractive =
+        data.extrasInteractive === true ||
+        (data.carousel &&
+          typeof data.carousel === "object" &&
+          (data.carousel as { interactive?: unknown }).interactive === true);
       setMessages((prev) => [
         ...prev,
         {
@@ -397,6 +414,7 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
           cars: Array.isArray(data.cars) && data.cars.length > 0 ? data.cars : undefined,
           extras: showExtras,
           addons: addonItems,
+          extrasInteractive: showExtras ? Boolean(carouselInteractive) : false,
           picker: data.picker === "at" ? "at" : undefined,
         },
       ]);
@@ -638,6 +656,7 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
                     locale={locale as Locale}
                     items={m.addons?.length ? m.addons : extrasCarouselFromCatalog(addOns, locale as Locale)}
                     disabled={waiting || sending}
+                    interactive={m.extrasInteractive === true}
                     onConfirm={confirmExtras}
                     copy={{
                       label: cardCopy.reviewExtras || "Add-ons",

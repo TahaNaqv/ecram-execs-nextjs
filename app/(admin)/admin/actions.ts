@@ -1,7 +1,7 @@
 "use server";
 
 import { hasTrailer } from "@/lib/pricing/extras";
-import { stopPaying } from "@/lib/admin/approve";
+import { MANUAL_PAID_BLOCKED, stopPaying } from "@/lib/admin/approve";
 import { and, eq, sql } from "drizzle-orm";
 import { refresh, revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -22,9 +22,6 @@ import { storedQuoteEuros } from "@/lib/pricing/rates";
 import { syncAfter } from "@/lib/moneybird/after";
 import { invoiceBlocksDelete, invoiceBlocksStatus } from "@/lib/moneybird/sync";
 import { forgetCustomer, paymentBlocksDelete } from "@/lib/mollie/pay";
-
-const MANUAL_PAID_BLOCKED =
-  "Manual transition to 'Paid' is disabled. Paid status must be triggered through the payment processing flow or verified gateway.";
 
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -109,7 +106,7 @@ function partnerEmailKind(from: RequestStatus, to: RequestStatus, fromAmount: st
   if (from !== to) {
     if (to === "contacted") return from === "contacted" ? null : "contacted";
     if (to === "quoted") return toAmount !== null ? "quoted" : null; // a quote with no amount is nothing to answer
-    // The confirmation letter is only for the step into Confirmed. Completed, In discussion and Payment do not send it.
+    // The confirmation letter is only for the step into Confirmed. Completed, In discussion and Paid do not send it.
     if (to === "confirmed") return from === "confirmed" ? null : "confirmed";
     return to === "completed" || to === "cancelled" ? to : null;
   }
@@ -130,6 +127,16 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   if (!before) return { error: "Request not found." };
   const changedMeanwhile = { error: "This request changed while you had it open (a partner may have answered it). Reload the page to see the latest, then try again." };
   if (before.status !== seenStatus) return changedMeanwhile;
+
+  // Paid is webhook-only — refuse a transition into Paid before any DB write or Moneybird sync.
+  if (status === "paid" && before.status !== "paid") {
+    return { error: MANUAL_PAID_BLOCKED };
+  }
+  if ((status as string) === "payment") {
+    return { error: "Unknown status." };
+  }
+
+  // Once Moneybird has sent the invoice, the booking may only move to confirmed / completed / cancelled (credit).
   if (before.status !== status && (await invoiceBlocksStatus(id, status))) return { error: INVOICE_BLOCKS };
 
   // A blank amount does not clear or reprice the booking. The stored amount stays, or the rate-card total
@@ -137,14 +144,6 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   // A booking the rate card priced takes no typed amount (the form has no field for it); a bespoke one, or one it could not price, does
   const typed = before.service === "bespoke" || storedQuoteEuros(before.priceEstimate) == null ? submittedAmount : null;
   const quotedAmount = typed ?? before.quotedAmount ?? storedQuoteEuros(before.priceEstimate);
-
-  // Paid is set only by the payment processing flow / verified gateway — never from the admin status menu.
-  if (status === "paid" && before.status !== "paid") {
-    return { error: MANUAL_PAID_BLOCKED };
-  }
-  if ((status as string) === "payment") {
-    return { error: "Unknown status." };
-  }
 
   // Keys and values, never prose — the history has to render in whichever language the admin
   // reading it has chosen, including for changes recorded years earlier.
@@ -160,9 +159,9 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   if (notifiesPartner || notifiesGuest) changes.push({ kind: "dispatch", to: status });
   if (changes.length === 0) return { ok: true };
 
-  // Confirming (or jumping straight to Paid) also fixes how long the car is held: the route's length, asked for before the fleet lock is taken
+  // Confirming also fixes how long the car is held: the route's length, asked for before the fleet lock is taken
   const heldAlready = before.status === "confirmed" || before.status === "paid" || before.status === "completed";
-  const confirming = (status === "confirmed" || status === "paid") && !heldAlready;
+  const confirming = status === "confirmed" && !heldAlready;
   const hold = confirming ? await routeHold(before) : null;
   const routed = hold?.blockMinutes ?? null;
   const back = hold?.driveBackMinutes ?? null;

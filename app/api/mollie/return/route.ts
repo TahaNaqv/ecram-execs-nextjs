@@ -7,7 +7,7 @@ import { db, schema } from "@/lib/db";
 import { isLocale, type Locale } from "@/lib/i18n/config";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { isLoopbackOrigin, siteOrigin } from "@/lib/mollie/config";
-import { openCheckoutFor, refreshOnReturn } from "@/lib/mollie/pay";
+import { refreshOnReturn } from "@/lib/mollie/pay";
 import { getGuestBooking } from "@/lib/quotes/guest";
 import { guestPath } from "@/lib/quotes/guest-link";
 import { withinLimit } from "@/lib/rate-limit";
@@ -39,10 +39,7 @@ export async function GET(req: NextRequest) {
         await refreshOnReturn(booking.id);
         after(() => runPaymentSteps(booking.id));
       }
-      if (stay) {
-        const status = booking ? (await openCheckoutFor(booking.id)).status : null;
-        return stayResponse(locale, ref, status);
-      }
+      // stay=1 is legacy (payment tab used to stay put); always send partners to the booking page.
       return NextResponse.redirect(target, 303);
     }
 
@@ -52,11 +49,7 @@ export async function GET(req: NextRequest) {
       await refreshOnReturn(booking.id);
       after(() => runPaymentSteps(booking.id));
     }
-    // Book and pay keeps the confirmation in the original tab. This tab stays here and only reports the payment.
-    if (stay) {
-      const { status } = await openCheckoutFor(booking.id);
-      return stayResponse(locale, booking.reference, status);
-    }
+    // Always open the booking page (Paid / open status already synced above). stay=1 is legacy only.
     return NextResponse.redirect(`${origin}${guestPath(booking, locale)}`, 303);
   } catch (error) {
     console.error("[mollie] return failed", error instanceof Error ? error.message : error);

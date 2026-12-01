@@ -75,13 +75,14 @@ export function extrasCarouselFromCatalog(names: ExtraNames, locale: Locale): Ex
 
 /**
  * The add-ons as the same swipeable strip as the cars: image, title, price (before VAT from extras.ts),
- * and Add / quantity controls. Confirm once; an empty selection is "no add-ons".
+ * and Add / quantity controls when `interactive` (active booking). Informational replies omit the controls.
  */
 export function ExtrasCarousel({
   names,
   copy,
   locale,
   disabled,
+  interactive = true,
   items: itemsProp,
   onConfirm,
 }: {
@@ -89,6 +90,8 @@ export function ExtrasCarousel({
   copy: ExtrasCopy;
   locale: Locale;
   disabled?: boolean;
+  /** False for general "what add-ons do you offer?" replies — catalogue only, no Add / Skip. */
+  interactive?: boolean;
   /** Prefer the API carousel payload; falls back to extras.ts on the client. */
   items?: ExtrasCarouselItem[];
   onConfirm: (picks: ExtraPick[]) => void;
@@ -181,7 +184,7 @@ export function ExtrasCarousel({
                 <span className="text-[13px] font-medium text-white tabular-nums">
                   {interpolate(copy.price, { price: priceLabel, rate: vatPct })}
                 </span>
-                {spec.options && (
+                {interactive && spec.options && (
                   <fieldset className="m-0 grid grid-cols-2 gap-1.5 border-0 p-0">
                     <legend className="sr-only">{copy.selection}</legend>
                     {spec.options.map((choice) => (
@@ -207,38 +210,39 @@ export function ExtrasCarousel({
                     ))}
                   </fieldset>
                 )}
-                {count === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setCount(key, 1, option)}
-                    className="cursor-pointer rounded-xl border-0 bg-white px-3.5 py-2 text-[13px] font-semibold text-ink-950 transition-opacity hover:opacity-90"
-                  >
-                    {copy.add}
-                  </button>
-                ) : (
-                  <div className="flex h-10 items-center justify-between rounded-xl border border-white px-1 text-white">
+                {interactive &&
+                  (count === 0 ? (
                     <button
                       type="button"
-                      onClick={() => setCount(key, count - 1, option)}
-                      aria-label={interpolate(copy.fewer, { item: name })}
-                      className="grid size-8 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-[18px] text-white hover:bg-white/10"
+                      onClick={() => setCount(key, 1, option)}
+                      className="cursor-pointer rounded-xl border-0 bg-white px-3.5 py-2 text-[13px] font-semibold text-ink-950 transition-opacity hover:opacity-90"
                     >
-                      −
+                      {copy.add}
                     </button>
-                    <span className="text-[13px] font-semibold tabular-nums">
-                      {count > 1 ? `${count} × ${copy.added}` : `✓ ${copy.added}`}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => count < MAX_PER_EXTRA && setCount(key, count + 1, option)}
-                      aria-disabled={count >= MAX_PER_EXTRA || undefined}
-                      aria-label={interpolate(copy.more, { item: name })}
-                      className="grid size-8 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-[18px] text-white hover:bg-white/10 aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
-                    >
-                      +
-                    </button>
-                  </div>
-                )}
+                  ) : (
+                    <div className="flex h-10 items-center justify-between rounded-xl border border-white px-1 text-white">
+                      <button
+                        type="button"
+                        onClick={() => setCount(key, count - 1, option)}
+                        aria-label={interpolate(copy.fewer, { item: name })}
+                        className="grid size-8 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-[18px] text-white hover:bg-white/10"
+                      >
+                        −
+                      </button>
+                      <span className="text-[13px] font-semibold tabular-nums">
+                        {count > 1 ? `${count} × ${copy.added}` : `✓ ${copy.added}`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => count < MAX_PER_EXTRA && setCount(key, count + 1, option)}
+                        aria-disabled={count >= MAX_PER_EXTRA || undefined}
+                        aria-label={interpolate(copy.more, { item: name })}
+                        className="grid size-8 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-[18px] text-white hover:bg-white/10 aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+                      >
+                        +
+                      </button>
+                    </div>
+                  ))}
               </div>
             </li>
           );
@@ -259,14 +263,16 @@ export function ExtrasCarousel({
         </button>
       </div>
 
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={() => onConfirm(picks)}
-        className="mt-3 w-full cursor-pointer rounded-xl bg-white px-4 py-2 text-[13px] font-semibold text-ink-950 transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50"
-      >
-        {chosen ? copy.continue : copy.skip}
-      </button>
+      {interactive && (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onConfirm(picks)}
+          className="mt-3 w-full cursor-pointer rounded-xl bg-white px-4 py-2 text-[13px] font-semibold text-ink-950 transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50"
+        >
+          {chosen ? copy.continue : copy.skip}
+        </button>
+      )}
     </section>
   );
 }

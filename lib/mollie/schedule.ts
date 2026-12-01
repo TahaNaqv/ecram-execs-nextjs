@@ -105,19 +105,22 @@ async function autoApprove(_mode: "test" | "live", requestId?: string, limit = 2
 }
 
 async function announcePaid(mode: "test" | "live", requestId?: string, limit = 40) {
+  // Include "paid": syncBookingPaymentStatus may already have advanced the booking before this step runs.
   const rows = await db
     .select()
     .from(q)
-    .where(and(one(requestId), isNotNull(q.paymentPlan), isNull(q.paidNotifiedAt), isNull(q.declinedAt), inArray(q.status, ["new", "contacted", "quoted", "confirmed"]), upfrontPaid(mode)))
+    .where(and(one(requestId), isNotNull(q.paymentPlan), isNull(q.paidNotifiedAt), isNull(q.declinedAt), inArray(q.status, ["new", "contacted", "quoted", "confirmed", "paid"]), upfrontPaid(mode)))
     .limit(limit);
   for (const r of rows) {
     if (!(await claim(r.id, "paidNotifiedAt"))) continue;
-    // Approved by itself: the customer already has the "confirmed" email, so only the team is told
+    // Team alert for the new paid booking. Customer payment confirmation is sent from refreshPayment (emailPaymentReceived).
+    // Booking acknowledgement only when not already confirmed/paid (auto-approve sends its own confirmation).
     const [now] = await db.select().from(q).where(eq(q.id, r.id)).limit(1);
     const booking = now ?? r;
+    const alreadyHeld = booking.status === "confirmed" || booking.status === "paid";
     await Promise.allSettled([
       notifyNewQuote(booking).catch(log(`team alert for ${r.reference}`)),
-      booking.status === "confirmed" ? Promise.resolve() : confirmToClient(booking).catch(log(`acknowledgement for ${r.reference}`)),
+      alreadyHeld ? Promise.resolve() : confirmToClient(booking).catch(log(`acknowledgement for ${r.reference}`)),
     ]);
   }
 }
@@ -242,6 +245,10 @@ export async function runPaymentSteps(requestId?: string): Promise<void> {
   const today = amsterdamDay();
   const steps: [string, () => Promise<void>][] = [
     ["automatic approval", () => autoApprove(config.mode, requestId)],
+    // After approval may have just sent the invoice: register any Mollie paid rows still waiting on Moneybird.
+    ["moneybird payments", async () => {
+      if (requestId) await flushPayments(requestId);
+    }],
     ["announcements", () => announcePaid(config.mode, requestId)],
     ["card warnings", () => cardWarnings(requestId)],
     ["notices", () => notices(config.mode, today, requestId)],

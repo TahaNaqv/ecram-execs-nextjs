@@ -180,12 +180,13 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
     } catch (err) {
       console.error(`[booking] ${request.reference} automatic confirmation failed`, err);
     }
+    // Mollie redirects back through /api/mollie/return onto this booking's page (Paid shown without a manual refresh).
     const payUrl = await payAtBooking(request, {
       consent: consentFromForm(formData, request),
       ipHash,
       locale: request.locale,
       who: "guest",
-      stay: true,
+      stay: false,
     });
 
     // A booking paid at booking is announced once its payment is in (lib/mollie/schedule.ts): an abandoned checkout does

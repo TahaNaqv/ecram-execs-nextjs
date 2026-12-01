@@ -9,9 +9,10 @@ import { interpolate } from "@/lib/i18n/interpolate";
 
 type PricingCopy = Dictionary["admin"]["pricing"];
 type StatusCopy = Dictionary["admin"]["statuses"];
-/** Same sequence as the Status menu (ACTIVE_STATUSES), so Notify Client can save Paid / Payment. */
+/** Live badge statuses, including payment-flow ones the Status menu no longer offers. */
 const STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
 type StatusChoice = (typeof STATUSES)[number];
+const MANUAL_PAYMENT_TOAST = "Payment status is set automatically when the customer pays";
 
 const asStatus = (value: string): StatusChoice => ((STATUSES as readonly string[]).includes(value) ? (value as StatusChoice) : "new");
 
@@ -124,7 +125,7 @@ export function AutoPricingGateway({
   children?: React.ReactNode;
 }) {
   const router = useRouter();
-  // Follow the Status menu on this page (UpdateForm publishes changes) so Notify Client saves Paid, not the stale prop.
+  // Follow the Status menu on this page (UpdateForm publishes changes) so Notify Client saves the live choice, not the stale prop.
   const liveStatus = useBookingStatus(request.id, asStatus(request.status));
   const status = asStatus(liveStatus);
   const statusDirty = status !== asStatus(request.status);
@@ -152,8 +153,12 @@ export function AutoPricingGateway({
     .filter((stop) => stop.place);
   const pickup = typeof request.pickupAt === "string" && request.pickupAt ? pickupParts(request.pickupAt) : null;
 
-  // Saves the Status menu choice (including Paid) via authorise, then emails when that status has a letter.
+  // Saves the Status menu choice via authorise, then emails when that status has a letter. Paid is webhook-only.
   async function handleSend() {
+    if (status === "paid" || status === "quoted") {
+      showNotice(MANUAL_PAYMENT_TOAST, false);
+      return;
+    }
     setLoading(true);
     try {
       window.scrollTo({ top: 0, behavior: "smooth" });

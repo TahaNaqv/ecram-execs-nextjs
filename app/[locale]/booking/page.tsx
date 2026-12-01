@@ -2,7 +2,7 @@ export const instant = false;
 
 import Image from "next/image";
 import type { Metadata } from "next";
-import { connection } from "next/server";
+import { after, connection } from "next/server";
 import { Suspense } from "react";
 import { formatPickup, formatStamp } from "@/lib/corporate/format";
 import { browserMapKey, routeMapLinks } from "@/lib/fleet/map";
@@ -16,7 +16,8 @@ import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { getGuestBooking, guestMessages } from "@/lib/quotes/guest";
 import { customerInvoices, payable } from "@/lib/moneybird/customer";
 import { moneybirdConfigured } from "@/lib/moneybird/config";
-import { openCheckoutFor, paymentView } from "@/lib/mollie/pay";
+import { IN_PROGRESS, openCheckoutFor, paymentView, refreshOnReturn } from "@/lib/mollie/pay";
+import { runPaymentSteps } from "@/lib/mollie/schedule";
 import { chargesFor, chargesToAccept } from "@/lib/admin/charges";
 import { vatSplit } from "@/lib/payments/charges";
 import { balanceDueOn } from "@/lib/payments/schedule";
@@ -50,6 +51,12 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
         </a>
       </div>
     );
+  }
+  // Returning from Mollie: sync an in-progress payment before render so Paid shows without a manual refresh.
+  const checkoutBefore = await openCheckoutFor(booking.id);
+  if (checkoutBefore.status && (IN_PROGRESS as readonly string[]).includes(checkoutBefore.status)) {
+    await refreshOnReturn(booking.id).catch(() => undefined);
+    after(() => runPaymentSteps(booking.id));
   }
   const [messages, invoices, payment, checkout, charges] = await Promise.all([
     guestMessages(booking.id),

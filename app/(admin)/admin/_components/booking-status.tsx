@@ -74,7 +74,7 @@ export function LiveStatusBadge({
   );
 }
 
-/** New, In discussion, Confirmed, Payment/Paid, Completed. A service fee does not move the bar onto Payment. */
+/** New, In discussion, Confirmed, Paid, Completed. A service fee does not move the bar onto Paid. */
 const PIPELINE = ["new", "contacted", "confirmed", "quoted", "completed"] as const;
 
 export type PipelinePayment = "none" | "fee" | "full";
@@ -97,7 +97,7 @@ export function LivePipeline({
 }: {
   requestId: string;
   status: RequestStatus;
-  /** full: the trip balance is in, so the Payment step reads as paid. fee: only the service fee; the bar stays on Confirmed. */
+  /** full: the trip balance is in, so the Paid step reads as settled. fee: only the service fee; the bar stays on Confirmed. */
   payment?: PipelinePayment;
   steps: { pending: string; discussion: string; confirmed: string; payment: string; paid: string; completed: string };
   progressLabel: string;

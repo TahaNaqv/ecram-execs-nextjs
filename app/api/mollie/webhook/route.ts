@@ -1,11 +1,12 @@
 import { after, NextRequest, NextResponse } from "next/server";
 import { runPaymentSteps } from "@/lib/mollie/schedule";
-import { paymentByMollieId, refreshPayment, syncBookingPaymentStatus } from "@/lib/mollie/pay";
+import { flushPayments, paymentByMollieId, refreshPayment, syncBookingPaymentStatus } from "@/lib/mollie/pay";
 
 /**
  * Mollie calls this when a payment (or one of its refunds) changes, with only the payment's id in the body. Anything else
  * in the body is ignored: this address is public, so a posted status or booking id could come from anyone. The status is
- * always asked of Mollie (refreshPayment) and the booking's payment status follows from that (24 Nov 2026).
+ * always asked of Mollie (refreshPayment). On paid: Moneybird invoice payment is registered, booking status advances,
+ * and the customer payment confirmation email is sent (inside refreshPayment).
  */
 export async function POST(req: NextRequest) {
   const form = await req.formData().catch(() => null);
@@ -23,8 +24,12 @@ export async function POST(req: NextRequest) {
     const done = await refreshPayment(row.id);
     if (row.requestId) {
       await syncBookingPaymentStatus(row.requestId);
+      // Retry Moneybird registration if the invoice was sent between refresh and now (clears pay/QR on the invoice).
+      if (done?.status === "paid") {
+        await flushPayments(row.requestId).catch((err) => console.error("[mollie] flushPayments after webhook", err));
+      }
     }
-    // The booking's own steps follow at once (approved by itself, announced), after the answer to Mollie
+    // The booking's own steps follow at once (approved by itself, announced, Moneybird flush), after the answer to Mollie
     if (done && row.requestId) {
       const requestId = row.requestId;
       after(() => runPaymentSteps(requestId));

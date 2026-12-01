@@ -2,7 +2,7 @@ import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { can } from "@/lib/admin/access";
-import { setBookingStatus } from "@/lib/admin/approve";
+import { MANUAL_PAID_BLOCKED, setBookingStatus } from "@/lib/admin/approve";
 import { requireAdmin } from "@/lib/auth/session";
 import { invoiceBlocksStatus } from "@/lib/moneybird/sync";
 import { ACTIVE_STATUSES } from "@/lib/quotes/constants";
@@ -22,15 +22,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!parsedStatus.success) return NextResponse.json({ error: "Unknown status" }, { status: 400 });
     const newStatus = parsedStatus.data;
 
-    // Paid is set only by the payment processing flow / verified gateway — never from the admin status menu.
+    // Paid is set only by the payment webhook — never from the admin status menu or Notify Client.
     if (newStatus === "paid") {
-      return NextResponse.json(
-        {
-          error:
-            "Manual transition to 'Paid' is disabled. Paid status must be triggered through the payment processing flow or verified gateway.",
-        },
-        { status: 400 },
-      );
+      return NextResponse.json({ error: MANUAL_PAID_BLOCKED }, { status: 400 });
     }
     if ((newStatus as string) === "payment") {
       return NextResponse.json({ error: "Unknown status" }, { status: 400 });
@@ -46,7 +40,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const result = await setBookingStatus(id, { newStatus, sendMail, adminId: admin.id });
     if (result.status === "missing") return NextResponse.json({ error: "Request not found" }, { status: 404 });
-    if (result.status === "settle_failed") return NextResponse.json({ error: result.error }, { status: 400 });
+    if (result.status === "forbidden" || result.status === "settle_failed") {
+      return NextResponse.json({ error: result.error }, { status: 400 });
+    }
     if (result.status === "clash") {
       return NextResponse.json(
         { error: `That car is already booked at that time (${result.reference}). Give this booking another car first.`, clash: result.reference },

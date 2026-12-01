@@ -4,7 +4,6 @@ import { desc, eq, or } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { formatEuro } from "@/lib/admin/format";
 import { buildBookingReceipt, type ReceiptBooking } from "@/lib/admin/financial-receipt";
-import { sepaEpcPayload, sepaQrSvg } from "@/lib/payments/sepa-qr";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
 import type { Locale } from "@/lib/i18n/config";
 
@@ -243,25 +242,12 @@ export async function GET(request: NextRequest) {
           receivedByEmail: "Factuur per e-mail ontvangen?",
           accessCodeHelp: "U vindt de toegangscode in de e-mail van de persoon die u de factuur heeft gestuurd.",
           revealButton: "Of klik hier om factuur direct te ontgrendelen",
-          paymentTitle: `Betaling factuur ${invoiceNumber}`,
-          paymentDescription: `Betaal de factuur met een openstaand bedrag van ${totalFormatted} via de QR-code.`,
-          paymentDetailsButton: "Betaalgegevens / QR-code",
-          dialogTitle: "Betaalgegevens",
-          dialogDesc: "Scan de QR-code met uw mobiel bankieren-app om deze factuur te betalen.",
-          beneficiary: "Begunstigde",
-          iban: "IBAN",
-          amount: "Bedrag",
-          paymentRef: "Betalingskenmerk",
-          scanHint: "Of scan de QR-code met uw bankapp om bovenstaande gegevens over te nemen.",
-          qrPending: "De QR-code verschijnt hier zodra het betalingskenmerk klaarstaat.",
-          copy: "Kopiëren",
-          copied: "Gekopieerd!",
-          close: "Sluiten",
           billedTo: "Gefactureerd aan",
           date: "Factuurdatum",
           due: "Vervaldatum",
           description: "Omschrijving",
           vat: "Btw",
+          amount: "Bedrag",
           total: "Totaal",
           totalDue: "Totaal te betalen",
           terms: `We verzoeken u vriendelijk het bovenstaande bedrag van ${totalFormatted} voor de vervaldatum te voldoen op onze bankrekening onder vermelding van de omschrijving ${invoiceNumber}. Voor vragen kunt u contact opnemen per e-mail.`,
@@ -275,49 +261,16 @@ export async function GET(request: NextRequest) {
           receivedByEmail: "Received the invoice by email?",
           accessCodeHelp: "You can find the access code in the email from the person who sent you the invoice.",
           revealButton: "Or click here to unlock and view full invoice",
-          paymentTitle: `Payment invoice ${invoiceNumber}`,
-          paymentDescription: `Pay the invoice with an outstanding amount of ${totalFormatted} via the QR code.`,
-          paymentDetailsButton: "Payment details / QR code",
-          dialogTitle: "Payment details",
-          dialogDesc: "Scan the QR code with your mobile banking app to pay this invoice.",
-          beneficiary: "Beneficiary",
-          iban: "IBAN",
-          amount: "Amount",
-          paymentRef: "Payment reference",
-          scanHint: "Or scan the QR code with your banking app to copy the above details.",
-          qrPending: "The QR code will appear here once the payment reference is ready.",
-          copy: "Copy",
-          copied: "Copied!",
-          close: "Close",
           billedTo: "Billed to",
           date: "Invoice date",
           due: "Due date",
           description: "Description",
           vat: "VAT",
+          amount: "Amount",
           total: "Total",
           totalDue: "Total due",
           terms: `We kindly request you to pay the amount of ${totalFormatted} before the due date to our bank account stating reference ${invoiceNumber}. For questions, please contact us by email.`,
         };
-
-    const iban = "NL91 ABNA 0417 1643 00";
-    const payee = "Ecram Execs B.V.";
-    let qrSvg = "";
-    try {
-      const payload = sepaEpcPayload({
-        name: payee,
-        iban,
-        bic: "ABNANL2A",
-        amountCents: totalCents,
-        reference: invoiceNumber,
-      });
-      qrSvg = sepaQrSvg(payload) ?? "";
-    } catch (qrError) {
-      console.error("[mock/moneybird/invoice] payment QR failed", qrError);
-      qrSvg = "";
-    }
-    const qrBlock = qrSvg
-      ? `<div class="qr-container">${qrSvg}</div>`
-      : `<div class="qr-container qr-pending" role="img" aria-label="${labels.qrPending}"><span>${labels.qrPending}</span></div>`;
 
     const html = `<!DOCTYPE html>
 <html lang="${isDutch ? "nl" : "en"}">
@@ -380,20 +333,11 @@ export async function GET(request: NextRequest) {
 
     /* Main Container */
     .main-container {
-      max-width: 1140px;
+      max-width: 820px;
       width: 100%;
       margin: 0 auto;
       padding: 12px 24px 60px 24px;
-      display: grid;
-      grid-template-columns: 1.6fr 1fr;
-      gap: 32px;
-      align-items: start;
-    }
-    @media (max-width: 900px) {
-      .main-container {
-        grid-template-columns: 1fr;
-        gap: 24px;
-      }
+      display: block;
     }
 
     /* Left: Invoice Paper Card */
@@ -606,228 +550,6 @@ export async function GET(request: NextRequest) {
       border: 1px solid #f3f4f6;
     }
 
-    /* Right: Payment Card */
-    .payment-card {
-      background: #ffffff;
-      border-radius: 12px;
-      border: 1px solid #e5e7eb;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-      padding: 28px 24px;
-    }
-    .payment-title {
-      font-size: 18px;
-      font-weight: 700;
-      color: #111827;
-      letter-spacing: -0.01em;
-    }
-    .payment-desc {
-      font-size: 14px;
-      line-height: 1.5;
-      color: #374151;
-      margin-top: 12px;
-      margin-bottom: 24px;
-    }
-    .payment-action-btn {
-      width: 100%;
-      background: #ffffff;
-      border: 1px solid #e5e7eb;
-      border-radius: 10px;
-      padding: 14px 16px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      cursor: pointer;
-      text-decoration: none;
-      transition: all 0.15s ease;
-    }
-    .payment-action-btn:hover {
-      background: #f9fafb;
-      border-color: #cbd5e1;
-      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.03);
-    }
-    .btn-left {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-    .qr-icon {
-      color: #111827;
-      display: flex;
-      align-items: center;
-    }
-    .btn-text {
-      font-size: 14px;
-      font-weight: 500;
-      color: #111827;
-    }
-    .chevron-right {
-      color: #9ca3af;
-      font-size: 16px;
-      font-weight: 600;
-    }
-
-    /* Modal Dialog (Payment details / QR code) */
-    .modal-overlay {
-      position: fixed;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.55);
-      backdrop-filter: blur(2px);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      z-index: 1000;
-    }
-    .modal-overlay.active {
-      display: flex;
-    }
-    .modal-dialog {
-      background: #ffffff;
-      border-radius: 16px;
-      max-width: 480px;
-      width: 100%;
-      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.15), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
-      border: 1px solid #e5e7eb;
-      overflow: hidden;
-      animation: modalPop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    @keyframes modalPop {
-      from { opacity: 0; transform: scale(0.96); }
-      to { opacity: 1; transform: scale(1); }
-    }
-    .modal-header {
-      padding: 20px 24px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      border-bottom: 1px solid #e5e7eb;
-    }
-    .modal-title {
-      font-size: 18px;
-      font-weight: 700;
-      color: #111827;
-    }
-    .modal-close {
-      background: none;
-      border: none;
-      font-size: 20px;
-      color: #6b7280;
-      cursor: pointer;
-      padding: 4px 8px;
-      border-radius: 6px;
-    }
-    .modal-close:hover {
-      background: #f3f4f6;
-      color: #111827;
-    }
-    .modal-body {
-      padding: 24px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-    }
-    .modal-desc {
-      font-size: 14px;
-      color: #4b5563;
-      margin-bottom: 20px;
-      line-height: 1.4;
-    }
-    .qr-container {
-      background: #ffffff;
-      padding: 16px;
-      border: 1px solid #e5e7eb;
-      border-radius: 12px;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
-      margin-bottom: 24px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .qr-svg,
-    .qr-container svg {
-      width: 190px;
-      height: 190px;
-      display: block;
-      margin: 0 auto;
-    }
-    .qr-pending {
-      width: 190px;
-      min-height: 190px;
-      color: #64748b;
-      font-size: 13px;
-      line-height: 1.4;
-      text-align: center;
-    }
-    .scan-hint {
-      width: 100%;
-      margin: 4px 0 16px;
-      font-size: 13px;
-      line-height: 1.45;
-      color: #475569;
-      text-align: center;
-    }
-    .details-list {
-      width: 100%;
-      text-align: left;
-      border-top: 1px solid #e5e7eb;
-      padding-top: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      font-size: 13px;
-    }
-    .detail-item {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-    }
-    .detail-label {
-      color: #6b7280;
-      font-weight: 500;
-    }
-    .detail-value {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-weight: 600;
-      color: #111827;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .copy-pill {
-      font-family: inherit;
-      background: #f3f4f6;
-      border: 1px solid #d1d5db;
-      border-radius: 4px;
-      padding: 2px 8px;
-      font-size: 11px;
-      cursor: pointer;
-      color: #374151;
-      transition: all 0.15s ease;
-    }
-    .copy-pill:hover {
-      background: #e5e7eb;
-      color: #111827;
-    }
-    .modal-footer {
-      padding: 16px 24px;
-      background: #f9fafb;
-      border-top: 1px solid #e5e7eb;
-      display: flex;
-      justify-content: flex-end;
-    }
-    .close-btn {
-      padding: 8px 18px;
-      background: #ffffff;
-      border: 1px solid #d1d5db;
-      border-radius: 8px;
-      font-size: 13px;
-      font-weight: 500;
-      color: #374151;
-      cursor: pointer;
-    }
-    .close-btn:hover { background: #f3f4f6; }
   </style>
 </head>
 <body>
@@ -923,74 +645,6 @@ export async function GET(request: NextRequest) {
         </div>
       </div>
     </div>
-
-    <!-- Right: Payment Widget -->
-    <div class="payment-card">
-      <div class="payment-title">${labels.paymentTitle}</div>
-      <div class="payment-desc">${labels.paymentDescription}</div>
-
-      <button type="button" class="payment-action-btn" onclick="openQrModal()">
-        <div class="btn-left">
-          <span class="qr-icon">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="3" width="7" height="7" rx="1.5"/>
-              <rect x="14" y="3" width="7" height="7" rx="1.5"/>
-              <rect x="3" y="14" width="7" height="7" rx="1.5"/>
-              <rect x="14" y="14" width="7" height="7" rx="1.5"/>
-            </svg>
-          </span>
-          <span class="btn-text">${labels.paymentDetailsButton}</span>
-        </div>
-        <span class="chevron-right">&gt;</span>
-      </button>
-    </div>
-  </div>
-
-  <!-- Payment details / QR code Modal Dialog -->
-  <div id="qr-modal" class="modal-overlay" onclick="closeQrModal(event)">
-    <div class="modal-dialog" onclick="event.stopPropagation()">
-      <div class="modal-header">
-        <h3 class="modal-title">${labels.dialogTitle}</h3>
-        <button type="button" class="modal-close" onclick="closeQrModal()">&times;</button>
-      </div>
-
-      <div class="modal-body">
-        <p class="modal-desc">${labels.dialogDesc}</p>
-
-        <!-- Details Grid -->
-        <div class="details-list">
-          <div class="detail-item">
-            <span class="detail-label">${labels.beneficiary}</span>
-            <span class="detail-value">${payee}</span>
-          </div>
-          <div class="detail-item">
-            <span class="detail-label">${labels.iban}</span>
-            <span class="detail-value">
-              <span id="iban-val">${iban}</span>
-              <button type="button" class="copy-pill" onclick="copyText('iban-val', this)">${labels.copy}</button>
-            </span>
-          </div>
-          <div class="detail-item">
-            <span class="detail-label">${labels.amount}</span>
-            <span class="detail-value">${totalFormatted}</span>
-          </div>
-          <div class="detail-item">
-            <span class="detail-label">${labels.paymentRef}</span>
-            <span class="detail-value">
-              <span id="ref-val">${invoiceNumber}</span>
-              <button type="button" class="copy-pill" onclick="copyText('ref-val', this)">${labels.copy}</button>
-            </span>
-          </div>
-        </div>
-
-        <p class="scan-hint">${labels.scanHint}</p>
-        ${qrBlock}
-      </div>
-
-      <div class="modal-footer">
-        <button type="button" class="close-btn" onclick="closeQrModal()">${labels.close}</button>
-      </div>
-    </div>
   </div>
 
   <script>
@@ -1020,34 +674,6 @@ export async function GET(request: NextRequest) {
       });
     });
 
-    function openQrModal() {
-      document.getElementById('qr-modal').classList.add('active');
-    }
-
-    function closeQrModal(e) {
-      if (!e || e.target === document.getElementById('qr-modal')) {
-        document.getElementById('qr-modal').classList.remove('active');
-      }
-    }
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeQrModal();
-    });
-
-    function copyText(elementId, btn) {
-      const text = document.getElementById(elementId).innerText.trim();
-      navigator.clipboard.writeText(text).then(() => {
-        const original = btn.innerText;
-        btn.innerText = "${labels.copied}";
-        btn.style.background = "#dcfce7";
-        btn.style.color = "#15803d";
-        setTimeout(() => {
-          btn.innerText = original;
-          btn.style.background = "";
-          btn.style.color = "";
-        }, 2000);
-      });
-    }
   </script>
 </body>
 </html>`;

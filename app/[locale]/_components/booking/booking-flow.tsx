@@ -611,7 +611,7 @@ export function BookingFlow({
           onSend={(quoted, shown) => {
             if (sealedHref && sealed.current !== sealedHref) return;
             try {
-              if (payInNewTab && shown?.payNow) holdPayTab(t.payTabOpening);
+              if (payInNewTab && shown?.payNow) holdPayTab(t.payTabOpening, t.payTabFailed);
               rememberRideReceipt(buildRideReceipt({ trip, entered, booker, quoted, copy: t, addOns, locale }));
               const data = new FormData();
               for (const [k, v] of sentFields(entered, variant)) data.append(k, v);

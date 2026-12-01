@@ -9,7 +9,7 @@ import { submitQuote, type QuoteFormState } from "@/lib/quotes/actions";
 import { BookingDone, BookingFlow, claimRideReceipt, clearBookingDraft, startsAtCar, type BookingStep, type OfferedVehicle } from "./booking-flow";
 import type { BookingCopy, TripMessages } from "./copy";
 import { markBookingSent, useResetAfterBooking } from "./sent";
-import { dropPayTab, sendPayTab } from "./pay-tab";
+import { dropPayTab, failPayTab, sendPayTab } from "./pay-tab";
 import { tripFromParams } from "./trip";
 import type { FleetDictionary } from "./vehicle-details";
 import type { AddOnsCopy } from "./copy";
@@ -119,20 +119,26 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
     // This tab opens the confirmation. Mollie is only the other tab, and it does not replace this one.
     // The tab was opened at the click (pay-tab.ts); now it goes to Mollie, or closes when there is nothing to pay
     if (payingNow) {
-      const sent = payUrl ? sendPayTab(payUrl) : false;
-      if (!sent) dropPayTab();
+      if (!payUrl) {
+        failPayTab(copy.payTabFailed);
+        if (href) router.push(`${href}${href.includes("?") ? "&" : "?"}pay=blocked`);
+        return;
+      }
+      const sent = sendPayTab(payUrl);
+      if (!sent) failPayTab(copy.payTabFailed);
       if (href) router.push(sent ? href : `${href}${href.includes("?") ? "&" : "?"}pay=blocked`);
     } else {
       dropPayTab();
       if (href) router.push(href);
     }
-  }, [sentReference, href, payUrl, payingNow, router]);
+  }, [sentReference, href, payUrl, payingNow, router, copy.payTabFailed]);
 
-  // Not sent (a field to fix, the server said no): the tab opened at the click is closed again
+  // Not sent (a field to fix, the server said no): leave a clear message in the payment tab if one was opened
   const failed = state.status === "error";
   useEffect(() => {
-    if (failed) dropPayTab();
-  }, [failed, state]);
+    if (!failed) return;
+    failPayTab(copy.payTabFailed);
+  }, [failed, state, copy.payTabFailed]);
   // Nor left waiting when this page goes away or the send itself breaks (no answer, so no error state): after a send the
   // tab has already been handed to Mollie and there is nothing to close
   useEffect(() => {

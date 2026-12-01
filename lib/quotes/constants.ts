@@ -4,8 +4,8 @@ export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 
 /**
  * Statuses the dashboard offers, in the order the team moves a booking.
- * Confirmation comes before payment: new → in discussion → confirmed → payment (quoted) → paid → completed.
- * Cancelled leaves the sequence. Marking Paid settles receipts for Financials (lib/admin/mark-paid.ts).
+ * Confirmation comes before paid: new → in discussion → confirmed → quoted → paid → completed.
+ * Cancelled leaves the sequence. The "paid" status is set by the payment webhook.
  */
 export const ACTIVE_STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
 export type ActiveStatus = (typeof ACTIVE_STATUSES)[number];

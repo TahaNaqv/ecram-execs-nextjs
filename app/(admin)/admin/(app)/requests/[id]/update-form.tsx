@@ -8,6 +8,10 @@ import { AlertIcon, CheckIcon, ChevronDownIcon } from "../../../_components/icon
 import { btn, field, fieldLabel } from "../../../_components/ui";
 import { useActionNotice } from "../../../_components/action-feedback";
 
+/** Statuses an admin may pick by hand. Paid / awaiting payment stay off this menu (payment flow only). */
+const MANUAL_STATUSES = ["new", "contacted", "confirmed", "completed"] as const;
+const PAYMENT_FLOW_STATUSES = new Set<string>(["quoted", "paid"]);
+
 type Props = {
   id: string;
   status: RequestStatus;
@@ -41,6 +45,17 @@ export function UpdateForm({ id, status, quotedAmount, priced = false, internalN
     publishedSave.current = state;
     if ((ACTIVE_STATUSES as readonly string[]).includes(chosen)) publishBookingStatus(id, chosen as RequestStatus);
   }, [state, id, chosen, status]);
+
+  // Manual picks only. If the booking is already paid / awaiting payment / cancelled, keep that value visible (disabled) so save does not wipe it.
+  const statusOptions = ACTIVE_STATUSES.filter((s) => {
+    if ((s as string) === "payment") return false;
+    if ((MANUAL_STATUSES as readonly string[]).includes(s)) return true;
+    if (s === "cancelled" && s === status) return true;
+    if (PAYMENT_FLOW_STATUSES.has(s) && s === status) return true;
+    return false;
+  });
+  const selectValue = statusOptions.some((s) => s === chosen) ? chosen : statusOptions[0] ?? "new";
+
   return (
     <form
       action={action}
@@ -61,15 +76,20 @@ export function UpdateForm({ id, status, quotedAmount, priced = false, internalN
           {copy.status}
         </label>
         <div className="relative">
-          <select id="req-status" name="status" value={(ACTIVE_STATUSES as readonly string[]).includes(chosen) ? chosen : "new"} onChange={(event) => { const next = event.target.value; setChosen(next); setWarn(next === "cancelled" && status !== "cancelled" ? warn : false); if ((ACTIVE_STATUSES as readonly string[]).includes(next)) publishBookingStatus(id, next as RequestStatus); }} className={`${field} h-10 cursor-pointer appearance-none pr-9`}>
-            {ACTIVE_STATUSES.filter((s) => {
-              if ((s as string) === "payment") return false;
-              if (s === "cancelled" && s !== status) return false;
-              // Paid is set by the payment flow only; keep the option solely when already Paid so the menu matches the booking.
-              if (s === "paid" && s !== status) return false;
-              return true;
-            }).map((s) => (
-              <option key={s} value={s} disabled={s === "paid"}>
+          <select
+            id="req-status"
+            name="status"
+            value={selectValue}
+            onChange={(event) => {
+              const next = event.target.value;
+              setChosen(next);
+              setWarn(next === "cancelled" && status !== "cancelled" ? warn : false);
+              if ((ACTIVE_STATUSES as readonly string[]).includes(next)) publishBookingStatus(id, next as RequestStatus);
+            }}
+            className={`${field} h-10 cursor-pointer appearance-none pr-9`}
+          >
+            {statusOptions.map((s) => (
+              <option key={s} value={s}>
                 {statusLabels[s]}
               </option>
             ))}

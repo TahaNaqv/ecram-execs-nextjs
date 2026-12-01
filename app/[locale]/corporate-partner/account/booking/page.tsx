@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { Suspense } from "react";
 import { renderPartnerEvent } from "@/lib/admin/events";
 import { bookingInvoicesFor, bookingTimeline, getBooking, MESSAGEABLE } from "@/lib/corporate/bookings";
@@ -26,7 +27,8 @@ import { QuoteResponse } from "../../../_components/portal-quote-response";
 import { PortalPage } from "../../../_components/portal-shell";
 import { PortalStatus } from "../../../_components/portal-status";
 import { ReviewRefresh } from "../../../_components/review-refresh";
-import { paymentView } from "@/lib/mollie/pay";
+import { IN_PROGRESS, openCheckoutFor, paymentView, refreshOnReturn } from "@/lib/mollie/pay";
+import { runPaymentSteps } from "@/lib/mollie/schedule";
 import { consentText } from "@/lib/mollie/consent-text";
 import { PayButton } from "../../../_components/pay-button";
 
@@ -84,6 +86,11 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
         </Link>
       </div>
     );
+  }
+  const checkoutBefore = await openCheckoutFor(booking.id);
+  if (checkoutBefore.status && (IN_PROGRESS as readonly string[]).includes(checkoutBefore.status)) {
+    await refreshOnReturn(booking.id).catch(() => undefined);
+    after(() => runPaymentSteps(booking.id));
   }
   const [timeline, invoices, issued, payment] = await Promise.all([
     bookingTimeline(booking.id),

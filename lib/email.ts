@@ -26,6 +26,50 @@ import { leadNotice } from "@/lib/payments/schedule";
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
+const present = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+
+/**
+ * Blocks incomplete customer emails before Resend/SMTP. Status and payment letters need a recipient, name,
+ * booking reference, and enough trip context (route or duration) so the template is never empty.
+ */
+function incompleteCustomerPayload(
+  kind: string,
+  data: {
+    email?: string | null;
+    customerName?: string | null;
+    bookingId?: string | null;
+    pickupLocation?: string | null;
+    dropoffLocation?: string | null;
+    durationHours?: number | null;
+    totalPrice?: string | null;
+    paymentLink?: string | null;
+    status?: string | null;
+    /** Point-to-point / hourly trips must carry a route; bespoke enquiries may not. */
+    requireRoute?: boolean;
+    requirePrice?: boolean;
+    requireLink?: boolean;
+    requireStatus?: boolean;
+  },
+): string | null {
+  if (!present(data.email)) return "email";
+  if (!present(data.customerName)) return "customerName";
+  if (!present(data.bookingId)) return "bookingId";
+  if (data.requireRoute) {
+    const hasRoute = present(data.pickupLocation) || present(data.dropoffLocation) || (typeof data.durationHours === "number" && data.durationHours > 0);
+    if (!hasRoute) return "route";
+  }
+  if (data.requirePrice && !present(data.totalPrice)) return "totalPrice";
+  if (data.requireLink && !present(data.paymentLink)) return "paymentLink";
+  if (data.requireStatus && !present(data.status)) return "status";
+  void kind;
+  return null;
+}
+
+function abortIncompleteEmail(kind: string, missing: string, data: Record<string, unknown>): false {
+  console.error(`[Resend Email Error] Prevented dispatch of incomplete ${kind} email payload (missing ${missing}):`, data);
+  return false;
+}
+
 /** Emails the team about a new quote request. Logged in full when no mail provider is configured. */
 export async function notifyNewQuote(q: QuoteRequest) {
   const site = process.env.SITE_URL ?? "";
@@ -481,24 +525,38 @@ export async function notifyTeamPaid(q: QuoteRequest, cents: number, method: str
 
 /** A short email to the customer about their booking's payment, with a link to the booking's page. */
 async function customerNote(q: QuoteRequest, kind: string, subjectKey: string, introKey: string, values: Record<string, string>) {
-  if (!q.email) return false;
+  const link = customerLink(q);
+  const missing = incompleteCustomerPayload(kind, {
+    email: q.email,
+    customerName: q.name,
+    bookingId: q.reference,
+    pickupLocation: q.collection,
+    dropoffLocation: q.destination,
+    durationHours: q.durationHours,
+    totalPrice: values.amount,
+    paymentLink: link,
+    requireRoute: q.service !== "bespoke",
+    requireLink: true,
+  });
+  if (missing) return abortIncompleteEmail(kind, missing, { reference: q.reference, email: q.email, name: q.name, link, values });
+
   const { email: t } = await getDictionary(spokenLocale(q.locale));
   const copy = t as unknown as Record<string, string>;
   const all = { reference: q.reference, ...values };
-  const link = customerLink(q);
   const templateKey: TemplateKey | null = kind === "declined" ? "booking_alternative" : kind === "balance notice" || kind === "balance failed" ? "payment_notice" : null;
   const saved = templateKey ? await templateOverride(templateKey) : null;
   const subject = fillTemplate(saved?.subject ?? copy[subjectKey], all);
   const intro = fillTemplate(saved?.body ?? copy[introKey], all);
+  if (!subject.trim() || !intro.trim()) return abortIncompleteEmail(kind, "template", { subject, intro, reference: q.reference });
   const html = `
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
       <p>${esc(intro)}</p>
-      ${link ? `<p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>` : ""}
+      <p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
-  return send("quote", q.reference, kind, { from: mailFrom(), to: [q.email], subject, html });
+  return send("quote", q.reference, kind, { from: mailFrom(), to: [q.email!], subject, html });
 }
 
 const longDate = (iso: string, locale: QuoteRequest["locale"]) =>
@@ -583,8 +641,21 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number) {
   const vehicle =
     q.vehicle && (vehicleByKey(q.vehicle)?.name ?? (q.vehicle === "advise" ? "Advise me" : q.vehicle));
   const link = customerLink(q);
-  // Never fire an empty payment email: need recipient, name, reference, amount, and a booking/receipt link.
-  if (!email || !name || !reference || !amount || !link) return false;
+  // Never fire an empty payment email: need recipient, name, reference, amount, route context, and a booking/receipt link.
+  const missing = incompleteCustomerPayload("payment received", {
+    email,
+    customerName: name,
+    bookingId: reference,
+    pickupLocation: q.collection,
+    dropoffLocation: q.destination,
+    durationHours: q.durationHours,
+    totalPrice: amount,
+    paymentLink: link,
+    requireRoute: q.service !== "bespoke",
+    requirePrice: true,
+    requireLink: true,
+  });
+  if (missing) return abortIncompleteEmail("payment received", missing, { email, name, reference, amount, link, collection: q.collection, destination: q.destination });
 
   const { email: t } = await getDictionary(spokenLocale(q.locale));
   const [invoice] = await db
@@ -596,17 +667,17 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number) {
     .catch(() => [] as { url: string | null; paymentUrl: string | null }[]);
   const receipt = invoice?.url || invoice?.paymentUrl || link;
   const values = {
-    reference,
-    name,
+    reference: reference!,
+    name: name!,
     amount,
     date: pickup,
     vehicle: vehicle || "",
-    link: receipt,
+    link: receipt!,
   };
   const saved = await templateOverride("payment_notice");
   const subject = fillTemplate(saved?.subject ?? t.paymentReceivedSubject, values);
   const intro = fillTemplate(saved?.body ?? t.paymentReceivedIntro, values);
-  if (!subject.trim() || !intro.trim()) return false;
+  if (!subject.trim() || !intro.trim()) return abortIncompleteEmail("payment received", "template", { subject, intro, reference });
   const details = [
     pickup ? `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Pick-up</td><td>${esc(pickup)}</td></tr>` : "",
     vehicle ? `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Vehicle</td><td>${esc(vehicle)}</td></tr>` : "",
@@ -622,7 +693,7 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number) {
       <p><a href="${esc(receipt)}">${esc(t.bookingOpenLink)}</a></p>
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
-  return send("quote", reference, "payment received", { from: mailFrom(), to: [email], subject, html });
+  return send("quote", reference!, "payment received", { from: mailFrom(), to: [email!], subject, html });
 }
 
 /**
@@ -692,6 +763,36 @@ export async function emailPartnerBooking({
   subject?: string | null;
 }) {
   const { SITE_URL } = process.env;
+  const amount = euro(bookingTotalEuros(q), to.locale);
+  const link = `${SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", to.locale)}?ref=${encodeURIComponent(q.reference)}`;
+  const needsPrice = kind === "quoted" || kind === "confirmed" || kind === "invoice";
+  const missing = incompleteCustomerPayload(`partner email (${kind})`, {
+    email: to.email,
+    customerName: to.name,
+    bookingId: q.reference,
+    pickupLocation: q.collection,
+    dropoffLocation: q.destination,
+    durationHours: q.durationHours,
+    totalPrice: amount,
+    paymentLink: link,
+    status: kind,
+    requireRoute: q.service !== "bespoke",
+    requirePrice: needsPrice,
+    requireLink: true,
+    requireStatus: true,
+  });
+  if (missing) {
+    return abortIncompleteEmail(`partner email (${kind})`, missing, {
+      email: to.email,
+      name: to.name,
+      reference: q.reference,
+      amount,
+      link,
+      collection: q.collection,
+      destination: q.destination,
+    });
+  }
+
   const { email: t } = await getDictionary(spokenLocale(to.locale));
   const copy: Record<PartnerEmailKind, [string, string]> = {
     contacted: [t.bookingSubjectContacted, message ? t.bookingIntroContacted : t.bookingIntroContactedPlain],
@@ -702,21 +803,25 @@ export async function emailPartnerBooking({
     reply: [t.bookingSubjectReply, t.bookingIntroReply],
     invoice: [t.bookingSubjectInvoice, t.bookingIntroInvoice],
   };
-  const values = { reference: q.reference, amount: euro(bookingTotalEuros(q), to.locale) };
+  const values = { reference: q.reference, amount };
   const [subject, intro] = copy[kind];
-  const link = `${SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", to.locale)}?ref=${encodeURIComponent(q.reference)}`;
+  const filledSubject = kind === "reply" ? oneLineSubject(ownSubject) : null;
+  const subjectLine = filledSubject ?? interpolate(subject, values);
+  const introLine = interpolate(intro, values);
+  if (!subjectLine.trim() || !introLine.trim()) {
+    return abortIncompleteEmail(`partner email (${kind})`, "template", { subject: subjectLine, intro: introLine, reference: q.reference });
+  }
   const html = `
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: to.name.split(" ")[0] }))}</p>
-      <p>${esc(interpolate(intro, values))}</p>
+      <p>${esc(introLine)}</p>
       ${statusFollowUp(q, t, kind)}
       ${(kind === "reply" || kind === "contacted") && message ? `<blockquote style="margin:16px 0;padding:0 0 0 14px;border-left:3px solid #d4d4d8;color:#27272a">${esc(message).replace(/\n/g, "<br>")}</blockquote>` : ""}
       <p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
-  const chosen = kind === "reply" ? oneLineSubject(ownSubject) : null;
-  return send("portal", q.reference, `partner email (${kind})`, { from: mailFrom(), to: [to.email], subject: chosen ?? interpolate(subject, values), html });
+  return send("portal", q.reference, `partner email (${kind})`, { from: mailFrom(), to: [to.email], subject: subjectLine, html });
 }
 
 export type EnquiryEmailKind = Exclude<PartnerEmailKind, "invoice">;
@@ -739,7 +844,39 @@ export async function emailEnquiryStatus({
   /** For `reply`: the subject of the team's own template (28 Nov 2026), instead of the standard one */
   subject?: string | null;
 }) {
-  if (!q.email) return false;
+  const amount = euro(bookingTotalEuros(q), q.locale);
+  // Every booking is reviewed by hand (the client, 8 Nov 2026): the visitor answers, and later pays, on their booking's page.
+  // A row tied to a partner account (a corporate introduction) has no such page.
+  const link = q.corporateContactId ? null : guestUrl(q, q.locale);
+  const needsPrice = kind === "quoted" || kind === "confirmed";
+  const needsLink = !q.corporateContactId && (kind === "confirmed" || kind === "quoted" || kind === "completed");
+  const missing = incompleteCustomerPayload(`enquiry email (${kind})`, {
+    email: q.email,
+    customerName: q.name,
+    bookingId: q.reference,
+    pickupLocation: q.collection,
+    dropoffLocation: q.destination,
+    durationHours: q.durationHours,
+    totalPrice: amount,
+    paymentLink: link,
+    status: kind,
+    requireRoute: q.service !== "bespoke",
+    requirePrice: needsPrice,
+    requireLink: needsLink,
+    requireStatus: true,
+  });
+  if (missing) {
+    return abortIncompleteEmail(`enquiry email (${kind})`, missing, {
+      email: q.email,
+      name: q.name,
+      reference: q.reference,
+      amount,
+      link,
+      collection: q.collection,
+      destination: q.destination,
+    });
+  }
+
   const { phone, email } = siteConfig.contact;
   const d = await getDictionary(spokenLocale(q.locale));
   const { email: t, services, quoteForm } = d;
@@ -756,18 +893,20 @@ export async function emailEnquiryStatus({
   const templateKey: TemplateKey | null = kind === "confirmed" ? "booking_confirmed" : kind === "cancelled" ? "booking_cancelled" : kind === "contacted" ? "booking_received" : null;
   const saved = templateKey ? await templateOverride(templateKey) : null;
   const [subject, intro] = saved ? [saved.subject, saved.body] : copy[kind];
-  const values = { reference: q.reference, name: q.name, amount: euro(bookingTotalEuros(q), q.locale) };
+  const values = { reference: q.reference, name: q.name, amount };
+  const subjectLine = (kind === "reply" ? oneLineSubject(ownSubject) : null) ?? fillTemplate(subject, values);
+  const introLine = fillTemplate(intro, values);
+  if (!subjectLine.trim() || !introLine.trim()) {
+    return abortIncompleteEmail(`enquiry email (${kind})`, "template", { subject: subjectLine, intro: introLine, reference: q.reference });
+  }
   const row: Row = (label, value) => `<tr><td style="color:#71717a;vertical-align:top">${esc(label)}</td><td>${esc(value)}</td></tr>`;
   const status = d.portal.statuses[kind === "reply" ? (q.status as keyof typeof d.portal.statuses) : kind] ?? q.status;
   const details = [row(t.fieldStatus, status), ...summaryRows(q, t, services, quoteForm, row, d.addOns, d.booking)];
-  // Every booking is reviewed by hand (the client, 8 Nov 2026): the visitor answers, and later pays, on their booking's page.
-  // A row tied to a partner account (a corporate introduction) has no such page.
-  const link = q.corporateContactId ? null : guestUrl(q, q.locale);
   const html = `
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
-      <p>${esc(fillTemplate(intro, values))}</p>
+      <p>${esc(introLine)}</p>
       ${statusFollowUp(q, t, kind)}
       ${message ? `<blockquote style="margin:16px 0;padding:0 0 0 14px;border-left:3px solid #d4d4d8;color:#27272a">${esc(message).replace(/\n/g, "<br>")}</blockquote>` : ""}
       ${message ? `<p>${esc(t.enquiryReplyHere)}</p>` : ""}
@@ -780,9 +919,9 @@ export async function emailEnquiryStatus({
     </div>`;
   return send("quote", q.reference, `enquiry email (${kind})`, {
     from: mailFrom(),
-    to: [q.email],
+    to: [q.email!],
     ...(email || process.env.NOTIFY_EMAIL_TO ? { reply_to: email || process.env.NOTIFY_EMAIL_TO!.split(",")[0].trim() } : {}),
-    subject: (kind === "reply" ? oneLineSubject(ownSubject) : null) ?? fillTemplate(subject, values),
+    subject: subjectLine,
     html,
   });
 }
@@ -794,17 +933,45 @@ export async function emailEnquiryStatus({
  */
 export async function emailBookingRecorded(q: QuoteRequest) {
   const { SITE_URL } = process.env;
+  const link = q.corporateContactId ? `${SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", q.locale)}?ref=${encodeURIComponent(q.reference)}` : null;
+  const missing = incompleteCustomerPayload("booking recorded", {
+    email: q.email,
+    customerName: q.name,
+    bookingId: q.reference,
+    pickupLocation: q.collection,
+    dropoffLocation: q.destination,
+    durationHours: q.durationHours,
+    paymentLink: link,
+    requireRoute: q.service !== "bespoke",
+    requireLink: Boolean(q.corporateContactId),
+  });
+  if (missing) {
+    return abortIncompleteEmail("booking recorded", missing, {
+      email: q.email,
+      name: q.name,
+      reference: q.reference,
+      link,
+      collection: q.collection,
+      destination: q.destination,
+    });
+  }
+
   const { phone, email } = siteConfig.contact;
   const { email: t, services, quoteForm, addOns, booking: b } = await getDictionary(spokenLocale(q.locale));
   const saved = await templateOverride("booking_received");
+  const values = { reference: q.reference, name: q.name, amount: "" };
+  const subjectLine = fillTemplate(saved?.subject ?? t.bookingRecordedSubject, values);
+  const introLine = fillTemplate(saved?.body ?? t.bookingRecordedIntro, values);
+  if (!subjectLine.trim() || !introLine.trim()) {
+    return abortIncompleteEmail("booking recorded", "template", { subject: subjectLine, intro: introLine, reference: q.reference });
+  }
   const row: Row = (label, value) => `<tr><td style="color:#71717a;vertical-align:top">${esc(label)}</td><td>${esc(value)}</td></tr>`;
   const details = summaryRows(q, t, services, quoteForm, row, addOns, b);
-  const link = q.corporateContactId ? `${SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", q.locale)}?ref=${encodeURIComponent(q.reference)}` : null;
   const html = `
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
-      <p>${esc(fillTemplate(saved?.body ?? t.bookingRecordedIntro, { reference: q.reference, name: q.name, amount: "" }))}</p>
+      <p>${esc(introLine)}</p>
       <table cellpadding="4" style="font-family:Arial,sans-serif;font-size:13px;border-collapse:collapse;margin:16px 0">
         ${details.join("")}
       </table>
@@ -814,9 +981,9 @@ export async function emailBookingRecorded(q: QuoteRequest) {
     </div>`;
   return send("booking", q.reference, "booking recorded", {
     from: mailFrom(),
-    to: [q.email],
+    to: [q.email!],
     ...(email || process.env.NOTIFY_EMAIL_TO ? { reply_to: email || process.env.NOTIFY_EMAIL_TO!.split(",")[0].trim() } : {}),
-    subject: fillTemplate(saved?.subject ?? t.bookingRecordedSubject, { reference: q.reference, name: q.name, amount: "" }),
+    subject: subjectLine,
     html,
   });
 }
@@ -1052,6 +1219,18 @@ function oneLineSubject(value: string | null | undefined): string | null {
 async function send(tag: string, reference: string, kind: string, payload: Payload): Promise<boolean> {
   const hasSmtp = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
   const activeProvider = provider();
+  const bodyText = htmlToText(payload.html);
+  // Last-line guard: never hand Resend/SMTP an empty subject, recipient list, or blank HTML body.
+  if (!payload.to.some(present) || !present(payload.subject) || !bodyText) {
+    console.error(`[Resend Email Error] Prevented dispatch of empty email (${kind}):`, {
+      reference,
+      to: payload.to,
+      subject: payload.subject,
+      htmlLength: payload.html?.length ?? 0,
+      bodyTextLength: bodyText.length,
+    });
+    return false;
+  }
 
   if (!activeProvider || payload.from === LOCAL_FROM || payload.to.some((to) => to.startsWith("("))) {
     logEmail(tag, reference, kind, payload, "logged locally (no SMTP / Resend)");

@@ -163,10 +163,12 @@ export async function refreshPayment(id: string): Promise<{ status: string } | n
     // The payment at booking saves the card for the balance
     if (row.purpose === "upfront") await saveCard(row.requestId, m).catch((err) => console.error(`[mollie] saving the card for ${row.reference} failed:`, describe(err)));
     const r = await booking(row.requestId);
-    // The payment at booking is announced with the booking itself (the team alert and the customer's acknowledgement,
-    // lib/mollie/schedule.ts); every later payment on its own
-    if (r && row.purpose !== "upfront") {
-      await Promise.allSettled([notifyTeamPaid(r, row.amountCents, m.method), emailPaymentReceived(r, row.amountCents)]);
+    if (r) {
+      // Payment confirmation email on every Mollie "paid" (including upfront). Team alert for non-upfront;
+      // upfront team notice stays on announcePaid (lib/mollie/schedule.ts).
+      const jobs: Promise<unknown>[] = [emailPaymentReceived(r, row.amountCents)];
+      if (row.purpose !== "upfront") jobs.push(notifyTeamPaid(r, row.amountCents, m.method));
+      await Promise.allSettled(jobs);
     }
   }
   // The balance charge failed: the customer is asked to pay on the booking's page, the team is told (once)
@@ -175,6 +177,7 @@ export async function refreshPayment(id: string): Promise<{ status: string } | n
       console.error(`[mollie] telling about the failed balance of ${row.reference} failed:`, describe(err)),
     );
   }
+  // Register on the Moneybird invoice (POST …/payments.json) so the invoice shows Paid and the pay/QR widget clears.
   if (m.status === "paid" && row.requestId) await recordInBooks(row.id);
   await refreshRefunds(row.id);
   if (row.requestId) {
@@ -216,8 +219,15 @@ async function recordInBooks(id: string): Promise<void> {
   const [row] = await db.select().from(p).where(eq(p.id, id)).limit(1);
   if (!row?.requestId || row.status !== "paid" || row.moneybirdRegisteredAt || !row.mollieId) return;
   const outcome = await recordPayment(row.requestId, row.amountCents, row.paidAt ?? new Date(), row.mollieId);
-  if (outcome === "done") await save(row.id, { moneybirdRegisteredAt: new Date(), lastError: null });
-  else if (outcome === "failed") await save(row.id, { lastError: "Could not record the payment in Moneybird" });
+  if (outcome === "done") {
+    await save(row.id, { moneybirdRegisteredAt: new Date(), lastError: null });
+    console.info(`[mollie] ${row.reference}: payment recorded on Moneybird invoice (${row.amountCents}¢)`);
+  } else if (outcome === "failed") {
+    await save(row.id, { lastError: "Could not record the payment in Moneybird" });
+  } else if (outcome === "no_invoice") {
+    // Invoice not sent yet (e.g. paid at booking before confirmation): flushPayments / the sweep retries.
+    console.info(`[mollie] ${row.reference}: Moneybird invoice not ready yet; payment will be recorded when the invoice is sent`);
+  }
 }
 
 /** What one payment at Mollie is asked for, and for whom. */
@@ -318,24 +328,15 @@ export async function recordConsent(requestId: string, ipHash: string | null): P
 /**
  * Starts (or picks up) the booking's payment and says where to send the customer. `returnUrl` is the booking's own page,
  * which shows the result when they come back (built by the caller, which has checked who they are). A payment that saves
- * the card is only started once the customer has agreed to it (`consentedAt`).
+ * the card is only started once the customer has agreed to it (`consentedAt`). An existing open checkout URL is returned
+ * immediately — no Mollie GET, Moneybird, or new payment — so the payment tab can redirect without hanging.
  */
-/** True when the open payment already sends the customer back to this site. A localhost return on the deployed site is not reused. */
-async function returnHostMatches(mollieId: string, returnUrl: string): Promise<boolean> {
-  try {
-    const live = await mollie<MolliePayment>("GET", `payments/${encodeURIComponent(mollieId)}`);
-    if (!live.redirectUrl) return true;
-    return new URL(live.redirectUrl).origin === new URL(returnUrl).origin;
-  } catch {
-    return true;
-  }
-}
-
 export async function startPayment(requestId: string, returnUrl: string): Promise<StartResult> {
   const config = mollieConfig();
   if (!config) return { status: "off" };
   const r = await booking(requestId);
   if (!r) return { status: "nothing_due" };
+  const site = await publicOrigin();
 
   const [current] = await db
     .select()
@@ -345,6 +346,11 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
   if (current) {
     // The balance being charged to the card: it settles first (the sweep finishes it)
     if (current.purpose === "balance") return { status: "in_progress" };
+    // Fast path: reuse a stored open checkout URL — no Mollie GET, no Moneybird, no new payment.
+    if (current.status === "open" && current.mollieId) {
+      const reused = safeCheckoutUrl(current.checkoutUrl, site);
+      if (reused) return { status: "redirect", url: reused };
+    }
     if (current.status === "creating" && !current.mollieId) {
       // Made again with the same key: Mollie hands back the payment it may already have made
       const row = await lease(current.id);
@@ -354,7 +360,7 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
         const m = await createAtMollie(row, r, returnUrl, { purpose: row.purpose, first, customerId: first ? await ensureCustomer(r) : null });
         if (m.mode !== config.mode) throw new MollieError(0, null, "Mollie answered in the other mode");
         await release(row.id, { ...fromMollie(m), lastError: null });
-        const url = safeCheckoutUrl(m._links?.checkout?.href, await publicOrigin());
+        const url = safeCheckoutUrl(m._links?.checkout?.href, site);
         return url && m.status === "open" ? { status: "redirect", url } : { status: "in_progress" };
       } catch (err) {
         await release(row.id, { lastError: describe(err) });
@@ -366,21 +372,24 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
     if (!fresh || !now) return { status: "in_progress" };
     if ((IN_PROGRESS as readonly string[]).includes(now.status)) {
       if (now.status !== "open" || now.purpose === "balance") return { status: "in_progress" };
-      let due: Due;
-      try {
-        due = await dueNow(requestId);
-      } catch (err) {
-        return { status: "failed", error: describe(err) };
+      const url = safeCheckoutUrl(now.checkoutUrl, site);
+      // After refresh, prefer the stored checkout when still open (avoid a second Mollie GET for return-host).
+      if (url) {
+        let due: Due;
+        try {
+          due = await dueNow(requestId);
+        } catch (err) {
+          // Amount check failed (Moneybird): still send them to the open checkout rather than hanging.
+          return { status: "redirect", url };
+        }
+        if (due.cents === now.amountCents && due.purpose === now.purpose) return { status: "redirect", url };
       }
-      const url = safeCheckoutUrl(now.checkoutUrl, await publicOrigin());
-      const sameReturn = url && now.mollieId ? await returnHostMatches(now.mollieId, returnUrl) : false;
-      if (due.cents === now.amountCents && due.purpose === now.purpose && url && sameReturn) return { status: "redirect", url };
       // The amount changed while this payment was open: cancel it when Mollie still allows, else let it run its course
       try {
         const m = await mollie<MolliePayment>("DELETE", `payments/${encodeURIComponent(now.mollieId!)}`);
         await save(now.id, fromMollie(m));
       } catch {
-        return { status: "in_progress" };
+        return url ? { status: "redirect", url } : { status: "in_progress" };
       }
     }
   }
@@ -405,7 +414,7 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
     const m = await createAtMollie(row, r, returnUrl, { purpose: due.purpose, first: due.first, customerId });
     if (m.mode !== config.mode) throw new MollieError(0, null, "Mollie answered in the other mode");
     await release(row.id, { ...fromMollie(m), lastError: null });
-    const url = safeCheckoutUrl(m._links?.checkout?.href, await publicOrigin());
+    const url = safeCheckoutUrl(m._links?.checkout?.href, site);
     return url ? { status: "redirect", url } : { status: "failed", error: "no checkout link" };
   } catch (err) {
     // Nothing was made at Mollie (or it cannot be reached): the row steps aside, so the next click can try again
