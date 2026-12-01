@@ -2,7 +2,7 @@ import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { db, schema } from "@/lib/db";
-import { CODE_MINUTES, CHALLENGE_COOKIE, MAX_ATTEMPTS, VERIFIED_COOKIE, codeMatches, signVerified } from "@/lib/corporate/otp";
+import { ACTIVATION_LINK_MINUTES, CHALLENGE_COOKIE, MAX_ATTEMPTS, VERIFIED_COOKIE, codeMatches, signVerified } from "@/lib/corporate/otp";
 import { cookieOptions } from "@/lib/corporate/session";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import type { Locale } from "@/lib/i18n/config";
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ loca
     return fail();
   }
 
-  const until = Math.min(challenge.expiresAt.getTime(), Date.now() + CODE_MINUTES * 60_000);
+  const until = Math.min(challenge.expiresAt.getTime(), Date.now() + ACTIVATION_LINK_MINUTES * 60_000);
   const jar = await cookies();
   jar.set(CHALLENGE_COOKIE, id, cookieOptions(new Date(Date.now() + 60 * 60_000)));
   jar.set(VERIFIED_COOKIE, signVerified(challenge.id, until), {

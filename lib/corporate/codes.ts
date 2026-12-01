@@ -7,6 +7,7 @@ import { sendVerificationCode } from "@/lib/email";
 import type { CorporateContactPublic } from "./columns";
 import {
   CHALLENGE_COOKIE,
+  ACTIVATION_LINK_MINUTES,
   CODE_MINUTES,
   CONTACT_LIMIT,
   IP_LIMIT,
@@ -152,7 +153,7 @@ export async function sendAdminPartnerActivation(
 ): Promise<IssueResult> {
   const id = randomUUID();
   const code = newCode();
-  const expiresAt = new Date(Date.now() + CODE_MINUTES * 60_000);
+  const expiresAt = new Date(Date.now() + ACTIVATION_LINK_MINUTES * 60_000);
   await db.insert(schema.corporateChallenges).values({
     id,
     contactId: contact.id,
@@ -171,7 +172,7 @@ export async function sendAdminPartnerActivation(
       name: contact.name,
       code,
       locale: contact.locale,
-      minutes: CODE_MINUTES,
+      minutes: ACTIVATION_LINK_MINUTES,
       purpose: "signup",
       activatePath: `/corporate-partner/activate?c=${encodeURIComponent(id)}&code=${encodeURIComponent(code)}`,
     });

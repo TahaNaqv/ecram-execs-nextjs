@@ -2,7 +2,13 @@ import "server-only";
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 
 /** Rules for the Corporate Partner area, in one place so the emails, copy and checks agree. */
+/**
+ * Activation / verification codes and email activation links expire after this many minutes.
+ * Challenges, activate-route checks, and verified cookies all honour this TTL.
+ */
 export const CODE_MINUTES = 10;
+/** Alias so call sites for activation links read as an explicit 10-minute TTL. */
+export const ACTIVATION_LINK_MINUTES = CODE_MINUTES;
 /** How long a sign-in lasts. It ends sooner on sign-out, and every sign-in ends when the password is changed. */
 export const SESSION_DAYS = 7;
 export const MAX_ATTEMPTS = 5;
