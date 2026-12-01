@@ -50,6 +50,7 @@ async function VehiclesContent() {
         vehicles={vehicles}
         services={services}
         usage={usage}
+        comingSoonKeys={Object.keys(soon)}
         copy={admin.vehicles}
         locale={me.locale}
         dateCopy={{ chooseDate: admin.common.chooseDate, previousMonth: admin.common.previousMonth, nextMonth: admin.common.nextMonth }}

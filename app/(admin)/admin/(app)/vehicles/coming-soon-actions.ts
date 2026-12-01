@@ -1,12 +1,14 @@
 "use server";
 
 import { sql } from "drizzle-orm";
-import { refresh, updateTag } from "next/cache";
+import { refresh, revalidatePath, updateTag } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { cleanComingSoon, COMING_SOON_KEY, FLEET_CACHE_TAG, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
+import { LOCALES } from "@/lib/i18n/config";
+import { localizedPath } from "@/lib/i18n/pathnames";
 import { FLEET, UPCOMING } from "@/lib/fleet/vehicles";
 
 /**
@@ -43,6 +45,14 @@ export async function saveComingSoon(formData: FormData): Promise<{ ok: true } |
     .onConflictDoUpdate({ target: schema.appSettings.key, set: { value, updatedBy: admin.id, updatedAt: sql`now()` } });
   // Expired at once: the next visitor to the booking form and the fleet page sees the change
   updateTag(FLEET_CACHE_TAG);
+  for (const locale of LOCALES) {
+    revalidatePath(localizedPath("/fleet", locale));
+    revalidatePath(localizedPath("/book", locale));
+    revalidatePath(localizedPath("/corporate-partner/account/new-booking", locale));
+    revalidatePath(`/${locale}`);
+  }
+  revalidatePath("/admin/vehicles");
+  revalidatePath("/admin");
   refresh();
   return { ok: true };
 }

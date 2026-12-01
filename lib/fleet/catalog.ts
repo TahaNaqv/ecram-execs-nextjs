@@ -71,16 +71,20 @@ async function listedRows(): Promise<CatalogRow[]> {
 /**
  * Models shown but not yet bookable, with when they are expected ("Q2 2027"), the client 27 Nov 2026: the booking form shows
  * them greyed out and the server refuses them. The team switches a model between "coming soon" and bookable on the
- * vehicles page (app_settings "coming_soon"); until it is first saved, the `expected` printed in lib/fleet/vehicles.ts applies.
+ * vehicles page (app_settings "coming_soon"). Persisted settings are the source of truth; announced UPCOMING models stay locked.
  */
 export type ComingSoon = Record<string, string>;
 export const COMING_SOON_KEY = "coming_soon";
 export const MAX_EXPECTED_LENGTH = 40;
 
-export const PRINTED_COMING_SOON: ComingSoon = Object.fromEntries([
-  ...FLEET.flatMap((vehicle) => (vehicle.expected ? [[vehicle.key, vehicle.expected]] : [])),
-  ...UPCOMING.map((vehicle) => [vehicle.key, vehicle.expected]),
-]);
+/** Announced upcoming models always stay not bookable until moved into FLEET. */
+function withUpcomingLocked(stored: ComingSoon): ComingSoon {
+  const soon: ComingSoon = { ...stored };
+  for (const vehicle of UPCOMING) {
+    soon[vehicle.key] = stored[vehicle.key] ?? vehicle.expected;
+  }
+  return soon;
+}
 
 /** Printed models (fleet + upcoming), each with a short wording; anything else stored is ignored. */
 export function cleanComingSoon(value: unknown): ComingSoon {
@@ -113,17 +117,36 @@ async function readComingSoon(): Promise<ComingSoon> {
   cacheTag(FLEET_CACHE_TAG);
   cacheLife("hours");
   const [row] = await db.select({ value: schema.appSettings.value }).from(schema.appSettings).where(eq(schema.appSettings.key, COMING_SOON_KEY)).limit(1);
-  return row ? cleanComingSoon(row.value) : PRINTED_COMING_SOON;
+  // No row yet: empty map — the admin's persisted setting is the source of truth (not printed vehicle defaults).
+  return row ? cleanComingSoon(row.value) : {};
 }
 
-/** The models not bookable yet. If the setting cannot be read, the printed default holds (a car is never opened by an error). */
+/** The models not bookable yet. Driven by app_settings; announced UPCOMING models stay locked. */
 export async function comingSoon(): Promise<ComingSoon> {
   try {
-    return await readComingSoon();
+    return withUpcomingLocked(await readComingSoon());
   } catch (error) {
     console.error("[fleet] coming-soon models could not be read", error);
-    return PRINTED_COMING_SOON;
+    // On read failure keep announced models closed; do not invent bookable-fleet overrides.
+    return withUpcomingLocked({});
   }
+}
+
+/** Keys currently marked coming soon (for counts, badges, and booking capacity). */
+export async function comingSoonKeys(): Promise<ReadonlySet<string>> {
+  return new Set(Object.keys(await comingSoon()));
+}
+
+/** A registered unit counts as available only when switched on and its model is not coming soon. */
+export function unitIsAvailable(
+  row: { id: string; modelKey?: string | null; status?: string; available?: boolean },
+  soon: ReadonlySet<string>,
+): boolean {
+  const on = row.available ?? row.status === "available";
+  if (!on) return false;
+  const model = vehicleModel(row);
+  if (!model) return true;
+  return !soon.has(model);
 }
 
 /** The printed fleet, plus vehicles an admin has listed. A listed car whose name matches a printed model updates that model's photographs. */

@@ -11,6 +11,7 @@ const TRAILER_COLUMN_NAME = "Luggage trailer";
 import type { RoutedBooking } from "@/lib/fleet/route";
 import { blocksOf, overlaps, wallMinutes } from "@/lib/fleet/schedule";
 import { ROUTED_SERVICES } from "@/lib/fleet/trip";
+import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import type { RequestStatus } from "@/lib/quotes/constants";
 
@@ -90,8 +91,8 @@ export async function daySchedule(date: string): Promise<DaySchedule> {
   // A trip and its drive home can run past midnight into the next day or two, so the two days before are read too, then clipped to this day
   const from = shiftDay(date, -2);
 
-  const [cars, rows, pairs] = await Promise.all([
-    db.select({ id: v.id, name: v.name, status: v.status, plate: v.licensePlate }).from(v).orderBy(asc(v.name)),
+  const [cars, rows, pairs, soon] = await Promise.all([
+    db.select({ id: v.id, name: v.name, status: v.status, plate: v.licensePlate, modelKey: v.modelKey }).from(v).orderBy(asc(v.name)),
     db
       .select({
         id: q.id,
@@ -128,15 +129,18 @@ export async function daySchedule(date: string): Promise<DaySchedule> {
         ),
       ),
     driverPairByVehicle(date),
+    comingSoonKeys(),
   ]);
 
-  // One column per car in the fleet table (a switched-off car stays, greyed), then any car a booking names that the table
+  // One column per car in the fleet table (a switched-off / coming-soon car stays, greyed), then any car a booking names that the table
   // does not have, then the bookings with no particular car
   const columns = new Map<string, DayColumn>();
   for (const car of cars) {
     const key = carKey(car.id) ?? car.id;
     const label = [vehicleByKey(key)?.name ?? car.name, car.plate].filter(Boolean).join(" · ");
-    if (!columns.has(key)) columns.set(key, { key, name: label, state: car.status, blocks: [], driverLabel: pairs.get(car.id) ?? pairs.get(key) ?? null });
+    // Coming-soon models are not counted as available even when the unit toggle is on.
+    const state = unitIsAvailable(car, soon) ? "available" : car.status === "available" ? "unavailable" : car.status;
+    if (!columns.has(key)) columns.set(key, { key, name: label, state, blocks: [], driverLabel: pairs.get(car.id) ?? pairs.get(key) ?? null });
   }
   const unassigned: DayColumn = { key: UNASSIGNED, name: "", state: null, blocks: [], driverLabel: null };
 

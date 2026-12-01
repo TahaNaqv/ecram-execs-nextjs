@@ -10,6 +10,8 @@ import { revalidatePath, revalidateTag } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
 import { FLEET_CACHE_TAG } from "@/lib/fleet/catalog";
 import { removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
+import { LOCALES } from "@/lib/i18n/config";
+import { localizedPath } from "@/lib/i18n/pathnames";
 
 /**
  * Refresh the admin list now, and the public fleet in the background.
@@ -18,7 +20,13 @@ import { removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
  */
 function publishFleetChange() {
   revalidatePath("/admin/vehicles");
+  revalidatePath("/admin");
   revalidateTag(FLEET_CACHE_TAG, "max");
+  for (const locale of LOCALES) {
+    revalidatePath(localizedPath("/fleet", locale));
+    revalidatePath(localizedPath("/book", locale));
+    revalidatePath(localizedPath("/corporate-partner/account/new-booking", locale));
+  }
 }
 
 function optionalText(formData: FormData, key: string): string | null {

@@ -2,6 +2,7 @@ import "server-only";
 import { and, inArray, ne, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { carKey, heldKeys } from "@/lib/fleet/held";
+import { comingSoonKeys } from "@/lib/fleet/catalog";
 import { fleetPicks, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
 import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { blocksOf, overlaps, wallText, windowBlocks, type Block, type Window } from "@/lib/fleet/schedule";
@@ -138,12 +139,13 @@ type SlotBooking = {
  * nor does a car with a service day (vehicle_services) on any day of the trip, `from` to `to` (YYYY-MM-DD).
  */
 async function classCapacity(tx: Db, from: string, to: string): Promise<Map<string, number>> {
-  const [rows, serviced] = await Promise.all([
+  const [rows, serviced, soon] = await Promise.all([
     tx.select({ id: schema.vehicles.id, modelKey: schema.vehicles.modelKey, status: schema.vehicles.status }).from(schema.vehicles),
     tx
       .selectDistinct({ id: schema.vehicleServices.vehicleId })
       .from(schema.vehicleServices)
       .where(sql`${schema.vehicleServices.serviceDate} between ${from}::date and ${to}::date`),
+    comingSoonKeys(),
   ]);
   const inService = new Set(serviced.map((row) => row.id));
   const known = new Set<string>();
@@ -151,10 +153,13 @@ async function classCapacity(tx: Db, from: string, to: string): Promise<Map<stri
   for (const row of rows) {
     const key = vehicleModel(row) ?? row.id;
     known.add(key);
-    if (row.status !== "available" || inService.has(row.id)) continue;
+    if (soon.has(key) || row.status !== "available" || inService.has(row.id)) continue;
     free.set(key, (free.get(key) ?? 0) + 1);
   }
-  for (const key of VEHICLE_KEYS) if (!known.has(key)) free.set(key, 1);
+  // Printed models with no register row yet count as one unit only when they are not coming soon.
+  for (const key of VEHICLE_KEYS) {
+    if (!known.has(key) && !soon.has(key)) free.set(key, 1);
+  }
   return free;
 }
 

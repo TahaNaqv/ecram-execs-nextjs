@@ -202,11 +202,13 @@ function ShowcaseStage({
   vehicle,
   copy,
   usage,
+  comingSoon,
   onToggle,
 }: {
   vehicle: VehicleRow;
   copy: VehicleCopy;
   usage: FleetUsage | undefined;
+  comingSoon?: boolean;
   onToggle: () => void;
 }) {
   const [index, setIndex] = useState(0);
@@ -235,7 +237,11 @@ function ShowcaseStage({
         <span className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs font-semibold text-zinc-900">{rateFigure(shownRate(rateKey(vehicle), "weekday", vehicle.rateWeekday), shownRate(rateKey(vehicle), "weekday", vehicle.rateWeekday), false, copy)}</span>
         <Link href="/admin/requests/schedule" className="rounded-full bg-zinc-950 px-3 py-1 text-xs font-semibold text-white">{copy.calendarLink}</Link>
         <span className="inline-flex items-center rounded-full border border-zinc-200 bg-white px-2 py-1">
-          <AvailabilitySwitch on={vehicle.status === "available"} onClick={onToggle} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
+          {comingSoon ? (
+            <span className="px-2 text-[11px] font-semibold text-amber-800">{copy.soonToggle}</span>
+          ) : (
+            <AvailabilitySwitch on={vehicle.status === "available"} onClick={onToggle} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
+          )}
         </span>
       </div>
       <div className="mt-auto grid grid-cols-1 gap-px border-t border-zinc-100 bg-zinc-100 sm:grid-cols-3">
@@ -269,6 +275,7 @@ export function FleetComplianceSentinel({
   vehicles,
   services,
   usage,
+  comingSoonKeys = [],
   copy,
   locale,
   dateCopy,
@@ -276,10 +283,17 @@ export function FleetComplianceSentinel({
   vehicles: VehicleRow[];
   services: VehicleServiceRow[];
   usage: Record<string, FleetUsage>;
+  /** Model keys marked coming soon in app_settings — never counted or labelled as Available. */
+  comingSoonKeys?: string[];
   copy: VehicleCopy;
   locale: Locale;
   dateCopy: AdminDateCopy;
 }) {
+  const soon = new Set(comingSoonKeys);
+  const modelComingSoon = (row: { id: string; modelKey?: string | null }) => {
+    const model = vehicleModel(row);
+    return Boolean(model && soon.has(model));
+  };
   const router = useRouter();
   const [vehicleList, setVehicleList] = useState<VehicleRow[]>(vehicles);
   const [vehicleSource, setVehicleSource] = useState(vehicles);
@@ -317,7 +331,7 @@ export function FleetComplianceSentinel({
   ];
   const permitLabel = (status: string) => permitOptions.find((option) => option.value === status)?.label ?? status;
   const [serviceDate, setServiceDate] = useState("");
-  const tally = modelTally(vehicleList);
+  const tally = modelTally(vehicleList, soon);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   // A filter on a model whose last unit was removed falls back to the whole fleet
   const filter = modelFilter && tally.some((entry) => entry.key === modelFilter) ? modelFilter : null;
@@ -491,7 +505,8 @@ export function FleetComplianceSentinel({
             <div className="grid items-stretch gap-4 bg-zinc-50 p-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
               <div className="flex h-[36rem] flex-col overflow-y-auto rounded-2xl border border-zinc-200 bg-white">
                 {shown.map((veh) => {
-                  const on = veh.status === "available";
+                  const comingSoon = modelComingSoon(veh);
+                  const on = veh.status === "available" && !comingSoon;
                   const active = veh.id === selected.id;
                   return (
                     <button
@@ -504,8 +519,8 @@ export function FleetComplianceSentinel({
                       <span className="min-w-0 flex-1">
                         <span className="flex items-start justify-between gap-2">
                           <span className="min-w-0 text-sm font-semibold leading-5 text-zinc-950">{veh.name}</span>
-                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${on ? "bg-emerald-50 text-emerald-700" : "bg-zinc-100 text-zinc-600"}`}>
-                            {on ? copy.statusOn : copy.statusOff}
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${comingSoon ? "bg-amber-50 text-amber-800" : on ? "bg-emerald-50 text-emerald-700" : "bg-zinc-100 text-zinc-600"}`}>
+                            {comingSoon ? copy.soonToggle : on ? copy.statusOn : copy.statusOff}
                           </span>
                         </span>
                         <span className="mt-1 block text-[11px] leading-4 text-zinc-500">
@@ -523,6 +538,7 @@ export function FleetComplianceSentinel({
                 vehicle={selected}
                 copy={copy}
                 usage={usage[selected.id]}
+                comingSoon={modelComingSoon(selected)}
                 onToggle={() => handleToggle(selected.id, selected.status)}
               />
             </div>
@@ -543,7 +559,8 @@ export function FleetComplianceSentinel({
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
                   {shown.map((veh) => {
-                    const isAvailable = veh.status === "available";
+                    const comingSoon = modelComingSoon(veh);
+                    const isAvailable = veh.status === "available" && !comingSoon;
                     return (
                       <tr key={veh.id} className="transition-colors hover:bg-zinc-50/60">
                         <td className="px-4 py-3">
@@ -552,6 +569,7 @@ export function FleetComplianceSentinel({
                             <div className="min-w-0">
                               <p className="m-0 truncate font-medium text-zinc-950">{veh.name}</p>
                               <p className="m-0 mt-0.5 font-mono text-[11px] text-zinc-500">{veh.licensePlate ?? "—"}</p>
+                              {comingSoon ? <p className="m-0 mt-0.5 text-[11px] font-medium text-amber-700">{copy.soonToggle}</p> : null}
                             </div>
                           </div>
                         </td>
@@ -572,7 +590,11 @@ export function FleetComplianceSentinel({
                           {corporateRate(rateKey(veh), "sunday", copy) ? <span className="mt-1 block text-[11px] font-normal text-zinc-500">{corporateRate(rateKey(veh), "sunday", copy)}</span> : null}
                         </td>
                         <td className="px-4 py-3.5 text-center">
-                          <AvailabilitySwitch on={isAvailable} onClick={() => handleToggle(veh.id, veh.status)} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
+                          {comingSoon ? (
+                            <span className="inline-flex rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">{copy.soonToggle}</span>
+                          ) : (
+                            <AvailabilitySwitch on={isAvailable} onClick={() => handleToggle(veh.id, veh.status)} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
+                          )}
                         </td>
 
                         <td className="px-4 py-3.5 text-right whitespace-nowrap">

@@ -4,7 +4,8 @@ import { FLEET, vehicleModel } from "./vehicles.ts";
  * How many units of each model are registered, and how many of them are on (the client, 27 Nov 2026): registering a
  * second VLE 300 makes it "2× Mercedes-Benz VLE 300", switching one off or removing it brings the count down again.
  * Counted from the vehicles register itself, so it is always what the register says. A car registered without a model
- * counts on its own, under its name. Pure: read by the admin in the browser and on the server.
+ * counts on its own, under its name. Models marked coming soon never count as active/available. Pure: read by the
+ * admin in the browser and on the server.
  */
 
 export type ModelTally = {
@@ -13,7 +14,7 @@ export type ModelTally = {
   name: string;
   /** Units registered */
   units: number;
-  /** Units switched on (bookable) */
+  /** Units switched on and bookable (not coming soon) */
   active: number;
 };
 
@@ -21,7 +22,7 @@ type Row = { id: string; name: string; modelKey?: string | null; status?: string
 
 const isOn = (row: Row) => row.available ?? row.status === "available";
 
-export function modelTally(rows: readonly Row[]): ModelTally[] {
+export function modelTally(rows: readonly Row[], comingSoonKeys: ReadonlySet<string> = new Set()): ModelTally[] {
   const tally = new Map<string, ModelTally>();
   for (const row of rows) {
     const model = vehicleModel(row);
@@ -29,7 +30,8 @@ export function modelTally(rows: readonly Row[]): ModelTally[] {
     const name = (model && FLEET.find((vehicle) => vehicle.key === model)?.name) || row.name;
     const entry = tally.get(key) ?? { key, name, units: 0, active: 0 };
     entry.units += 1;
-    if (isOn(row)) entry.active += 1;
+    const soon = Boolean(model && comingSoonKeys.has(model));
+    if (isOn(row) && !soon) entry.active += 1;
     tally.set(key, entry);
   }
   // The fleet's own order (as on the website), then the cars of their own by name

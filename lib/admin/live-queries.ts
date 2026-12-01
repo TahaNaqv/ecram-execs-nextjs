@@ -4,6 +4,7 @@ import { cache } from "react";
 import { bookingEuros } from "@/lib/admin/queries";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { requireAdmin } from "@/lib/auth/session";
+import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { db, schema } from "@/lib/db";
 
@@ -184,13 +185,8 @@ export type SystemCountsRow = {
 
 export const getSystemCounts = cache(async (): Promise<SystemCountsRow> => {
   await requireAdmin();
-  const [[vRow], [dRow], [qRow]] = await Promise.all([
-    db
-      .select({
-        total: count(),
-        available: sql<number>`count(*) filter (where ${v.status} = 'available')`.mapWith(Number),
-      })
-      .from(v),
+  const [vehicleRows, [dRow], [qRow], soon] = await Promise.all([
+    db.select({ id: v.id, modelKey: v.modelKey, status: v.status }).from(v),
     db.select({ active: count() }).from(d).where(eq(d.active, true)),
     db
       .select({
@@ -198,11 +194,12 @@ export const getSystemCounts = cache(async (): Promise<SystemCountsRow> => {
         open: sql<number>`count(*) filter (where ${q.status} in ('new','contacted','quoted'))`.mapWith(Number),
       })
       .from(q),
+    comingSoonKeys(),
   ]);
 
   return {
-    totalVehicles: vRow?.total ?? 0,
-    availableVehicles: vRow?.available ?? 0,
+    totalVehicles: vehicleRows.length,
+    availableVehicles: vehicleRows.filter((row) => unitIsAvailable(row, soon)).length,
     activeDrivers: dRow?.active ?? 0,
     totalRequests: qRow?.total ?? 0,
     openRequests: qRow?.open ?? 0,

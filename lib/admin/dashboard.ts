@@ -5,6 +5,7 @@ import { cache } from "react";
 import { listedCorporatePartners } from "@/lib/admin/live-queries";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
+import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
 import { normalizeVehicleKey, vehicleModel } from "@/lib/fleet/vehicles";
 
 const { quoteRequests: q, vehicles, corporateContacts: contacts, payments: pay, moneybirdInvoices: mb } = schema;
@@ -52,13 +53,8 @@ export type DashboardFigures = {
 export const dashboardFigures = cache(async (): Promise<DashboardFigures> => {
   await connection();
   await requireAdmin();
-  const [[fleet], todays, [partners], revenue] = await Promise.all([
-    db
-      .select({
-        available: sql<number>`count(*) filter (where ${vehicles.status} = 'available')`.mapWith(Number),
-        total: sql<number>`count(*)`.mapWith(Number),
-      })
-      .from(vehicles),
+  const [vehicleRows, todays, [partners], revenue, soon] = await Promise.all([
+    db.select({ id: vehicles.id, modelKey: vehicles.modelKey, status: vehicles.status }).from(vehicles),
     db
       .select({ pickupAt: q.pickupAt, returnAt: q.returnAt, status: q.status })
       .from(q)
@@ -96,8 +92,13 @@ export const dashboardFigures = cache(async (): Promise<DashboardFigures> => {
       const cents = (mollie?.cents ?? 0) + (bird?.cents ?? 0);
       return { amount: (cents / 100).toFixed(2), count: (mollie?.count ?? 0) + (bird?.count ?? 0) };
     })(),
+    comingSoonKeys(),
   ]);
 
+  const fleet = {
+    available: vehicleRows.filter((row) => unitIsAvailable(row, soon)).length,
+    total: vehicleRows.length,
+  };
   const now = amsterdamNow();
   const today = now.slice(0, 10);
   // The next one is the next that is still to happen: a trip already marked completed is not
@@ -168,16 +169,17 @@ export const upcomingPickups = cache(async (): Promise<UpcomingPickup[]> => {
 
 export type FleetRow = { id: string; name: string; modelKey: string | null; available: boolean; nextAt: string | null; batterySoC: number; rangeKm: number };
 
-/** Every registered vehicle, whether it is switched on, and the time of its next confirmed booking. */
+/** Every registered vehicle, whether it is switched on and bookable, and the time of its next confirmed booking. */
 export const fleetStatus = cache(async (): Promise<FleetRow[]> => {
   await requireAdmin();
-  const [all, booked] = await Promise.all([
+  const [all, booked, soon] = await Promise.all([
     db.select().from(vehicles).orderBy(asc(vehicles.name)),
     db
       .select({ vehicle: q.vehicle, next: sql<string>`min(case when ${q.pickupAt} >= ${NOW} then ${q.pickupAt} else ${q.returnAt} end)` })
       .from(q)
       .where(and(eq(q.status, "confirmed"), isNotNull(q.vehicle), sql`greatest(${q.pickupAt}, ${q.returnAt}) >= ${NOW}`))
       .groupBy(q.vehicle),
+    comingSoonKeys(),
   ]);
   // Bookings hold the vehicle's key as it was when they were made (older ones use earlier spellings of it)
   const next = new Map<string, string>();
@@ -187,7 +189,15 @@ export const fleetStatus = cache(async (): Promise<FleetRow[]> => {
     const have = next.get(key);
     if (!have || b.next < have) next.set(key, b.next);
   }
-  return all.map((v) => ({ id: v.id, name: v.name, modelKey: v.modelKey, available: v.status === "available", nextAt: next.get(vehicleModel(v) ?? v.id) ?? null, batterySoC: v.batterySoC, rangeKm: v.evRangeKm }));
+  return all.map((v) => ({
+    id: v.id,
+    name: v.name,
+    modelKey: v.modelKey,
+    available: unitIsAvailable(v, soon),
+    nextAt: next.get(vehicleModel(v) ?? v.id) ?? null,
+    batterySoC: v.batterySoC,
+    rangeKm: v.evRangeKm,
+  }));
 });
 
 /** Finished bookings, newest first. A booking that is still new stays in New Incoming Requests. */
