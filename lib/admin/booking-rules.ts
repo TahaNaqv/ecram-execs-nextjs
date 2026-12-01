@@ -4,6 +4,7 @@ import { cacheLife, cacheTag } from "next/cache";
 import { db, schema } from "@/lib/db";
 import { DEFAULT_LEGAL } from "@/lib/legal/defaults";
 import { livePublished } from "@/lib/legal/documents";
+import { MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
 
 export type BookingRules = {
   minNoticeHours: number;
@@ -44,9 +45,9 @@ export async function bookingRules(): Promise<BookingRules> {
   }
 }
 
-/** Minutes of notice for calendars and Zod, from the hours setting. */
+/** Minutes of notice for calendars and Zod, from the hours setting (never below the 2-hour booking floor). */
 export function leadMinutesFrom(rules: BookingRules): number {
-  return Math.max(0, rules.minNoticeHours) * 60;
+  return Math.max(MIN_PICKUP_LEAD_MINUTES, Math.max(0, rules.minNoticeHours) * 60);
 }
 
 function numberOr(value: unknown, fallback: number) {

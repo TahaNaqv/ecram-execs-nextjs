@@ -1596,7 +1596,7 @@
         "deleteAccount": "Delete Account",
         "close": "Close",
         "addTitle": "Add New Corporate Partner",
-        "addNote": "Register a verified B2B corporate account in the database.",
+        "addNote": "Creates an active account that can sign in immediately. Email verification is only for self-signup.",
         "kvkPlaceholder": "8 digits",
         "rolePlaceholder": "e.g. Travel Manager",
         "namePlaceholder": "Full Name",

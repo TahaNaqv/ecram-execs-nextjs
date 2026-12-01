@@ -11,10 +11,11 @@ import { AskConciergeLink } from "../concierge-launcher";
 export async function Hero() {
   const [locale, d, rules] = await Promise.all([currentLocale(), getDict(), bookingRules()]);
   const leadMinutes = leadMinutesFrom(rules);
+  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
   const leadError =
-    rules.minNoticeHours === 1
+    noticeHours === 1
       ? d.forms.quoteTooSoonOne
-      : interpolate(d.forms.quoteTooSoon, { hours: rules.minNoticeHours });
+      : interpolate(d.forms.quoteTooSoon, { hours: noticeHours });
   // The background is clipped on its own. The section is not, so the booking calendar can sit above the floating buttons.
   return (
     <section className="keep-navy relative flex min-w-0 flex-col justify-center md:min-h-[720px] xl:min-h-[860px]" id="top">

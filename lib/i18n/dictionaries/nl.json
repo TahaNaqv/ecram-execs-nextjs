@@ -1596,7 +1596,7 @@
         "deleteAccount": "Account verwijderen",
         "close": "Sluiten",
         "addTitle": "Nieuwe zakelijke partner",
-        "addNote": "Registreer een geverifieerd zakelijk B2B-account in de database.",
+        "addNote": "Maakt meteen een actief account aan waarmee kan worden ingelogd. E-mailverificatie geldt alleen voor zelfregistratie.",
         "kvkPlaceholder": "8 cijfers",
         "rolePlaceholder": "bijv. Travel manager",
         "namePlaceholder": "Volledige naam",

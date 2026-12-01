@@ -6,6 +6,7 @@ import { phoneLengthOk } from "@/lib/phone";
 import { capacityProblem, MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS, samePlace } from "@/app/[locale]/_components/booking/trip";
 import { billingCityName, isBillingCity } from "@/lib/places/cities";
 import { VEHICLE_KEYS } from "@/lib/fleet/vehicles";
+import { amsterdamWall, isBeforeLead } from "@/lib/time/amsterdam";
 
 export const PASSWORD_MIN = 12;
 export const PASSWORD_MAX = 128;
@@ -45,6 +46,7 @@ type FormMessages = Pick<
   | "kvkInvalid"
   | "notesTooLong"
   | "pickupInvalid"
+  | "pickupTooSoon"
   | "returnInvalid"
   | "returnBeforePickup"
   | "samePlace"
@@ -194,7 +196,11 @@ export const onboardingSchema = (f: FormMessages, c: CorporateMessages) =>
     collection: z.string().trim().min(1, c.collectionRequired).max(200, c.fieldTooLong),
     destination: z.string().trim().min(1, c.destinationRequired).max(200, c.fieldTooLong),
     // Same wall-clock string the date field submits ("YYYY-MM-DDTHH:mm"), stored as Netherlands time
-    pickupAt: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, f.pickupInvalid),
+    pickupAt: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, f.pickupInvalid)
+      .refine((value) => !isBeforeLead(value, amsterdamWall()), f.pickupTooSoon),
     passengers: z.coerce.number({ error: c.chooseOption }).int().min(1, c.chooseOption).max(MAX_PASSENGERS, c.chooseOption),
     luggage: z.coerce.number({ error: c.luggageInvalid }).int().min(0, c.luggageInvalid).max(MAX_BAGS, c.luggageInvalid),
     handLuggage: z.coerce.number().int().min(0).max(MAX_SMALL_BAGS),

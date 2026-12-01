@@ -74,57 +74,61 @@ function VehicleCard({ card, index, d }: { card: Card; index: number; d: Diction
   return (
     <article
       aria-labelledby={headingId}
-      className={`grid overflow-hidden border border-ink-800 bg-ink-900 [container-type:inline-size] ${card.images.length > 0 ? "md:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]" : ""}`}
+      className={`grid overflow-hidden rounded-2xl border border-ink-800 bg-ink-900 shadow-sm ${
+        card.images.length > 0 ? "md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] md:items-center" : ""
+      }`}
     >
-      {/* A car an admin listed without photos gets no empty photo panel. On wide screens the panel grows with the text beside it,
-          but never taller than 3:2 (39.5% of the card's width, the panel being 59.2% of it): a long text column (the eSprinter's
-          rates) made it nearly square and cut off the front and back of the van */}
       {card.images.length > 0 && (
-        <div className="relative aspect-[16/10] w-full bg-ink-850 md:aspect-auto md:min-h-[min(240px,30cqw)] md:max-h-[30cqw]">
-          <VehicleGallery
-            name={card.name}
-            images={card.images}
-            alt={card.alt ?? interpolate(d.fleetSection.imageAlt, { name: card.name })}
-            sizes="(max-width: 768px) 100vw, 60vw"
-            copy={{
-              label: d.fleetSection.galleryLabel,
-              prev: d.fleetSection.galleryPrev,
-              next: d.fleetSection.galleryNext,
-              enlarge: d.fleetSection.galleryEnlarge,
-              close: d.fleetSection.galleryClose,
-              counter: d.fleetSection.galleryCounter,
-              lightbox: d.fleetSection.galleryLightbox,
-            }}
-          />
+        <div className="p-3 sm:p-4 md:p-5">
+          <div className="relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-ink-800/80 bg-ink-850 [&_img]:h-full [&_img]:w-full [&_img]:object-cover">
+            <VehicleGallery
+              name={card.name}
+              images={card.images}
+              alt={card.alt ?? interpolate(d.fleetSection.imageAlt, { name: card.name })}
+              sizes="(max-width: 768px) 100vw, 55vw"
+              copy={{
+                label: d.fleetSection.galleryLabel,
+                prev: d.fleetSection.galleryPrev,
+                next: d.fleetSection.galleryNext,
+                enlarge: d.fleetSection.galleryEnlarge,
+                close: d.fleetSection.galleryClose,
+                counter: d.fleetSection.galleryCounter,
+                lightbox: d.fleetSection.galleryLightbox,
+              }}
+            />
+          </div>
         </div>
       )}
 
-      <div className="flex min-w-0 flex-col gap-4 p-5 md:p-6 lg:p-7">
-        <h2 id={headingId} className="m-0 font-serif text-[24px] leading-[1.1] font-light text-white md:text-[28px]">
+      <div className="flex min-w-0 flex-col gap-3.5 p-5 md:py-6 md:pr-7 md:pl-2">
+        <h2 id={headingId} className="m-0 font-serif text-[24px] leading-[1.12] font-light text-white md:text-[26px]">
           {card.name}
         </h2>
-        {card.note && <p className="m-0 -mt-2 text-[13px] font-light text-ink-400">{card.note}</p>}
+        {card.note && <p className="m-0 -mt-1.5 text-[13px] font-light text-ink-400">{card.note}</p>}
 
         {(card.rows.length > 0 || card.pending) && (
-          <div className="flex flex-col gap-2">
-            <span className="font-display text-[11px] tracking-[0.3em] text-ink-450 uppercase">{t.specsLabel}</span>
+          <div className="flex flex-col gap-1.5">
+            <span className="font-display text-[11px] tracking-[0.28em] text-ink-450 uppercase">{t.specsLabel}</span>
             {card.rows.length > 0 ? (
               <dl className="m-0 flex flex-col">
                 {card.rows.map(([label, value]) => (
-                  <div key={label} className="grid grid-cols-[minmax(0,9.5rem)_minmax(0,1fr)] gap-3 border-t border-ink-800 py-2 text-[13px] last:border-b">
+                  <div
+                    key={label}
+                    className="grid grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)] gap-3 border-t border-ink-800/80 py-1.5 text-[13px] last:border-b"
+                  >
                     <dt className="text-ink-450">{label}</dt>
                     <dd className="m-0 text-ink-150">{value}</dd>
                   </div>
                 ))}
               </dl>
             ) : (
-              <p className="m-0 border-y border-ink-800 py-2 text-[13px] font-light text-ink-400">{t.specsPending}</p>
+              <p className="m-0 border-y border-ink-800/80 py-2 text-[13px] font-light text-ink-400">{t.specsPending}</p>
             )}
           </div>
         )}
 
-        <div className="mt-auto flex flex-col gap-2 pt-1">
-          <span className="font-display text-[11px] tracking-[0.3em] text-ink-450 uppercase">{t.availabilityLabel}</span>
+        <div className="mt-1 flex flex-col gap-1.5 pt-1">
+          <span className="font-display text-[11px] tracking-[0.28em] text-ink-450 uppercase">{t.availabilityLabel}</span>
           <div>
             <Availability expected={card.expected} t={t} />
           </div>

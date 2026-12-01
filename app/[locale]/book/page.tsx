@@ -31,10 +31,12 @@ async function BookingOffer({ locale, d }: { locale: Locale; d: Dictionary }) {
   // Read when the page is asked for, not when it is built: online payment is switched on by the server's settings
   await connection();
   const [vehicles, rules] = await Promise.all([bookableFleet(), bookingRules()]);
+  const leadMinutes = leadMinutesFrom(rules);
+  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
   const leadError =
-    rules.minNoticeHours === 1
+    noticeHours === 1
       ? d.forms.quoteTooSoonOne
-      : interpolate(d.forms.quoteTooSoon, { hours: rules.minNoticeHours });
+      : interpolate(d.forms.quoteTooSoon, { hours: noticeHours });
   return (
     <PublicBooking
       locale={locale}
@@ -49,7 +51,7 @@ async function BookingOffer({ locale, d }: { locale: Locale; d: Dictionary }) {
       privacyHref={localizedPath("/privacy", locale)}
       homeHref={localizedPath("/", locale)}
       payOnline={mollieConfigured()}
-      leadMinutes={leadMinutesFrom(rules)}
+      leadMinutes={leadMinutes}
       leadError={leadError}
     />
   );

@@ -6,8 +6,11 @@ import { useRouter } from "next/navigation";
 import { SearchIcon, PlusIcon, XIcon, BriefcaseIcon } from "../../_components/icons";
 import type { CorporatePartnerRow } from "@/lib/admin/live-queries";
 import { addCorporatePartner, deleteCorporatePartner, updateCorporatePartner } from "@/lib/admin/corporate-actions";
+import { normalizePassword, passwordStrong } from "@/lib/corporate/validation";
 import { refreshOnce } from "@/lib/nav/refresh-once";
 import { cleanPhoneInput, phoneLengthOk } from "@/lib/phone";
+
+const ADMIN_PASSWORD_MIN = 8;
 import { formatEuro, formatPickup, STATUS_STYLE } from "@/lib/admin/format";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -113,6 +116,8 @@ export function CorporateDirectoryHub({
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [confirmPasswordError, setConfirmPasswordError] = useState<string | null>(null);
   const [partnerToDelete, setPartnerToDelete] = useState<CorporatePartnerRow | null>(null);
 
   useEffect(() => {
@@ -138,9 +143,11 @@ export function CorporateDirectoryHub({
   const handleAddPartner = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setAddError(null);
+    setPasswordError(null);
+    setConfirmPasswordError(null);
     const formElement = e.currentTarget;
     const formData = new FormData(formElement);
-    
+
     // Combine country code and phone number
     const countryCode = (formData.get("countryCode") as string) || "+31";
     const rawPhone = cleanPhoneInput((formData.get("phoneRaw") as string) || "", countryCode);
@@ -150,14 +157,35 @@ export function CorporateDirectoryHub({
     }
     formData.set("phone", `${countryCode} ${rawPhone}`);
 
+    const password = normalizePassword(String(formData.get("password") ?? ""));
+    const confirmPassword = normalizePassword(String(formData.get("confirmPassword") ?? ""));
+    formData.set("password", password);
+    formData.set("confirmPassword", confirmPassword);
+    if (password.length < ADMIN_PASSWORD_MIN) {
+      setPasswordError(`Password must be at least ${ADMIN_PASSWORD_MIN} characters.`);
+      return;
+    }
+    if (!passwordStrong(password)) {
+      setPasswordError("Password needs an uppercase letter, a lowercase letter, a number, and a special character.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setConfirmPasswordError("The two passwords do not match.");
+      return;
+    }
+
     startTransition(async () => {
       const res = await addCorporatePartner(formData);
       if (res && !res.ok) {
-        setAddError(res.error || copy.createFailed);
+        if (res.field === "password") setPasswordError(res.error || copy.createFailed);
+        else if (res.field === "confirmPassword") setConfirmPasswordError(res.error || copy.createFailed);
+        else setAddError(res.error || copy.createFailed);
         return;
       }
       setIsAddModalOpen(false);
-      pushToast(res && "warning" in res && res.warning ? res.warning : "Partner saved. Verification email sent.");
+      setPasswordError(null);
+      setConfirmPasswordError(null);
+      pushToast("Partner account created and active.");
       refreshOnce(router, true);
     });
   };
@@ -225,7 +253,12 @@ export function CorporateDirectoryHub({
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={() => {
+                setAddError(null);
+                setPasswordError(null);
+                setConfirmPasswordError(null);
+                setIsAddModalOpen(true);
+              }}
               className="bg-black hover:bg-zinc-800 text-white font-semibold text-xs px-4 py-2.5 rounded-xl transition shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <PlusIcon size={14} /> {copy.addPartner}
@@ -692,7 +725,12 @@ export function CorporateDirectoryHub({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4">
           <div className="bg-white border border-zinc-200 rounded-2xl max-w-lg w-full max-h-[min(90vh,840px)] overflow-y-auto p-6 shadow-2xl relative">
             <button
-              onClick={() => setIsAddModalOpen(false)}
+              onClick={() => {
+                setIsAddModalOpen(false);
+                setAddError(null);
+                setPasswordError(null);
+                setConfirmPasswordError(null);
+              }}
               className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-900 p-1 cursor-pointer"
             >
               <XIcon size={18} />
@@ -800,12 +838,21 @@ export function CorporateDirectoryHub({
                     name="password"
                     type="password"
                     required
-                    minLength={12}
+                    minLength={ADMIN_PASSWORD_MIN}
                     autoComplete="new-password"
-                    placeholder="Min. 12 characters"
-                    className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
+                    placeholder={`Min. ${ADMIN_PASSWORD_MIN} characters`}
+                    aria-invalid={passwordError ? true : undefined}
+                    aria-describedby={passwordError ? "add-partner-password-error" : "add-partner-password-hint"}
+                    className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${passwordError ? "border-rose-400" : "border-zinc-200"}`}
                   />
-                  <p className="mt-1 text-[11px] text-zinc-500">Uppercase, lowercase, number, and special character.</p>
+                  <p id="add-partner-password-hint" className="mt-1 text-[11px] text-zinc-500">
+                    At least {ADMIN_PASSWORD_MIN} characters, with uppercase, lowercase, a number, and a special character.
+                  </p>
+                  {passwordError && (
+                    <p id="add-partner-password-error" role="alert" className="mt-1 text-[11px] text-rose-700">
+                      {passwordError}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-medium text-zinc-700 mb-1">Confirm password *</label>
@@ -813,10 +860,17 @@ export function CorporateDirectoryHub({
                     name="confirmPassword"
                     type="password"
                     required
-                    minLength={12}
+                    minLength={ADMIN_PASSWORD_MIN}
                     autoComplete="new-password"
-                    className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
+                    aria-invalid={confirmPasswordError ? true : undefined}
+                    aria-describedby={confirmPasswordError ? "add-partner-confirm-error" : undefined}
+                    className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${confirmPasswordError ? "border-rose-400" : "border-zinc-200"}`}
                   />
+                  {confirmPasswordError && (
+                    <p id="add-partner-confirm-error" role="alert" className="mt-1 text-[11px] text-rose-700">
+                      {confirmPasswordError}
+                    </p>
+                  )}
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-zinc-700 mb-1">{copy.billingStreet}</label>
@@ -847,7 +901,12 @@ export function CorporateDirectoryHub({
               <div className="pt-4 border-t border-zinc-100 flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsAddModalOpen(false)}
+                  onClick={() => {
+                    setIsAddModalOpen(false);
+                    setAddError(null);
+                    setPasswordError(null);
+                    setConfirmPasswordError(null);
+                  }}
                   className="bg-zinc-100 hover:bg-zinc-200 text-zinc-800 font-semibold px-4 py-2 rounded-xl cursor-pointer"
                 >
                   {copy.cancel}

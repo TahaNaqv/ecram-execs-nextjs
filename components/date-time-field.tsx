@@ -87,7 +87,7 @@ export function DateTimeField({
   onValueChange,
   defaultOpen = false,
   onDone,
-  /** Minutes after now in the Netherlands that cannot be chosen. Booking pick-ups use two hours. */
+  /** Minutes after now in the Netherlands that cannot be chosen. Booking pick-ups use at least two hours. */
   leadMinutes = MIN_PICKUP_LEAD_MINUTES,
   leadError = LEAD_ERROR,
 }: {
@@ -337,13 +337,15 @@ export function DateTimeField({
   const minutes = Array.from({ length: 60 }, (_, i) => i);
   const period = to12(time.h).period;
   const hour12 = to12(time.h).h12;
+  // Callers cannot shrink the booking floor below two Netherlands hours.
+  const effectiveLead = Math.max(Number.isFinite(leadMinutes) ? leadMinutes : MIN_PICKUP_LEAD_MINUTES, MIN_PICKUP_LEAD_MINUTES);
   /**
    * 12 AM is 00:00 and 11 AM is 11:00, judged against the Dutch clock on this click.
    * An empty string means the selection is at least two hours ahead.
    */
   const calendarError = (() => {
-    if (!day || !timeChosen.current || leadMinutes <= 0) return "";
-    const result = validateNLBookingLeadTime(day, hour12, time.min, period, iso(nowInNetherlands().day, nowInNetherlands().time), leadMinutes);
+    if (!day || !timeChosen.current) return "";
+    const result = validateNLBookingLeadTime(day, hour12, time.min, period, iso(nowInNetherlands().day, nowInNetherlands().time), effectiveLead);
     return result.isValid ? "" : leadError;
   })();
   const setHour12 = (h12: number) => {
@@ -414,7 +416,7 @@ export function DateTimeField({
         value={text}
         placeholder={copy.placeholder}
         aria-invalid={invalid || selectedTooSoon || undefined}
-        aria-describedby={[describedBy, open && calendarError ? leadErrorId : ""].filter(Boolean).join(" ") || undefined}
+        aria-describedby={[describedBy, calendarError ? leadErrorId : ""].filter(Boolean).join(" ") || undefined}
         aria-haspopup={allowTyping ? undefined : "dialog"}
         aria-expanded={allowTyping ? undefined : open}
         aria-controls={!allowTyping && open ? dialogId : undefined}
@@ -604,14 +606,16 @@ export function DateTimeField({
           )}
           <button
             type="button"
+            disabled={selectedTooSoon || !day || !timeChosen.current}
             onClick={() => {
+              if (selectedTooSoon || !value) return;
               closePicker(true);
-              if (value) onDone?.(value);
+              onDone?.(value);
             }}
             className={
               admin
-                ? "mt-1.5 h-9 w-full cursor-pointer rounded-lg border-0 bg-zinc-950 text-[13px] font-semibold text-white [-webkit-text-fill-color:#ffffff] hover:bg-zinc-800"
-                : "picker-solid mt-1.5 h-9 w-full cursor-pointer rounded-lg border-0 bg-[#f4f4f5] text-[13px] font-semibold text-[#081b62] [-webkit-text-fill-color:#081b62] hover:bg-[#ffffff]"
+                ? "mt-1.5 h-9 w-full cursor-pointer rounded-lg border-0 bg-zinc-950 text-[13px] font-semibold text-white [-webkit-text-fill-color:#ffffff] hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
+                : "picker-solid mt-1.5 h-9 w-full cursor-pointer rounded-lg border-0 bg-[#f4f4f5] text-[13px] font-semibold text-[#081b62] [-webkit-text-fill-color:#081b62] hover:bg-[#ffffff] disabled:cursor-not-allowed disabled:opacity-40"
             }
           >
             {copy.done}
@@ -620,6 +624,11 @@ export function DateTimeField({
         document.body,
       )}
     </div>
+    {selectedTooSoon && !open && (
+      <p id={leadErrorId} role="alert" className={`m-0 mt-1.5 text-[12px] leading-snug ${admin ? "text-[#b42318]" : tone === "dark" ? "text-[#ffb4ab]" : "text-[#b42318]"}`}>
+        {calendarError}
+      </p>
+    )}
     </div>
   );
 }

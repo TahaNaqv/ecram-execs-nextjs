@@ -52,10 +52,12 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
     bookableFleet(),
     bookingRules(),
   ]);
+  const leadMinutes = leadMinutesFrom(rules);
+  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
   const leadError =
-    rules.minNoticeHours === 1
+    noticeHours === 1
       ? d.forms.quoteTooSoonOne
-      : interpolate(d.forms.quoteTooSoon, { hours: rules.minNoticeHours });
+      : interpolate(d.forms.quoteTooSoon, { hours: noticeHours });
 
   // Only the partner's own bookings can be repeated (getBooking finds nothing else); the date is never copied, and
   // neither is the flight (a new trip, a new flight)
@@ -114,7 +116,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         notice={source ? interpolate(p.repeatNote, { reference: source.reference }) : undefined}
         loginHref={localizedPath("/corporate-partner/login", locale)}
         loginLabel={d.corporatePartner.loginLink}
-        leadMinutes={leadMinutesFrom(rules)}
+        leadMinutes={leadMinutes}
         leadError={leadError}
       />
     </div>

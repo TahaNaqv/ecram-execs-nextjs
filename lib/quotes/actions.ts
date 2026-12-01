@@ -11,7 +11,7 @@ import { allocationFor } from "@/lib/fleet/vehicles";
 import { browserMapKey, routeMapLinks, type RouteMapLinks } from "@/lib/fleet/map";
 import { visitor } from "@/lib/request-meta";
 import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
-import { bookingRules, currentTerms } from "@/lib/admin/booking-rules";
+import { bookingRules, currentTerms, leadMinutesFrom } from "@/lib/admin/booking-rules";
 import { priceForRequest } from "@/lib/pricing/quote";
 import { createQuoteRequest, NoVehicleError } from "./create";
 import { confirmIfAutomatic, consentFromForm, markAnnounced, payAtBooking, planForNewBooking } from "@/lib/mollie/booking";
@@ -93,11 +93,12 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
     return null;
   });
   if (!rules) return fail(t.quoteServerError);
-  const leadMinutes = rules.minNoticeHours * 60;
+  const leadMinutes = leadMinutesFrom(rules);
+  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
   const tooSoon =
-    rules.minNoticeHours === 1
+    noticeHours === 1
       ? t.quoteTooSoonOne
-      : interpolate(t.quoteTooSoon, { hours: rules.minNoticeHours });
+      : interpolate(t.quoteTooSoon, { hours: noticeHours });
 
   const tripPurpose = String(formData.get("tripPurpose") ?? "");
   const parsed = quoteSchema({ ...t, pickupTooSoon: tooSoon }, destinations, leadMinutes).safeParse({

@@ -19,7 +19,7 @@ import { visitor } from "@/lib/request-meta";
 import { SERVICES } from "@/lib/quotes/constants";
 import { createQuoteRequest, NoVehicleError } from "@/lib/quotes/create";
 import { readStops } from "@/lib/quotes/stops";
-import { bookingRules } from "@/lib/admin/booking-rules";
+import { bookingRules, leadMinutesFrom } from "@/lib/admin/booking-rules";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { quoteSchema, type QuoteField } from "@/lib/quotes/validation";
 import { getCorporateContact } from "./access";
@@ -64,9 +64,10 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
     return null;
   });
   if (!rules) return fail(f.quoteServerError);
-  const leadMinutes = rules.minNoticeHours * 60;
+  const leadMinutes = leadMinutesFrom(rules);
+  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
   const tooSoon =
-    rules.minNoticeHours === 1 ? f.quoteTooSoonOne : interpolate(f.quoteTooSoon, { hours: rules.minNoticeHours });
+    noticeHours === 1 ? f.quoteTooSoonOne : interpolate(f.quoteTooSoon, { hours: noticeHours });
 
   const parsed = quoteSchema({ ...f, pickupTooSoon: tooSoon }, stops, leadMinutes).safeParse({
     ...values,

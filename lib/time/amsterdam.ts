@@ -72,16 +72,17 @@ export function isPastWall(value: string, nowWallClock: string, graceMinutes = P
 }
 
 /**
- * True when `value` is sooner than the minimum lead ahead of the Netherlands clock.
- * Both sides are whole minutes of Europe/Amsterdam wall time. Seconds are dropped, and the lead is
- * counted from the start of the current hour: at 11:01, 13:00 is allowed and 12:59 is not.
+ * True when `value` is sooner than the minimum lead ahead of the Netherlands clock
+ * (`diffMinutes < leadMinutes`), including a time that has already passed.
+ * Both sides are whole minutes of Europe/Amsterdam wall time (seconds dropped).
+ * Callers cannot shrink the floor below {@link MIN_PICKUP_LEAD_MINUTES}; a larger notice is kept.
  */
 export function isBeforeLead(value: string, nowWallClock: string, leadMinutes = MIN_PICKUP_LEAD_MINUTES): boolean {
   const at = wallMinutes(value);
   const now = wallMinutes(nowWallClock);
   if (at === null || now === null) return false;
-  const hourStart = now - (now % 60);
-  return at < hourStart + leadMinutes;
+  const lead = Math.max(Number.isFinite(leadMinutes) ? leadMinutes : MIN_PICKUP_LEAD_MINUTES, MIN_PICKUP_LEAD_MINUTES);
+  return at - now < lead;
 }
 
 const LEAD_MESSAGE = "Bookings must be placed at least 2 hours in advance (Netherlands time).";
@@ -135,7 +136,8 @@ export function validateNLBookingLeadTime(
     return { isValid: true, errorMessage: "" };
   }
   const value = `${pad(day.y)}-${pad(day.m)}-${pad(day.d)}T${pad(h)}:${pad(m)}`;
-  if (isBeforeLead(value, nowWallClock, leadMinutes)) {
+  const lead = Math.max(Number.isFinite(leadMinutes) ? leadMinutes : MIN_PICKUP_LEAD_MINUTES, MIN_PICKUP_LEAD_MINUTES);
+  if (isBeforeLead(value, nowWallClock, lead)) {
     return { isValid: false, errorMessage: LEAD_MESSAGE };
   }
   return { isValid: true, errorMessage: "" };

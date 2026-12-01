@@ -6,13 +6,14 @@ import { eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { hashPassword } from "@/lib/auth/password";
 import { requireAdmin } from "@/lib/auth/session";
-import { sendAdminPartnerActivation } from "@/lib/corporate/codes";
-import { normalizePassword, PASSWORD_MAX, PASSWORD_MIN, passwordStrong } from "@/lib/corporate/validation";
+import { normalizePassword, PASSWORD_MAX, passwordStrong } from "@/lib/corporate/validation";
 import { sendAccountDeleted } from "@/lib/email";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { digitsOnly, phoneLengthOk } from "@/lib/phone";
 
 const phoneError = "Enter a phone number with 8 to 15 digits for the selected country.";
+/** Admin-created partners: strong password floor (self-signup keeps its own longer minimum). */
+const ADMIN_PASSWORD_MIN = 8;
 
 function nationalPhone(phone: string): { code: string; national: string } | null {
   const parts = /^\+(\d{1,4})\s*(.*)$/.exec(phone.trim());
@@ -54,14 +55,26 @@ export async function addCorporatePartner(formData: FormData) {
   if (invoiceEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(invoiceEmail)) return { ok: false, error: "Enter a valid invoice email, or leave it empty." };
   const password = normalizePassword(String(formData.get("password") ?? ""));
   const confirmPassword = normalizePassword(String(formData.get("confirmPassword") ?? ""));
-  if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
-    return { ok: false, error: `Password must be between ${PASSWORD_MIN} and ${PASSWORD_MAX} characters.` };
+  if (password.length < ADMIN_PASSWORD_MIN || password.length > PASSWORD_MAX) {
+    return {
+      ok: false,
+      error: `Password must be between ${ADMIN_PASSWORD_MIN} and ${PASSWORD_MAX} characters.`,
+      field: "password" as const,
+    };
   }
   if (!passwordStrong(password)) {
-    return { ok: false, error: "Password needs an uppercase letter, a lowercase letter, a number, and a special character." };
+    return {
+      ok: false,
+      error: "Password needs an uppercase letter, a lowercase letter, a number, and a special character.",
+      field: "password" as const,
+    };
   }
-  if (password !== confirmPassword) return { ok: false, error: "The two passwords do not match." };
-  if (password.toLowerCase() === email) return { ok: false, error: "The password cannot be the email address." };
+  if (password !== confirmPassword) {
+    return { ok: false, error: "The two passwords do not match.", field: "confirmPassword" as const };
+  }
+  if (password.toLowerCase() === email) {
+    return { ok: false, error: "The password cannot be the email address.", field: "password" as const };
+  }
 
   const vatNumber = vatRaw ? vatRaw.replace(/[\s.-]/g, "").toUpperCase() : null;
   const emailDomain = email.split("@")[1] || "corporate.nl";
@@ -76,6 +89,7 @@ export async function addCorporatePartner(formData: FormData) {
 
   try {
     const passwordHash = await hashPassword(password);
+    const now = new Date();
     const [inserted] = await db
       .insert(corporateContacts)
       .values({
@@ -93,32 +107,18 @@ export async function addCorporatePartner(formData: FormData) {
         vatNumber,
         invoiceEmail: invoiceEmail || null,
         passwordHash,
-        passwordSetAt: new Date(),
-        // Stays pending until the partner confirms the email with the activation code.
-        verifiedAt: null,
+        passwordSetAt: now,
+        // Admin-created accounts are complete and active immediately (email verification is only for self-signup).
+        verifiedAt: now,
+        lockedUntil: null,
+        failedLogins: 0,
         source: "admin",
       })
       .returning();
 
-    const mailed = await sendAdminPartnerActivation({
-      id: inserted.id,
-      email: inserted.email,
-      locale: inserted.locale === "nl" ? "nl" : "en",
-      name: inserted.name,
-      position: inserted.position,
-    });
-    if (mailed !== "ok") {
-      console.error(`[corporate] partner ${inserted.id} saved but activation email failed (${mailed})`);
-      revalidatePath("/admin/corporate");
-      return {
-        ok: true,
-        id: inserted.id,
-        warning: "Partner saved, but the verification email could not be sent. Ask them to request a new code on the partner portal.",
-      };
-    }
-
-    console.log(`🎉 Successfully registered corporate partner: ${companyName} (${inserted.id})`);
+    console.log(`Successfully registered corporate partner: ${companyName} (${inserted.id})`);
     revalidatePath("/admin/corporate");
+    revalidatePath("/admin");
     return { ok: true, id: inserted.id };
   } catch (error) {
     const top = error as { code?: string; detail?: string; constraint_name?: string; message?: string; cause?: { code?: string; detail?: string; constraint_name?: string; message?: string } };
