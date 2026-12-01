@@ -96,8 +96,9 @@ async function Desk() {
         <div className="grid gap-3 border-t border-zinc-100 px-5 py-4 text-sm text-zinc-700 md:grid-cols-2">
           <p className="m-0">
             <span className="font-medium text-zinc-950">Booking rules: </span>
-            bookings must be made at least {plural(rules.minNoticeHours, "hour", "hours")} before pickup, {plural(rules.waitingMinutes, "minute", "minutes")} of waiting
-            at pickup are included, and the cancellation window is {plural(rules.cancellationHours, "hour", "hours")} before pickup.
+            bookings must be made at least {plural(rules.minNoticeHours, "hour", "hours")} before pickup, billed for at least{" "}
+            {plural(rules.minHours, "hour", "hours")}, {plural(rules.waitingMinutes, "minute", "minutes")} of waiting at pickup are included, and the
+            cancellation window is {plural(rules.cancellationHours, "hour", "hours")} before pickup.
           </p>
           <p className="m-0">
             <span className="font-medium text-zinc-950">Legal pages: </span>

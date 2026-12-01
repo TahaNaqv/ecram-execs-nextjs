@@ -1,4 +1,4 @@
-import { HOURLY_DURATIONS, type Service } from "@/lib/quotes/constants";
+import { hourlyDurations, type Service } from "@/lib/quotes/constants";
 import { MAX_STOPS, asWait } from "@/lib/quotes/stops";
 import { bagCapacity, carsTowTrailer, FLEET, LARGEST_CAR_SEATS, MAX_CARS, normalizeVehicleKey, vehicleByKey, VEHICLE_CHOICES } from "@/lib/fleet/vehicles";
 import { curatedKind } from "@/lib/places/curated";
@@ -251,7 +251,8 @@ export function tripFromParams(params: URLSearchParams): Trip {
     .filter((s) => s.place)
     .slice(0, MAX_STOPS);
   const hours = clampInt(params.get("hours"), 1, 24, 0);
-  trip.hours = (HOURLY_DURATIONS as readonly number[]).includes(hours) ? hours : "";
+  // Accept any offered duration; the live Settings minimum is enforced when the visitor picks hours.
+  trip.hours = hourlyDurations(1).includes(hours) ? hours : "";
   trip.at = WALL_CLOCK.test(params.get("at") ?? "") ? params.get("at")! : "";
   const pax = Number(params.get("pax"));
   if (Number.isInteger(pax)) trip.pax = pax;

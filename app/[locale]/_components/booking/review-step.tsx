@@ -27,8 +27,9 @@ import { extrasLine } from "@/lib/pricing/extras";
 import { AddressField } from "./address-field";
 import { DateTimeField, type DateTimeCopy } from "@/components/date-time-field";
 import { GuestsPicker, guestsText, partyLine } from "./guests-picker";
-import { HOURLY_DURATIONS } from "@/lib/quotes/constants";
+import { hourlyDurations } from "@/lib/quotes/constants";
 import { MAX_STOPS } from "@/lib/quotes/stops";
+import { MIN_HOURS } from "@/lib/pricing/rates";
 import { adjacentPlaceTexts, carsCapacityProblem, involvesAirport, MAX_PER_CAR, normalizeTrip, samePlace, type Place, type Stop, type Trip } from "./trip";
 import { cleanPhoneInput } from "@/lib/phone";
 import { isBeforeLead, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
@@ -316,6 +317,9 @@ export function ReviewStep({
   sentPayment = null,
   leadMinutes = MIN_PICKUP_LEAD_MINUTES,
   leadError,
+  waitingMinutes = 15,
+  cancellationHours = 24,
+  minHours = MIN_HOURS,
 }: {
   /** Paid at booking (the client's rules of 15 Nov 2026): the button pays, and the schedule is spelled out */
   payOnline?: boolean;
@@ -345,7 +349,13 @@ export function ReviewStep({
   sentPayment?: { reference: string; checkoutUrl: string | null; guestKey: string | null; popupBlocked?: boolean } | null;
   leadMinutes?: number;
   leadError?: string;
+  /** Included waiting at pickup from Settings → Booking rules; free allowance before stop waits are billed. */
+  waitingMinutes?: number;
+  cancellationHours?: number;
+  /** Minimum billed / hourly duration from Settings → Booking rules. */
+  minHours?: number;
 }) {
+  const hourChoices = hourlyDurations(minHours);
   const uid = useId();
   const portal = variant === "portal";
 
@@ -654,7 +664,7 @@ export function ReviewStep({
   const segment = segmentOf(variant);
   const drive = estimate && estimate !== "pending" ? estimate : null;
   const waits = tripWaitMinutes(trip);
-  const price = tripPrice(trip, segment, drive?.seconds ?? null, drive?.meters ?? null);
+  const price = tripPrice(trip, segment, drive?.seconds ?? null, drive?.meters ?? null, waitingMinutes, minHours);
   const timing = payOnline && price && price.total > 0 ? launchSchedule(trip.at, amsterdamDay(), price.total, price) : null;
   const payPlan = timing?.plan ?? null;
   const payLead = leadNotice(trip.at, amsterdamDay());
@@ -987,7 +997,7 @@ export function ReviewStep({
                       </button>
                       {hoursOpen && (
                         <ul role="listbox" aria-label={t.duration} className="absolute top-full left-0 z-50 mt-2 max-h-60 w-full overflow-y-auto rounded-xl border border-solid border-[#c5d4ff] bg-[#ffffff] p-1 text-[#10224f] shadow-lg">
-                          {HOURLY_DURATIONS.map((h) => (
+                          {hourChoices.map((h) => (
                             <li key={h}>
                               <button
                                 type="button"
@@ -1200,6 +1210,9 @@ export function ReviewStep({
                   {payLead === "short" ? t.payNoticeShort : payLead === "long" ? t.payNoticeAuto : payLead === "mid" ? t.payNoticeAdvance : t.payNoticeFull}
                 </p>
               )}
+              <p className="m-0 mt-3 text-[13px] leading-snug text-ink-700">
+                {interpolate(t.cancellationPolicy, { hours: cancellationHours })}
+              </p>
             </div>
             <div className="shrink-0 border-0 border-t border-solid border-ink-150 pt-3">
               <label htmlFor={`${uid}-agree`} className="flex cursor-pointer items-start gap-2.5 text-[13px] leading-snug">

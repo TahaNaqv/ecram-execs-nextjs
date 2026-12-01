@@ -2,12 +2,11 @@ import Image from "next/image";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { connection } from "next/server";
-import { bookingRules, leadMinutesFrom } from "@/lib/admin/booking-rules";
+import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
 import { bookableFleet } from "@/lib/fleet/catalog";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { PUBLIC_LOCALES, type Locale } from "@/lib/i18n/config";
 import { currentLocale, getDict, type Dictionary } from "@/lib/i18n/get-dictionary";
-import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath, unprefixedPath } from "@/lib/i18n/pathnames";
 import { PublicBooking } from "../_components/booking/public-booking";
 import { LanguageSwitcher } from "../_components/language-switcher";
@@ -32,11 +31,7 @@ async function BookingOffer({ locale, d }: { locale: Locale; d: Dictionary }) {
   await connection();
   const [vehicles, rules] = await Promise.all([bookableFleet(), bookingRules()]);
   const leadMinutes = leadMinutesFrom(rules);
-  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
-  const leadError =
-    noticeHours === 1
-      ? d.forms.quoteTooSoonOne
-      : interpolate(d.forms.quoteTooSoon, { hours: noticeHours });
+  const leadError = leadTooSoonMessage(rules, d.forms);
   return (
     <PublicBooking
       locale={locale}
@@ -53,6 +48,9 @@ async function BookingOffer({ locale, d }: { locale: Locale; d: Dictionary }) {
       payOnline={mollieConfigured()}
       leadMinutes={leadMinutes}
       leadError={leadError}
+      waitingMinutes={rules.waitingMinutes}
+      cancellationHours={rules.cancellationHours}
+      minHours={minHoursFrom(rules)}
     />
   );
 }

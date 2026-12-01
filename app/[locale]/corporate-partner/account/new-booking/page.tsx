@@ -1,12 +1,12 @@
 import { Suspense } from "react";
-import { bookingRules, leadMinutesFrom } from "@/lib/admin/booking-rules";
+import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { getBooking, latestPhone } from "@/lib/corporate/bookings";
 import { requirePartner } from "@/lib/corporate/portal";
 import { bookableFleet } from "@/lib/fleet/catalog";
 import { fleetPicks, normalizeVehicleKey, VEHICLE_CHOICES, type VehicleChoice } from "@/lib/fleet/vehicles";
 import { stopsWithWaits } from "@/lib/quotes/stops";
-import { HOURLY_DURATIONS } from "@/lib/quotes/constants";
+import { hourlyDurations } from "@/lib/quotes/constants";
 import { getDict } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath } from "@/lib/i18n/pathnames";
@@ -53,11 +53,8 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
     bookingRules(),
   ]);
   const leadMinutes = leadMinutesFrom(rules);
-  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
-  const leadError =
-    noticeHours === 1
-      ? d.forms.quoteTooSoonOne
-      : interpolate(d.forms.quoteTooSoon, { hours: noticeHours });
+  const leadError = leadTooSoonMessage(rules, d.forms);
+  const minHours = minHoursFrom(rules);
 
   // Only the partner's own bookings can be repeated (getBooking finds nothing else); the date is never copied, and
   // neither is the flight (a new trip, a new flight)
@@ -72,7 +69,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
       from: placeFromBooking(source.collection, source.pickupPlaceId),
       to: placeFromBooking(source.destination, source.destinationPlaceId),
       stops: stopsWithWaits(source.destinations, source.destinationWaits),
-      hours: (HOURLY_DURATIONS as readonly number[]).includes(source.durationHours ?? 0) ? source.durationHours! : trip.hours,
+      hours: hourlyDurations(minHours).includes(source.durationHours ?? 0) ? source.durationHours! : trip.hours,
       pax: source.passengers ?? trip.pax,
       bags: source.luggage ?? trip.bags,
       small: source.handLuggage ?? 0,
@@ -118,6 +115,9 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         loginLabel={d.corporatePartner.loginLink}
         leadMinutes={leadMinutes}
         leadError={leadError}
+        waitingMinutes={rules.waitingMinutes}
+        cancellationHours={rules.cancellationHours}
+        minHours={minHours}
       />
     </div>
   );

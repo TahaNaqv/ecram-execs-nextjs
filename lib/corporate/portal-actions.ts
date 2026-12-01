@@ -19,7 +19,8 @@ import { visitor } from "@/lib/request-meta";
 import { SERVICES } from "@/lib/quotes/constants";
 import { createQuoteRequest, NoVehicleError } from "@/lib/quotes/create";
 import { readStops } from "@/lib/quotes/stops";
-import { bookingRules, leadMinutesFrom } from "@/lib/admin/booking-rules";
+import { bookingRules, isFreeCancellation, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
+import { amsterdamWall } from "@/lib/time/amsterdam";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { quoteSchema, type QuoteField } from "@/lib/quotes/validation";
 import { getCorporateContact } from "./access";
@@ -52,8 +53,7 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   const { forms: f, corporatePartner: c } = await dictionaryFromForm(formData);
   const locale = formLocale(formData);
   const values = Object.fromEntries(FIELDS.map((k) => [k, String(formData.get(k) ?? "")]));
-  const { destinations: stops, destinationWaits } = readStops(formData);
-  const fail = (message: string, fieldErrors: Partial<Record<QuoteField, string>> = {}) =>
+  const fail = (message: string, fieldErrors: Partial<Record<QuoteField, string>> = {}, stops: string[] = []) =>
     ({ status: "error", message, fieldErrors, values: { ...values, stops: stops.join("\n") } }) as const;
 
   const contact = await getCorporateContact();
@@ -65,11 +65,12 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   });
   if (!rules) return fail(f.quoteServerError);
   const leadMinutes = leadMinutesFrom(rules);
-  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
-  const tooSoon =
-    noticeHours === 1 ? f.quoteTooSoonOne : interpolate(f.quoteTooSoon, { hours: noticeHours });
+  const tooSoon = leadTooSoonMessage(rules, f);
+  const minHours = minHoursFrom(rules);
+  const { destinations: stops, destinationWaits } = readStops(formData, rules.waitingMinutes);
+  const failWithStops = (message: string, fieldErrors: Partial<Record<QuoteField, string>> = {}) => fail(message, fieldErrors, stops);
 
-  const parsed = quoteSchema({ ...f, pickupTooSoon: tooSoon }, stops, leadMinutes).safeParse({
+  const parsed = quoteSchema({ ...f, pickupTooSoon: tooSoon }, stops, leadMinutes, minHours).safeParse({
     ...values,
     name: contact.name,
     email: contact.email,
@@ -79,16 +80,16 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   });
   if (parsed.success) {
     const chosen = [parsed.data.vehicle, ...(parsed.data.vehicles ?? []).map((car) => car.key)].filter((key): key is string => Boolean(key));
-    if ((await unknownFleetKeys(chosen)).length > 0) return fail(f.checkHighlighted);
+    if ((await unknownFleetKeys(chosen)).length > 0) return failWithStops(f.checkHighlighted);
   }
   if (!parsed.success) {
     const fieldErrors: Partial<Record<QuoteField, string>> = {};
     for (const issue of parsed.error.issues) fieldErrors[issue.path[0] as QuoteField] ??= issue.message;
-    return fail(f.checkHighlighted, fieldErrors);
+    return failWithStops(f.checkHighlighted, fieldErrors);
   }
   // A bespoke programme has its own form (it has an itinerary, not one journey)
   if (!(SERVICES as readonly string[]).includes(parsed.data.service) || parsed.data.service === "bespoke") {
-    return fail(f.checkHighlighted, { service: f.serviceRequired });
+    return failWithStops(f.checkHighlighted, { service: f.serviceRequired });
   }
 
   let created: QuoteRequest | undefined;
@@ -99,7 +100,7 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
       .select({ recent: count() })
       .from(q)
       .where(and(eq(q.corporateContactId, contact.id), eq(q.source, "portal"), gt(q.createdAt, minutesAgo(BOOKING_LIMIT.minutes))));
-    if (recent >= BOOKING_LIMIT.max) return fail(f.quoteRateLimited);
+    if (recent >= BOOKING_LIMIT.max) return failWithStops(f.quoteRateLimited);
 
     const fleet = allocationFor(parsed.data);
     const route = { destinations: stops.length > 0 ? stops : null, destinationWaits: stops.length > 0 ? destinationWaits : null };
@@ -126,11 +127,11 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
     created = request;
     createdIp = ipHash;
   } catch (err) {
-    if (err instanceof NoVehicleError) return fail(f.quoteNoVehicle);
+    if (err instanceof NoVehicleError) return failWithStops(f.quoteNoVehicle);
     console.error("[portal] booking failed", err);
-    return fail(f.quoteServerError);
+    return failWithStops(f.quoteServerError);
   }
-  if (!created) return fail(f.quoteServerError);
+  if (!created) return failWithStops(f.quoteServerError);
   try {
     created = await confirmIfAutomatic(created);
   } catch (err) {
@@ -300,6 +301,16 @@ export async function sendBookingMessage(_prev: PortalState, formData: FormData)
 
     const [request] = await db.select().from(q).where(eq(q.id, row.request_id)).limit(1);
     after(() => notifyTeamPartnerActivity({ request, partner: contact, kind: kind === "message" ? "message" : kind, body }));
+
+    if (kind === "cancel" && request?.pickupAt) {
+      const rules = await bookingRules().catch(() => null);
+      const hours = rules?.cancellationHours ?? 24;
+      const pickupWall = String(request.pickupAt).slice(0, 16).replace(" ", "T");
+      const free = isFreeCancellation(pickupWall, amsterdamWall(), hours);
+      const cancelNote = free ? interpolate(p.cancelFreeNote, { hours }) : interpolate(p.cancelFeeNote, { hours });
+      refresh();
+      return { status: "ok", notice: `${p.messageSent} ${cancelNote}` };
+    }
   } catch (err) {
     console.error("[portal] message failed", err);
     return error(c.serverError);

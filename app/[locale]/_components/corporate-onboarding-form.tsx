@@ -9,7 +9,7 @@ import type { CorporateState } from "@/lib/corporate/state";
 import { CONTACT_METHODS, CORPORATE_VEHICLES, DURATIONS, TRIP_TIMES } from "@/lib/corporate/validation";
 import type { Locale } from "@/lib/i18n/config";
 import { interpolate } from "@/lib/i18n/interpolate";
-import { MAX_STOPS, STOP_WAITS } from "@/lib/quotes/stops";
+import { MAX_STOPS, stopWaitOptions } from "@/lib/quotes/stops";
 import { capacityProblem, MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS, samePlace } from "./booking/trip";
 import { CompanyCombobox, type CompanySearchCopy } from "./company-combobox";
 import { Honeypot, Status, submitClass } from "./corporate-ui";
@@ -378,6 +378,7 @@ export function OnboardingForm({
   lookup,
   loginHref,
   dateTimeCopy,
+  waitingMinutes = 15,
 }: {
   locale: Locale;
   copy: OnboardingCopy;
@@ -385,7 +386,10 @@ export function OnboardingForm({
   lookup: { enabled: boolean; copy: CompanySearchCopy };
   loginHref: string;
   dateTimeCopy: DateTimeCopy;
+  /** Included waiting at pickup from Settings → Booking rules; drives stop wait options. */
+  waitingMinutes?: number;
 }) {
+  const waitChoices = stopWaitOptions(waitingMinutes);
   const [values, setValues] = useState<IntroValues>({
     company: "",
     companyNumber: "",
@@ -687,7 +691,7 @@ export function OnboardingForm({
                       onChange={(e) => patch({ stops: values.stops.map((s, j) => (j === i ? { ...s, wait: e.target.value } : s)) })}
                       className={`${cardControl} cursor-pointer sm:w-[168px] sm:shrink-0`}
                     >
-                      {STOP_WAITS.map((w) => (
+                      {waitChoices.map((w) => (
                         <option key={w} value={w}>
                           {w === 0 ? t.waitNone : interpolate(t.waitMinutes, { minutes: w })}
                         </option>

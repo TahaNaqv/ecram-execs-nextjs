@@ -4,7 +4,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { createPortal } from "react-dom";
 import { amsterdamParts, hour24From12, MIN_PICKUP_LEAD_MINUTES, validateNLBookingLeadTime } from "@/lib/time/amsterdam";
 
-const LEAD_ERROR = "Bookings must be placed at least 2 hours in advance (Netherlands time).";
+const LEAD_ERROR = "Bookings must be placed with enough notice (Netherlands time).";
 
 export type DateTimeCopy = Record<
   "placeholder" | "open" | "dialog" | "prevMonth" | "nextMonth" | "hour" | "minute" | "period" | "done" | "today" | "clear" | "selected",
@@ -337,11 +337,11 @@ export function DateTimeField({
   const minutes = Array.from({ length: 60 }, (_, i) => i);
   const period = to12(time.h).period;
   const hour12 = to12(time.h).h12;
-  // Callers cannot shrink the booking floor below two Netherlands hours.
-  const effectiveLead = Math.max(Number.isFinite(leadMinutes) ? leadMinutes : MIN_PICKUP_LEAD_MINUTES, MIN_PICKUP_LEAD_MINUTES);
+  // Lead comes from Admin Settings via the parent; fall back only when the prop is missing.
+  const effectiveLead = Number.isFinite(leadMinutes) && leadMinutes >= 0 ? leadMinutes : MIN_PICKUP_LEAD_MINUTES;
   /**
    * 12 AM is 00:00 and 11 AM is 11:00, judged against the Dutch clock on this click.
-   * An empty string means the selection is at least two hours ahead.
+   * An empty string means the selection meets the configured lead.
    */
   const calendarError = (() => {
     if (!day || !timeChosen.current) return "";

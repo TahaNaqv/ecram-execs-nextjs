@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { billableWaitMinutes } from "@/lib/booking/rules";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { carsToPrice } from "@/lib/pricing/booking";
 import { formatCents, hasHighRateExtras, legSpansDays, lineDay, priceBooking, VAT_RATE, vatByRate, type DayKind, type Price, type Segment } from "@/lib/pricing/rates";
@@ -20,7 +21,14 @@ export const dayLabel = (t: BookingCopy, day: DayKind) => (day === "sunday" ? t.
 export const tripWaitMinutes = (trip: Trip) => (trip.mode === "hourly" ? 0 : trip.stops.filter((s) => s.place.trim()).reduce((sum, s) => sum + s.wait, 0));
 
 /** The trip's price by the rate card, as the server will work it out (lib/pricing/quote.ts), from the drive time the review fetched. */
-export function tripPrice(trip: Trip, segment: Segment, driveSeconds: number | null, distanceMeters: number | null = null): (Price & { suggested: boolean }) | null {
+export function tripPrice(
+  trip: Trip,
+  segment: Segment,
+  driveSeconds: number | null,
+  distanceMeters: number | null = null,
+  includedWaitingMinutes = 15,
+  minHours = 2,
+): (Price & { suggested: boolean }) | null {
   if (!trip.at) return null;
   const { cars, suggested } = carsToPrice({ vehicles: trip.cars, vehicle: trip.vehicle, passengers: trip.pax, luggage: trip.bags });
   const hourly = trip.mode === "hourly";
@@ -30,7 +38,9 @@ export function tripPrice(trip: Trip, segment: Segment, driveSeconds: number | n
     hours: hourly && trip.hours !== "" ? trip.hours : null,
     driveSeconds: hourly ? null : driveSeconds,
     distanceMeters: hourly ? null : distanceMeters,
-    waitMinutes: hourly ? 0 : tripWaitMinutes(trip),
+    // Included pickup waiting from Settings is free; only the surplus is billed as hours.
+    waitMinutes: hourly ? 0 : billableWaitMinutes(tripWaitMinutes(trip), includedWaitingMinutes),
+    minHours,
     cars,
     suggested,
     extras: trip.extras,

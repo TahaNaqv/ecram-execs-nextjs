@@ -4,18 +4,41 @@ import { cacheLife, cacheTag } from "next/cache";
 import { db, schema } from "@/lib/db";
 import { DEFAULT_LEGAL } from "@/lib/legal/defaults";
 import { livePublished } from "@/lib/legal/documents";
-import { MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
+import {
+  DEFAULT_BOOKING_RULES,
+  type BookingRules,
+  billableWaitMinutes,
+  cancellationHoursFrom,
+  isFreeCancellation,
+  leadMinutesFrom,
+  leadTooSoonMessage,
+  minHoursFrom,
+  noticeHoursFrom,
+  waitingMinutesFrom,
+} from "@/lib/booking/rules";
 
-export type BookingRules = {
-  minNoticeHours: number;
-  waitingMinutes: number;
-  cancellationHours: number;
+export type { BookingRules };
+export {
+  DEFAULT_BOOKING_RULES,
+  billableWaitMinutes,
+  cancellationHoursFrom,
+  isFreeCancellation,
+  leadMinutesFrom,
+  leadTooSoonMessage,
+  minHoursFrom,
+  noticeHoursFrom,
+  waitingMinutesFrom,
 };
 
-const DEFAULTS: BookingRules = { minNoticeHours: 2, waitingMinutes: 15, cancellationHours: 24 };
+/**
+ * Cache tag cleared when Settings saves booking rules.
+ * Prefer this name (`booking-settings`) for new call sites; `booking-rules` stays as an alias for older tags.
+ */
+export const BOOKING_SETTINGS_TAG = "booking-settings";
+/** @deprecated Prefer {@link BOOKING_SETTINGS_TAG}. */
+export const BOOKING_RULES_TAG = BOOKING_SETTINGS_TAG;
 
-/** Cache tag cleared when Settings saves booking rules (desk/actions.ts). */
-export const BOOKING_RULES_TAG = "booking-rules";
+const DEFAULTS = DEFAULT_BOOKING_RULES;
 
 /**
  * Lead-time / waiting / cancellation rules from app_settings.
@@ -23,7 +46,7 @@ export const BOOKING_RULES_TAG = "booking-rules";
  */
 export async function bookingRules(): Promise<BookingRules> {
   "use cache";
-  cacheTag(BOOKING_RULES_TAG);
+  cacheTag(BOOKING_SETTINGS_TAG);
   try {
     const [row] = await db.select({ value: schema.appSettings.value }).from(schema.appSettings).where(eq(schema.appSettings.key, "booking_rules")).limit(1);
     const value = row?.value;
@@ -33,8 +56,17 @@ export async function bookingRules(): Promise<BookingRules> {
     }
     const raw = value as Partial<BookingRules>;
     cacheLife("hours");
+    const minNoticeHours = numberOr(raw.minNoticeHours, DEFAULTS.minNoticeHours);
+    // Older rows may omit minHours: derive from notice so Admin “Minimum notice” of 2 drives 2 h quotes.
+    const minHours =
+      raw.minHours !== undefined && raw.minHours !== null
+        ? numberOr(raw.minHours, DEFAULTS.minHours)
+        : minNoticeHours >= 1
+          ? minNoticeHours
+          : DEFAULTS.minHours;
     return {
-      minNoticeHours: numberOr(raw.minNoticeHours, DEFAULTS.minNoticeHours),
+      minNoticeHours,
+      minHours,
       waitingMinutes: numberOr(raw.waitingMinutes, DEFAULTS.waitingMinutes),
       cancellationHours: numberOr(raw.cancellationHours, DEFAULTS.cancellationHours),
     };
@@ -45,10 +77,8 @@ export async function bookingRules(): Promise<BookingRules> {
   }
 }
 
-/** Minutes of notice for calendars and Zod, from the hours setting (never below the 2-hour booking floor). */
-export function leadMinutesFrom(rules: BookingRules): number {
-  return Math.max(MIN_PICKUP_LEAD_MINUTES, Math.max(0, rules.minNoticeHours) * 60);
-}
+/** Alias for {@link bookingRules} — Admin Settings is the single source of truth. */
+export const getBookingSettings = bookingRules;
 
 function numberOr(value: unknown, fallback: number) {
   const n = Number(value);

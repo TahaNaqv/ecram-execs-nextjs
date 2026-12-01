@@ -248,6 +248,9 @@ export function BookingFlow({
   persistKey,
   leadMinutes = MIN_PICKUP_LEAD_MINUTES,
   leadError,
+  waitingMinutes = 15,
+  cancellationHours = 24,
+  minHours = MIN_HOURS,
 }: {
   payOnline?: boolean;
   payInNewTab?: boolean;
@@ -276,6 +279,9 @@ export function BookingFlow({
   persistKey: string;
   leadMinutes?: number;
   leadError?: string;
+  waitingMinutes?: number;
+  cancellationHours?: number;
+  minHours?: number;
 }) {
   const vehicles = offered.filter((v) => !v.expected);
   const soonCars = offered.filter((v) => v.expected);
@@ -450,6 +456,8 @@ export function BookingFlow({
               initial={draft}
               leadMinutes={leadMinutes}
               leadError={leadError}
+              waitingMinutes={waitingMinutes}
+              minHours={minHours}
               cancelHref={canCancelToCar ? undefined : cancelHref}
               onCancel={canCancelToCar ? handleCancelJourney : undefined}
               onTripChange={setDraft}
@@ -491,6 +499,8 @@ export function BookingFlow({
           vehicles={vehicles}
           soon={soonCars}
           copy={t}
+          waitingMinutes={waitingMinutes}
+          minHours={minHours}
           error={result.fieldErrors.vehicle}
           notice={carNotice}
           onDetails={setDetails}
@@ -587,6 +597,9 @@ export function BookingFlow({
           dateTimeCopy={dateTimeCopy}
           leadMinutes={leadMinutes}
           leadError={leadError}
+          waitingMinutes={waitingMinutes}
+          cancellationHours={cancellationHours}
+          minHours={minHours}
           onUpdateTrip={(next) => {
             setTrip(next);
             setDraft(next);
@@ -664,6 +677,8 @@ function CarStep({
   vehicles,
   soon,
   copy: t,
+  waitingMinutes = 15,
+  minHours = MIN_HOURS,
   error,
   notice,
   onDetails,
@@ -679,6 +694,8 @@ function CarStep({
   vehicles: OfferedVehicle[];
   soon: OfferedVehicle[];
   copy: BookingCopy;
+  waitingMinutes?: number;
+  minHours?: number;
   error?: string;
   notice?: string | null;
   onDetails: (v: FleetVehicle) => void;
@@ -734,7 +751,7 @@ function CarStep({
   const soloCars = cars.filter((car) => (car.seats ?? 0) >= trip.pax);
   const offeredCars = trip.pax > 7 && soloCars.length > 0 ? soloCars : cars;
   const recommendation = suggestVehicle(offeredCars.map((c) => c.vehicle), { pax: trip.pax, bags: trip.bags });
-  const days = trip.at ? hoursByDay(trip.at, trip.mode === "hourly" && trip.hours !== "" ? trip.hours : MIN_HOURS).map((part) => part.day) : [];
+  const days = trip.at ? hoursByDay(trip.at, trip.mode === "hourly" && trip.hours !== "" ? trip.hours : minHours).map((part) => part.day) : [];
   const split = days.length > 1;
 
   const rateOf = (key: string) =>
@@ -902,9 +919,10 @@ function CarStep({
     ? interpolate(inclusiveStep ? t.carRatesSplitIncluded : t.carRatesSplit, {
         days: days.map((day) => dayLabel(t, day)).join(t.carRatesAnd),
         fee: formatCents(SERVICE_FEE_CENTS, locale),
+        hours: minHours,
       })
     : days[0]
-      ? interpolate(inclusiveStep ? t.carRatesIncluded : t.carRates, { day: dayLabel(t, days[0]), fee: formatCents(SERVICE_FEE_CENTS, locale) })
+      ? interpolate(inclusiveStep ? t.carRatesIncluded : t.carRates, { day: dayLabel(t, days[0]), fee: formatCents(SERVICE_FEE_CENTS, locale), hours: minHours })
       : "";
 
   return (
@@ -1002,7 +1020,7 @@ function CarStep({
       <div className="sticky bottom-0 z-10 mt-8 box-border rounded-2xl border border-solid border-ink-150 bg-white/95 p-4 backdrop-blur sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <ul className="m-0 hidden list-none flex-wrap gap-x-5 gap-y-1.5 p-0 text-[13px] text-ink-700 md:flex">
-            {[t.includedElectric, t.includedArrivals, t.includedWaiting].map((item) => (
+            {[t.includedElectric, t.includedArrivals, interpolate(t.includedWaiting, { minutes: waitingMinutes })].map((item) => (
               <li key={item} className="flex items-center gap-2">
                 <Check />
                 {item}

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { HOURLY_DURATIONS, SERVICES } from "@/lib/quotes/constants";
+import { hourlyDurations, SERVICES } from "@/lib/quotes/constants";
+import { MIN_HOURS } from "@/lib/pricing/rates";
 import { capacityProblem, carsCapacityProblem, cleanCars, hasConsecutivePlaces, MAX_GROUP, MAX_GROUP_BAGS, MAX_PER_CAR, MAX_SMALL_BAGS } from "@/app/[locale]/_components/booking/trip";
 import { carsTowTrailer, normalizeVehicleKey } from "@/lib/fleet/vehicles";
 import { LOCALES } from "@/lib/i18n/config";
@@ -63,8 +64,14 @@ const countryCode = (message: string) =>
 // Only the id Google gives a place; the address text itself is kept in collection/destination
 const placeId = z.preprocess(blank, z.string().max(300).regex(/^[A-Za-z0-9_-]+$/).optional());
 
-export const quoteSchema = (t: QuoteMessages, stops: readonly string[] = [], leadMinutes = MIN_PICKUP_LEAD_MINUTES) =>
-  z.object({
+export const quoteSchema = (
+  t: QuoteMessages,
+  stops: readonly string[] = [],
+  leadMinutes = MIN_PICKUP_LEAD_MINUTES,
+  minHours = MIN_HOURS,
+) => {
+  const durations = hourlyDurations(minHours);
+  return z.object({
     collection: z.string().trim().min(1, t.collectionRequired).max(200, t.collectionTooLong),
     // Required unless the booking is hourly with a duration (checked below)
     destination: z.preprocess(blank, z.string().trim().max(200, t.destinationTooLong).optional()),
@@ -84,7 +91,7 @@ export const quoteSchema = (t: QuoteMessages, stops: readonly string[] = [], lea
       z.coerce
         .number()
         .int()
-        .refine((h) => (HOURLY_DURATIONS as readonly number[]).includes(h), t.durationRequired)
+        .refine((h) => durations.includes(h), t.durationRequired)
         .optional(),
     ),
     passengers: z.coerce.number().int().min(1).max(MAX_GROUP).optional(),
@@ -188,6 +195,7 @@ export const quoteSchema = (t: QuoteMessages, stops: readonly string[] = [], lea
     // A duration means something only for an hourly booking
     durationHours: rest.service === "hourly" ? durationHours : undefined,
   }));
+};
 
 export type QuoteInput = z.infer<ReturnType<typeof quoteSchema>>;
 /** Keys of the submitted form, which includes `phoneCountry` even though it is stored inside `phone`. */

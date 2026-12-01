@@ -11,14 +11,13 @@ import { allocationFor } from "@/lib/fleet/vehicles";
 import { browserMapKey, routeMapLinks, type RouteMapLinks } from "@/lib/fleet/map";
 import { visitor } from "@/lib/request-meta";
 import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
-import { bookingRules, currentTerms, leadMinutesFrom } from "@/lib/admin/booking-rules";
+import { bookingRules, currentTerms, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
 import { priceForRequest } from "@/lib/pricing/quote";
 import { createQuoteRequest, NoVehicleError } from "./create";
 import { confirmIfAutomatic, consentFromForm, markAnnounced, payAtBooking, planForNewBooking } from "@/lib/mollie/booking";
 import { guestPath } from "./guest-link";
 
 import { readStops } from "./stops";
-import { interpolate } from "@/lib/i18n/interpolate";
 import { quoteSchema, type QuoteField } from "./validation";
 
 /** The booking's private page, or nothing when the link cannot be made (no secret configured): the booking is in either way. */
@@ -75,9 +74,6 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
     values.hearAbout = "";
   }
   
-  // The stops on the way, each with the minutes to wait there (at most five; see lib/quotes/stops.ts)
-  const { destinations, destinationWaits } = readStops(formData);
-
   const attempt = prev.status === "error" ? prev.attempt + 1 : 1;
   const fail = (message: string, fieldErrors: Partial<Record<QuoteField, string>> = {}) =>
     ({ status: "error", message, fieldErrors, values, attempt }) as const;
@@ -87,21 +83,20 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
     return { status: "success", reference: "EE-RECEIVED", name: values.name };
   }
 
-  // Settings → Booking rules: minimum notice drives both the calendar and this check.
+  // Settings → Booking rules: lead time, included waiting (stop options), cancellation window.
   const rules = await bookingRules().catch((err) => {
     console.error("[quote] booking rules unavailable", err);
     return null;
   });
   if (!rules) return fail(t.quoteServerError);
   const leadMinutes = leadMinutesFrom(rules);
-  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
-  const tooSoon =
-    noticeHours === 1
-      ? t.quoteTooSoonOne
-      : interpolate(t.quoteTooSoon, { hours: noticeHours });
+  const tooSoon = leadTooSoonMessage(rules, t);
+  const minHours = minHoursFrom(rules);
+  // The stops on the way, each with the minutes to wait there (at most five; see lib/quotes/stops.ts)
+  const { destinations, destinationWaits } = readStops(formData, rules.waitingMinutes);
 
   const tripPurpose = String(formData.get("tripPurpose") ?? "");
-  const parsed = quoteSchema({ ...t, pickupTooSoon: tooSoon }, destinations, leadMinutes).safeParse({
+  const parsed = quoteSchema({ ...t, pickupTooSoon: tooSoon }, destinations, leadMinutes, minHours).safeParse({
     ...values,
     passengers: values.passengers || undefined,
     vehicle: values.vehicle || undefined,

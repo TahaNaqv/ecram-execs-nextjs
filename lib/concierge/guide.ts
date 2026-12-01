@@ -7,8 +7,9 @@ import { MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS } from "@/app/[locale]/_compon
 import { FLEET } from "@/lib/fleet/vehicles";
 import type { Dictionary } from "@/lib/i18n/types";
 import { siteConfig } from "@/lib/site-config";
-import { HOURLY_DURATIONS } from "@/lib/quotes/constants";
-import { MAX_STOPS, STOP_WAITS } from "@/lib/quotes/stops";
+import { hourlyDurations } from "@/lib/quotes/constants";
+import { minHoursFrom } from "@/lib/booking/rules";
+import { MAX_STOPS, stopWaitOptions } from "@/lib/quotes/stops";
 
 /** The cars by name, read from the fleet data so the concierge never lists a car the website does not show. */
 export const fleetNames = () => FLEET.map((vehicle) => vehicle.name).join(", ");
@@ -34,10 +35,14 @@ export function siteGuide(dict: Dictionary, rules?: BookingRules): string {
   const b = dict.booking;
   const p = dict.portal;
   const c = dict.corporatePartner;
-  const hours = `${HOURLY_DURATIONS[0]} to ${HOURLY_DURATIONS[HOURLY_DURATIONS.length - 1]}`;
-  const waits = STOP_WAITS.filter((minutes) => minutes > 0).join(", ");
-  const noticeHours = rules?.minNoticeHours ?? 2;
+  const minHours = rules ? minHoursFrom(rules) : 2;
+  const durationChoices = hourlyDurations(minHours);
+  const hours = `${durationChoices[0]} to ${durationChoices[durationChoices.length - 1]}`;
   const waitingMinutes = rules?.waitingMinutes ?? 15;
+  const waits = stopWaitOptions(waitingMinutes)
+    .filter((minutes) => minutes > 0)
+    .join(", ");
+  const noticeHours = rules?.minNoticeHours ?? 2;
   const cancellationHours = rules?.cancellationHours ?? 24;
   const noticeLine =
     noticeHours <= 0
@@ -80,10 +85,13 @@ You cannot look up, change or cancel a booking, see the status of a request, or 
  * How the concierge takes a booking in the chat. \`today\` is the date in the Netherlands, for turning "tomorrow at nine" into an
  * exact time. The button's name is the visitor's own language's, as the card shows it.
  */
-export function bookingByChat(dict: Dictionary, today: string): string {
+export function bookingByChat(dict: Dictionary, today: string, rules?: BookingRules): string {
+  const minHours = rules ? minHoursFrom(rules) : 2;
+  const durationChoices = hourlyDurations(minHours);
+  const hours = `${durationChoices[0]} to ${durationChoices[durationChoices.length - 1]}`;
   return `BOOKING BY CHAT
 A visitor can book a ride with you in this chat. ${mollieConfigured() ? "A booking here is a request: nothing is paid in this chat. After sending, the visitor pays the amount due at booking by card on their booking's page (the link under your reply), and a booking made 6 months or more ahead is then confirmed automatically; every other booking is confirmed by the team." : "A booking here is a request: nothing is confirmed and nothing is paid until the team confirms it."} You fill in the booking with the update_booking tool, and the visitor sends it with the ${quote(dict.conciergeSection.bookSend)} button that appears under the chat once it is complete. You never press that button yourself, and you must never say the request has been sent. When the visitor says yes, confirms, or asks you to send the card, tell them the card is below and to press ${quote(dict.conciergeSection.bookSend)}. Do not say that you cannot send the request.
-- Start when the visitor wants to book a ride. Ask for the details in a natural order, one or two at a time, never a long list: where from and where to (or, for a chauffeur by the hour, where from and for how many hours, ${HOURLY_DURATIONS[0]} to ${HOURLY_DURATIONS[HOURLY_DURATIONS.length - 1]}), the date and time, the number of guests, of large suitcases (none is a fine answer, but it must be asked; at most ${MAX_BAGS}, and the chosen car's boot has to hold them) and of small bags such as hand luggage or backpacks (at most ${MAX_SMALL_BAGS}; these ride in the cabin), then the visitor's full name, email address and mobile number (with the country code).
+- Start when the visitor wants to book a ride. Ask for the details in a natural order, one or two at a time, never a long list: where from and where to (or, for a chauffeur by the hour, where from and for how many hours, ${hours}), the date and time, the number of guests, of large suitcases (none is a fine answer, but it must be asked; at most ${MAX_BAGS}, and the chosen car's boot has to hold them) and of small bags such as hand luggage or backpacks (at most ${MAX_SMALL_BAGS}; these ride in the cabin), then the visitor's full name, email address and mobile number (with the country code).
 - Call update_booking as soon as the visitor gives or changes a detail, with only the fields that changed (null clears a field). Never fill in what was not said. Today is ${today}. Turn "tomorrow at nine" into an exact date and time in Netherlands time ("YYYY-MM-DDTHH:mm", 24-hour clock) and say the date and time back in words so the visitor can check it.
 - Whenever you ask for the pick-up date and time, call show_date_picker. The visitor then chooses in a calendar and time picker under your reply, and their choice arrives as their message and in the draft. Ask in one short sentence and do not ask them to type it, but accept a date and time they type in their own words.
 - Whenever you record a place, also record what it is in fromKind or toKind: "airport" for any airport (Schiphol, AMS, Rotterdam The Hague, Eindhoven, Brussels, or another), "aviation" for a private-aviation terminal, otherwise station, hotel or place. This decides the kind of trip and whether a flight number is kept.

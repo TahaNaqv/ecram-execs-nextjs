@@ -1,4 +1,5 @@
 import "server-only";
+import { billableWaitMinutes, bookingRules, DEFAULT_BOOKING_RULES, minHoursFrom, waitingMinutesFrom } from "@/lib/admin/booking-rules";
 import { cachedDriveEstimate } from "@/lib/fleet/estimate";
 import { carsToPrice } from "./booking";
 import { cleanExtras } from "./extras";
@@ -35,14 +36,18 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
   try {
     const hourly = b.service === "hourly" && Boolean(b.durationHours);
     const stops = (b.destinations ?? []).map(clean).filter(Boolean);
-    const [found, rates] = await Promise.all([
+    const [found, rates, rules] = await Promise.all([
       !hourly && b.collection && b.destination
         ? cachedDriveEstimate(clean(b.collection), clean(b.destination), stops).catch(() => null)
         : Promise.resolve(null),
       customRates(),
+      bookingRules().catch(() => null),
     ]);
-    // Each stop's wait, as the form sent them with the stops (blank stops are dropped with their waits)
-    const waitMinutes = hourly ? 0 : (b.destinationWaits ?? []).slice(0, stops.length).reduce((sum, w) => sum + (Number.isFinite(w) && w > 0 ? w : 0), 0);
+    // Each stop's wait, as the form sent them with the stops (blank stops are dropped with their waits).
+    // Included pickup waiting from Settings is free; only the surplus is billed as hours.
+    const stopWaits = hourly ? 0 : (b.destinationWaits ?? []).slice(0, stops.length).reduce((sum, w) => sum + (Number.isFinite(w) && w > 0 ? w : 0), 0);
+    const settings = rules ?? DEFAULT_BOOKING_RULES;
+    const waitMinutes = billableWaitMinutes(stopWaits, waitingMinutesFrom(settings));
     const { cars, suggested } = carsToPrice(b);
     return priceBooking({
       segment,
@@ -52,6 +57,7 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
       driveSeconds: found?.seconds ?? null,
       distanceMeters: found?.meters ?? null,
       waitMinutes,
+      minHours: minHoursFrom(settings),
       cars,
       suggested,
       extras: cleanExtras(b.extras),

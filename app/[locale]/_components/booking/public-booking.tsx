@@ -47,6 +47,12 @@ type Props = {
   /** Minutes of notice from Settings → Booking rules. */
   leadMinutes?: number;
   leadError?: string;
+  /** Included waiting at pickup (minutes) from Settings → Booking rules. */
+  waitingMinutes?: number;
+  /** Free-cancellation window (hours before pickup) from Settings → Booking rules. */
+  cancellationHours?: number;
+  /** Minimum billed / hourly duration from Settings → Booking rules. */
+  minHours?: number;
 };
 
 /**
@@ -62,7 +68,7 @@ export function PublicBooking(props: Props) {
   return <Run key={`${search}#${round}`} search={search} onAgain={() => setRound((r) => r + 1)} {...props} />;
 }
 
-function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, privacyHref, homeHref, payOnline, leadMinutes, leadError }: Props & { search: string; onAgain: () => void }) {
+function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, privacyHref, homeHref, payOnline, leadMinutes, leadError, waitingMinutes, cancellationHours, minHours }: Props & { search: string; onAgain: () => void }) {
   const router = useRouter();
   const [state, action, pending] = useActionState<QuoteFormState, FormData>(submitQuote, { status: "idle" });
   const trip = useMemo(() => tripFromParams(new URLSearchParams(search)), [search]);
@@ -175,6 +181,9 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
       cancelHref={homeHref}
       leadMinutes={leadMinutes}
       leadError={leadError}
+      waitingMinutes={waitingMinutes}
+      cancellationHours={cancellationHours}
+      minHours={minHours}
     />
   );
 }

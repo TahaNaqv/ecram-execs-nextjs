@@ -9,8 +9,9 @@ import { cleanPhoneInput } from "@/lib/phone";
 import { plain } from "./plain";
 import { PLACE_KINDS, type PlaceKind } from "@/lib/places/types";
 import { cleanExtras, extrasLine, TRAILER_KEY, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
-import { COUNTRY_CODES, HOURLY_DURATIONS } from "@/lib/quotes/constants";
+import { COUNTRY_CODES, hourlyDurations } from "@/lib/quotes/constants";
 import { MAX_STOPS, asWait } from "@/lib/quotes/stops";
+import { MIN_HOURS } from "@/lib/pricing/rates";
 import { amsterdamNow, quoteSchema, type QuoteMessages } from "@/lib/quotes/validation";
 
 /**
@@ -82,7 +83,7 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
   },
   hours: (v) => {
     const h = whole(1, 24)(v);
-    return h !== undefined && (HOURLY_DURATIONS as readonly number[]).includes(h) ? h : undefined;
+    return h !== undefined && hourlyDurations(1).includes(h) ? h : undefined;
   },
   at: (v) => (typeof v === "string" && WALL_CLOCK.test(v.trim()) ? v.trim() : undefined),
   // Never kept (see applyPatch): the client takes no return journeys
@@ -300,6 +301,7 @@ export function assess(
   unavailable: ReadonlySet<string> = new Set(),
   names?: ExtraNames,
   leadMinutes?: number,
+  minHours = MIN_HOURS,
 ): Assessment {
   const mode = draft.mode ?? "oneway";
   const missing: DraftKey[] = [];
@@ -340,7 +342,7 @@ export function assess(
   // not given yet is "missing", which the model asks for in its own way.
   const values: Record<string, unknown> = {};
   for (const [k, v] of form) values[k] = v;
-  const parsed = quoteSchema(messages, (draft.stops ?? []).map((stop) => stop.place), leadMinutes).safeParse({
+  const parsed = quoteSchema(messages, (draft.stops ?? []).map((stop) => stop.place), leadMinutes, minHours).safeParse({
     ...values,
     passengers: values.passengers || undefined,
     vehicle: values.vehicle || undefined,

@@ -9,6 +9,7 @@ import { confirmToClient, notifyNewQuote } from "@/lib/email";
 import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
 import { withinLimit } from "@/lib/rate-limit";
 import { isUniqueViolation, makeReference, visitor } from "@/lib/request-meta";
+import { bookingRules } from "@/lib/admin/booking-rules";
 import { priceForRequest } from "@/lib/pricing/quote";
 import { invoiceTerms } from "@/lib/payments/schedule";
 import { readStops } from "@/lib/quotes/stops";
@@ -204,7 +205,6 @@ export async function submitOnboarding(_prev: CorporateState, formData: FormData
     "notes", "locale",
   ] as const;
   const values: Record<string, string> = Object.fromEntries(fields.map((k) => [k, String(formData.get(k) ?? "")]));
-  const stops = readStops(formData);
   const fail = (message: string, fieldErrors: Partial<Record<OnboardingField, string>> = {}) =>
     ({ status: "error", message, fieldErrors, values }) as const;
 
@@ -213,6 +213,9 @@ export async function submitOnboarding(_prev: CorporateState, formData: FormData
   if (!contact) return { status: "locked", message: c.sessionExpired };
 
   if (String(formData.get("company_website") ?? "") !== "") return { status: "success", reference: "EE-RECEIVED", name: contact.name };
+
+  const rules = await bookingRules().catch(() => null);
+  const stops = readStops(formData, rules?.waitingMinutes ?? 15);
 
   const parsed = onboardingSchema(f, c).safeParse({
     ...values,

@@ -12,7 +12,7 @@ import { AddressField } from "@/app/[locale]/_components/booking/address-field";
 import type { BookingCopy } from "@/app/[locale]/_components/booking/copy";
 import { GuestsPicker } from "@/app/[locale]/_components/booking/guests-picker";
 import { capacityProblem, MAX_GROUP, MAX_GROUP_BAGS, samePlace } from "@/app/[locale]/_components/booking/trip";
-import { STOP_WAITS } from "@/lib/quotes/stops";
+import { stopWaitOptions } from "@/lib/quotes/stops";
 import { createBookingForPartner, type NewBookingState } from "./actions";
 
 type RoutePoint = { place: string; wait: number };
@@ -65,7 +65,8 @@ const OPENED_KEY = "ee-admin-booking-opened";
 /** The team's own booking form: for the phone and email bookings that should still show up in a partner's portal. */
 const emptyGuests = { pax: 1, bags: 0, small: 0, set: false };
 
-export function NewBookingForm({ partners, services, statuses, vehicles, copy, locale, dateTimeCopy, guests: guestCopy }: { partners: Option[]; services: Option[]; statuses: Option[]; vehicles: Option[]; copy: Copy; locale: string; dateTimeCopy: DateTimeCopy; guests: BookingCopy }) {
+export function NewBookingForm({ partners, services, statuses, vehicles, copy, locale, dateTimeCopy, guests: guestCopy, waitingMinutes = 15 }: { partners: Option[]; services: Option[]; statuses: Option[]; vehicles: Option[]; copy: Copy; locale: string; dateTimeCopy: DateTimeCopy; guests: BookingCopy; waitingMinutes?: number }) {
+  const waitChoices = stopWaitOptions(waitingMinutes);
   const router = useRouter();
   const [state, action, pending] = useActionState<NewBookingState, FormData>(createBookingForPartner, {});
   const opened = useRef<string | null>(null);
@@ -231,7 +232,7 @@ export function NewBookingForm({ partners, services, statuses, vehicles, copy, l
                     onChange={(event) => updateDestination(index, { wait: Number(event.target.value) })}
                     className="h-10 w-full shrink-0 cursor-pointer rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 shadow-card outline-none transition hover:border-zinc-300 focus:border-zinc-900 focus:ring-4 focus:ring-zinc-900/5 sm:w-[11.5rem]"
                   >
-                    {STOP_WAITS.map((minutes) => (
+                    {waitChoices.map((minutes) => (
                       <option key={minutes} value={minutes}>
                         {minutes === 0 ? guestCopy.waitNone : interpolate(guestCopy.waitMinutes, { minutes })}
                       </option>

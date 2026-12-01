@@ -6,8 +6,9 @@ import { useSearchParams } from "next/navigation";
 import { Fragment, useId, useState, useEffect, useRef, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { DateTimeField, type DateTimeCopy } from "@/components/date-time-field";
 import { interpolate } from "@/lib/i18n/interpolate";
-import { HOURLY_DURATIONS } from "@/lib/quotes/constants";
-import { MAX_STOPS, STOP_WAITS } from "@/lib/quotes/stops";
+import { hourlyDurations } from "@/lib/quotes/constants";
+import { MAX_STOPS, stopWaitOptions } from "@/lib/quotes/stops";
+import { MIN_HOURS } from "@/lib/pricing/rates";
 import { AddressField } from "./address-field";
 import { netherlandsNow, type BookingCopy, type TripMessages } from "./copy";
 import { amsterdamWallOffset, isBeforeLead, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
@@ -81,6 +82,8 @@ export function JourneyBar({
   onCancel,
   leadMinutes = MIN_PICKUP_LEAD_MINUTES,
   leadError,
+  waitingMinutes = 15,
+  minHours = MIN_HOURS,
 }: {
   locale: string;
   copy: BookingCopy;
@@ -102,7 +105,13 @@ export function JourneyBar({
   leadMinutes?: number;
   /** Calendar footer when a chosen time is inside the lead window. */
   leadError?: string;
+  /** Included waiting at pickup from Settings → Booking rules; drives stop wait options. */
+  waitingMinutes?: number;
+  /** Minimum billed / hourly duration from Settings → Booking rules. */
+  minHours?: number;
 }) {
+  const waitChoices = stopWaitOptions(waitingMinutes);
+  const hourChoices = hourlyDurations(minHours);
   const uid = useId();
   const ids = { from: `${uid}-from`, to: `${uid}-to`, hours: `${uid}-hours`, at: `${uid}-at`, guests: `${uid}-guests`, guestsLabel: `${uid}-guests-label`, flight: `${uid}-flight`, error: `${uid}-error` };
   const [trip, setTrip] = useState<Trip>(initial ?? emptyTrip());
@@ -458,7 +467,7 @@ export function JourneyBar({
                   aria-label={t.duration}
                   className="absolute top-full left-0 z-50 mt-2 box-border max-h-60 w-full max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-solid border-[#c5d4ff] bg-[#ffffff] p-1 text-[#10224f] shadow-lg [color-scheme:light]"
                 >
-                  {HOURLY_DURATIONS.map((h) => {
+                  {hourChoices.map((h) => {
                     const selected = trip.hours === h;
                     return (
                       <li key={h}>
@@ -577,7 +586,7 @@ export function JourneyBar({
                 aria-label={interpolate(t.stopWaitLabel, { number: i + 1 })}
                 className="absolute top-full left-0 z-50 mt-1 box-border max-h-60 w-full min-w-0 max-w-[calc(100vw-2rem)] list-none overflow-y-auto rounded-xl border border-solid border-[#c5d4ff] bg-[#ffffff] p-1 text-[#10224f] shadow-lg [color-scheme:light] sm:left-auto sm:right-0 sm:w-auto sm:min-w-[148px]"
               >
-                {STOP_WAITS.map((w) => {
+                {waitChoices.map((w) => {
                   const selected = stop.wait === w;
                   return (
                     <li key={w}>

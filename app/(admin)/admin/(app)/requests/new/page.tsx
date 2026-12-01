@@ -6,6 +6,7 @@ import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { FLEET, vehicleModel } from "@/lib/fleet/vehicles";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
+import { bookingRules } from "@/lib/admin/booking-rules";
 import { ACTIVE_STATUSES } from "@/lib/quotes/constants";
 import { asc, isNotNull } from "drizzle-orm";
 import { ArrowLeftIcon } from "../../../_components/icons";
@@ -29,7 +30,7 @@ async function Back() {
 
 async function Form() {
   const sessionAdmin = await requireAdmin();
-  const [d, partners, dbVehicles] = await Promise.all([
+  const [d, partners, dbVehicles, rules] = await Promise.all([
     adminDictionary(),
     db
       .select({ id: schema.corporateContacts.id, name: schema.corporateContacts.name, companyName: schema.corporateContacts.companyName, email: schema.corporateContacts.email })
@@ -38,6 +39,7 @@ async function Form() {
       .orderBy(asc(schema.corporateContacts.name))
       .limit(500),
     db.select().from(schema.vehicles).catch(() => []),
+    bookingRules().catch(() => null),
   ]);
   const t = d.admin.newBooking;
   // The vehicles in the table (so the team sees which are switched off), limited to the ones a booking can be saved with:
@@ -64,6 +66,7 @@ async function Form() {
         locale={sessionAdmin.locale}
         dateTimeCopy={d.dateTimePicker}
         guests={d.booking}
+        waitingMinutes={rules?.waitingMinutes ?? 15}
       />
     </Card>
   );

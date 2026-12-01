@@ -75,17 +75,17 @@ export function isPastWall(value: string, nowWallClock: string, graceMinutes = P
  * True when `value` is sooner than the minimum lead ahead of the Netherlands clock
  * (`diffMinutes < leadMinutes`), including a time that has already passed.
  * Both sides are whole minutes of Europe/Amsterdam wall time (seconds dropped).
- * Callers cannot shrink the floor below {@link MIN_PICKUP_LEAD_MINUTES}; a larger notice is kept.
+ * `leadMinutes` comes from Admin Settings (via {@link leadMinutesFrom}); the default is only a fallback.
  */
 export function isBeforeLead(value: string, nowWallClock: string, leadMinutes = MIN_PICKUP_LEAD_MINUTES): boolean {
   const at = wallMinutes(value);
   const now = wallMinutes(nowWallClock);
   if (at === null || now === null) return false;
-  const lead = Math.max(Number.isFinite(leadMinutes) ? leadMinutes : MIN_PICKUP_LEAD_MINUTES, MIN_PICKUP_LEAD_MINUTES);
+  const lead = Number.isFinite(leadMinutes) && leadMinutes >= 0 ? leadMinutes : MIN_PICKUP_LEAD_MINUTES;
   return at - now < lead;
 }
 
-const LEAD_MESSAGE = "Bookings must be placed at least 2 hours in advance (Netherlands time).";
+const LEAD_MESSAGE = "Bookings must be placed with enough notice (Netherlands time).";
 
 /**
  * 12-hour clock to 24-hour. 12 AM is midnight (00), 12 PM is noon (12), 11 AM stays 11, 11 PM is 23.
@@ -117,7 +117,7 @@ function civilDay(selectedDate: Date | string | CivilDay): CivilDay | null {
 }
 
 /**
- * Whether a 12-hour Netherlands wall time is at least two hours ahead of the Dutch clock.
+ * Whether a 12-hour Netherlands wall time is far enough ahead of the Dutch clock for the given lead.
  * Both sides are civil times in Europe/Amsterdam. They are not parsed with `new Date(localeString)`,
  * which would read the text in the visitor's own zone and shift 11 AM relative to 12 AM.
  */
@@ -136,7 +136,7 @@ export function validateNLBookingLeadTime(
     return { isValid: true, errorMessage: "" };
   }
   const value = `${pad(day.y)}-${pad(day.m)}-${pad(day.d)}T${pad(h)}:${pad(m)}`;
-  const lead = Math.max(Number.isFinite(leadMinutes) ? leadMinutes : MIN_PICKUP_LEAD_MINUTES, MIN_PICKUP_LEAD_MINUTES);
+  const lead = Number.isFinite(leadMinutes) && leadMinutes >= 0 ? leadMinutes : MIN_PICKUP_LEAD_MINUTES;
   if (isBeforeLead(value, nowWallClock, lead)) {
     return { isValid: false, errorMessage: LEAD_MESSAGE };
   }

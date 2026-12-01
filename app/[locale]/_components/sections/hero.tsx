@@ -1,9 +1,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
-import { bookingRules, leadMinutesFrom } from "@/lib/admin/booking-rules";
+import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
 import { currentLocale, getDict } from "@/lib/i18n/get-dictionary";
-import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { HeroJourneyBar, JourneyBar } from "../booking/journey-bar";
 import { AskConciergeLink } from "../concierge-launcher";
@@ -11,11 +10,8 @@ import { AskConciergeLink } from "../concierge-launcher";
 export async function Hero() {
   const [locale, d, rules] = await Promise.all([currentLocale(), getDict(), bookingRules()]);
   const leadMinutes = leadMinutesFrom(rules);
-  const noticeHours = Math.max(2, Math.round(leadMinutes / 60));
-  const leadError =
-    noticeHours === 1
-      ? d.forms.quoteTooSoonOne
-      : interpolate(d.forms.quoteTooSoon, { hours: noticeHours });
+  const leadError = leadTooSoonMessage(rules, d.forms);
+  const minHours = minHoursFrom(rules);
   // The background is clipped on its own. The section is not, so the booking calendar can sit above the floating buttons.
   return (
     <section className="keep-navy relative flex min-w-0 flex-col justify-center md:min-h-[720px] xl:min-h-[860px]" id="top">
@@ -54,6 +50,8 @@ export async function Hero() {
                 action={localizedPath("/book", locale)}
                 leadMinutes={leadMinutes}
                 leadError={leadError}
+                waitingMinutes={rules.waitingMinutes}
+                minHours={minHours}
               />
             }
           >
@@ -66,6 +64,8 @@ export async function Hero() {
               action={localizedPath("/book", locale)}
               leadMinutes={leadMinutes}
               leadError={leadError}
+              waitingMinutes={rules.waitingMinutes}
+              minHours={minHours}
             />
           </Suspense>
         </div>

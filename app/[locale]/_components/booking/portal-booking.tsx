@@ -53,6 +53,9 @@ export function PortalBooking({
   payOnline = false,
   leadMinutes,
   leadError,
+  waitingMinutes,
+  cancellationHours,
+  minHours,
 }: {
   /** Online payment is on: the booking is paid at booking */
   payOnline?: boolean;
@@ -73,6 +76,9 @@ export function PortalBooking({
   loginLabel: string;
   leadMinutes?: number;
   leadError?: string;
+  waitingMinutes?: number;
+  cancellationHours?: number;
+  minHours?: number;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -165,6 +171,9 @@ export function PortalBooking({
         payOnline={payOnline}
         leadMinutes={leadMinutes}
         leadError={leadError}
+        waitingMinutes={waitingMinutes}
+        cancellationHours={cancellationHours}
+        minHours={minHours}
         lockedNotice={
           locked ? (
             <Link href={loginHref} className="flex h-[52px] flex-1 items-center justify-center rounded-xl bg-ink-950 px-7 text-[14px] font-semibold text-white no-underline hover:bg-ink-800 sm:flex-none">

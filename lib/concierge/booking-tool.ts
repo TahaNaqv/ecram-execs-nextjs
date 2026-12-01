@@ -1,8 +1,16 @@
 import { VEHICLE_CHOICES } from "@/lib/fleet/vehicles";
 import { CHOCOLATE_OPTIONS, IN_CAR_EXTRA_KEYS, MAX_PER_EXTRA } from "@/lib/pricing/extras";
 import { PLACE_KINDS } from "@/lib/places/types";
-import { HOURLY_DURATIONS } from "@/lib/quotes/constants";
-import { MAX_STOPS, STOP_WAITS } from "@/lib/quotes/stops";
+import { hourlyDurations } from "@/lib/quotes/constants";
+
+/** Union of common minimums so the model can send any Settings-backed duration. */
+const TOOL_HOURLY_DURATIONS = [...new Set([...hourlyDurations(1), ...hourlyDurations(2), ...hourlyDurations(4)])].sort((a, b) => a - b);
+import { MAX_STOPS, MAX_STOP_WAIT, stopWaitOptions } from "@/lib/quotes/stops";
+
+/** All wait values the model may send: union of common included settings and longer tiers. */
+const TOOL_STOP_WAITS = [
+  ...new Set([0, 5, 10, 15, 20, 25, ...stopWaitOptions(15), ...stopWaitOptions(20), ...stopWaitOptions(30), MAX_STOP_WAIT]),
+].sort((a, b) => a - b);
 
 const text = (description: string) => ({ type: ["string", "null"], description });
 const whole = (description: string) => ({ type: ["integer", "null"], description });
@@ -34,10 +42,10 @@ export const BOOKING_TOOL = {
           type: "object",
           additionalProperties: false,
           required: ["place"],
-          properties: { place: { type: "string" }, wait: { type: "integer", enum: [...STOP_WAITS] } },
+          properties: { place: { type: "string" }, wait: { type: "integer", enum: TOOL_STOP_WAITS } },
         },
       },
-      hours: { type: ["integer", "null"], enum: [...HOURLY_DURATIONS, null], description: "Hours booked, for an hourly booking" },
+      hours: { type: ["integer", "null"], enum: [...TOOL_HOURLY_DURATIONS, null], description: "Hours booked, for an hourly booking" },
       at: text('Pick-up date and time as "YYYY-MM-DDTHH:mm", 24-hour clock, Netherlands time'),
       ret: text('Return journey pick-up as "YYYY-MM-DDTHH:mm", Netherlands time; null for no return'),
       passengers: whole("Number of passengers including the visitor"),
