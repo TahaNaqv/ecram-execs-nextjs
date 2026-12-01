@@ -27,6 +27,7 @@ import {
   displayHourly,
   formatCents,
 } from "@/lib/pricing/rates";
+import { EXTRAS, IN_CAR_EXTRA_KEYS, extraName, type ExtraNames } from "@/lib/pricing/extras";
 import { quoteDraft, type ChatQuote } from "@/lib/concierge/price";
 import {
   asksAboutPrice,
@@ -76,28 +77,17 @@ const ADDON_QUERY =
 
 /**
  * Plain-text add-on catalogue with prices for the system prompt.
- * NOTE: adjust the field names below to match the real shape of dict.addOns.
+ * Names come from the dictionary; unit prices and VAT from lib/pricing/extras.ts
+ * (same catalogue the booking flow and quote engine use — never invent figures).
  */
-function addOnCatalog(addOns: unknown, locale: string): string {
-  const items = Array.isArray(addOns)
-    ? addOns
-    : Object.values((addOns ?? {}) as Record<string, unknown>);
-
-  const lines = items
-    .map((raw) => {
-      const item = raw as Record<string, unknown>;
-      const name = item?.name ?? item?.title ?? item?.label;
-      const cents = item?.priceCents ?? item?.price;
-      if (typeof name !== "string") return null;
-      return typeof cents === "number"
-        ? `- ${name}: ${formatCents(cents, locale)}`
-        : typeof cents === "string"
-          ? `- ${name}: ${cents}`
-          : `- ${name}`;
-    })
-    .filter(Boolean);
-
-  return lines.join("\n");
+function addOnCatalog(names: ExtraNames, locale: string): string {
+  const vatPct = (rate: number) => `${Math.round(rate * 100)}%`;
+  return IN_CAR_EXTRA_KEYS.map((key) => {
+    const spec = EXTRAS[key];
+    const label = extraName(names, { key });
+    const price = formatCents(spec.unit, locale);
+    return `- ${label}: ${price} before ${vatPct(spec.vatRate)} VAT`;
+  }).join("\n");
 }
 
 type Turn = {
@@ -715,6 +705,7 @@ ANSWER THE QUESTION ASKED:
 
 ADD-ONS (answer from this list, with prices, whenever asked):
 ${addOnCatalog(dict.addOns, locale)}
+
 Up to 5 of each. When the visitor asks about add-ons, extras or their prices, state the prices in one short sentence; the full scrollable add-on list with prices is displayed under your reply automatically, so do not read out the whole list in words. Then ask for the journey so the booking can be completed.
 
 LISTS AND PROCESSES:
