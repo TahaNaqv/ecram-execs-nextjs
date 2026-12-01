@@ -67,8 +67,11 @@ const KM_PER_HOUR: Record<VehicleKey, number> = {
 /** Euro cents per kilometre beyond the allowance, the same for every car. */
 const EXTRA_KM_RATE: Record<Segment, number> = { corporate: 150, public: 175 };
 
-/** The fewest hours a booking is billed for: a 45-minute ride is billed as four hours (the client, 27 Nov 2026; it was two). */
-export const MIN_HOURS = 4;
+/**
+ * Fallback fewest hours a booking is billed for when Settings are unavailable.
+ * Live value comes from Admin → Booking rules (`minHours` / notice hours) via {@link billedHours} / {@link priceBooking}.
+ */
+export const MIN_HOURS = 2;
 /** Dutch VAT on passenger transport (the low rate), on the rides. */
 export const VAT_RATE = 0.09;
 /** Added once to every booking, after the rides' VAT, as the client's rate card works it out. */
@@ -137,14 +140,27 @@ export function displayHourly(key: string, segment: Segment, day: DayKind): numb
 }
 
 /**
- * Whole hours billed for one leg, at least `MIN_HOURS`. An hourly booking is billed for the hours booked. A transfer is
- * billed for the drive Google expects (without traffic) plus the chauffeur's waits at the stops, rounded up to the hour:
- * waiting is time on the clock, with no charge of its own. Null when a transfer's drive is not known.
+ * Whole hours billed for one leg, at least `minHours` (Settings → Booking rules). An hourly booking is billed for the
+ * hours booked. A transfer is billed for the drive Google expects (without traffic) plus the chauffeur's waits at the
+ * stops, rounded up to the hour: waiting is time on the clock, with no charge of its own. Null when a transfer's drive
+ * is not known.
  */
-export function billedHours(leg: { hours?: number | null; driveSeconds?: number | null; waitMinutes?: number }): number | null {
-  if (leg.hours && leg.hours > 0) return Math.max(MIN_HOURS, Math.ceil(leg.hours));
+export function billedHours(
+  leg: { hours?: number | null; driveSeconds?: number | null; waitMinutes?: number },
+  minHours = MIN_HOURS,
+): number | null {
+  const floor = Number.isFinite(minHours) && minHours >= 1 ? Math.ceil(minHours) : MIN_HOURS;
+  // Compare in whole minutes so a duration short of the full minimum (e.g. 3 h 59 m vs 4 h)
+  // never counts as having met the floor via hour-level rounding alone; partial hours above
+  // the floor still round up for billing.
+  const billFromMinutes = (minutes: number) => {
+    const minMinutes = floor * 60;
+    if (!(minutes >= minMinutes)) return floor;
+    return Math.ceil(minutes / 60);
+  };
+  if (leg.hours && leg.hours > 0) return billFromMinutes(Number(leg.hours) * 60);
   if (!leg.driveSeconds || !Number.isFinite(leg.driveSeconds) || leg.driveSeconds <= 0) return null;
-  return Math.max(MIN_HOURS, Math.ceil((leg.driveSeconds / 60 + (leg.waitMinutes ?? 0)) / 60));
+  return billFromMinutes(leg.driveSeconds / 60 + (leg.waitMinutes ?? 0));
 }
 
 /**
@@ -222,13 +238,16 @@ export type PriceInput = {
   suggested?: boolean;
   /** The add-ons chosen */
   extras?: ExtraPick[];
+  /** Minimum billed hours from Settings → Booking rules (defaults to {@link MIN_HOURS}). */
+  minHours?: number;
 };
 
 /** The price of a booking by the rate card; null when it cannot be priced (no date, or no car the card lists). */
 export function priceBooking(input: PriceInput): Price | null {
-  const timed = billedHours({ hours: input.hours, driveSeconds: input.driveSeconds, waitMinutes: input.waitMinutes });
+  const floor = Number.isFinite(input.minHours) && (input.minHours as number) >= 1 ? Math.ceil(input.minHours as number) : MIN_HOURS;
+  const timed = billedHours({ hours: input.hours, driveSeconds: input.driveSeconds, waitMinutes: input.waitMinutes }, floor);
   // Not timed: the least it can be, the waits alone (and never under the minimum)
-  const hours = timed ?? Math.max(MIN_HOURS, Math.ceil((input.waitMinutes ?? 0) / 60));
+  const hours = timed ?? Math.max(floor, Math.ceil((input.waitMinutes ?? 0) / 60));
   // A transfer drives a known distance; each car's hours include some of it, and the rest is paid by the kilometre. The
   // return journey drives it again. An hourly booking's distance is only known once it is done.
   const hourly = Boolean(input.hours && input.hours > 0);

@@ -1,6 +1,16 @@
 import { expect, test } from "@playwright/test";
 import en from "../../lib/i18n/dictionaries/en.json";
 import {
+  billableWaitMinutes,
+  isFreeCancellation,
+  leadMinutesFrom,
+  leadTooSoonMessage,
+  minHoursFrom,
+  type BookingRules,
+} from "../../lib/booking/rules";
+import { hourlyDurations } from "../../lib/quotes/constants";
+import { stopWaitOptions } from "../../lib/quotes/stops";
+import {
   amsterdamParts,
   amsterdamWallOffset,
   hour24From12,
@@ -10,7 +20,7 @@ import {
 } from "../../lib/time/amsterdam";
 
 /**
- * Netherlands 2-hour pick-up lead: pure wall-clock checks (no browser UI).
+ * Netherlands lead-time helpers and Admin Settings wiring (pure checks; one UI smoke test).
  * `now` is fixed civil text so the suite does not depend on the machine clock.
  */
 const NOW = "2026-06-15T11:00";
@@ -30,8 +40,20 @@ const parts12 = (offsetMinutes: number, base = NOW) => {
   return { day: wall.slice(0, 10), hour, minute, period, wall };
 };
 
-test("MIN_PICKUP_LEAD_MINUTES is two hours", () => {
-  expect(MIN_PICKUP_LEAD_MINUTES).toBe(120);
+const settings = (partial: Partial<BookingRules> = {}): BookingRules => ({
+  minNoticeHours: 2,
+  minHours: 2,
+  waitingMinutes: 15,
+  cancellationHours: 24,
+  ...partial,
+});
+
+test("leadMinutesFrom follows Admin Settings without a hardcoded floor", () => {
+  expect(leadMinutesFrom(settings({ minNoticeHours: 0 }))).toBe(0);
+  expect(leadMinutesFrom(settings({ minNoticeHours: 1 }))).toBe(60);
+  expect(leadMinutesFrom(settings({ minNoticeHours: 2 }))).toBe(120);
+  expect(leadMinutesFrom(settings({ minNoticeHours: 4 }))).toBe(240);
+  expect(MIN_PICKUP_LEAD_MINUTES).toBe(120); // fallback default only
 });
 
 test("hour24From12 maps 12 AM / 12 PM and ordinary hours", () => {
@@ -53,7 +75,7 @@ test("past times are before lead", () => {
   expect(isBeforeLead("2026-06-14T23:59", NOW)).toBe(true);
 });
 
-test("1–119 minutes ahead are before lead; 120+ are allowed", () => {
+test("default 120-minute lead: 1–119 blocked; 120+ allowed", () => {
   for (const minutes of [1, 30, 60, 90, 119]) {
     expect(isBeforeLead(wallFrom(minutes), NOW), `+${minutes}m`).toBe(true);
   }
@@ -62,12 +84,16 @@ test("1–119 minutes ahead are before lead; 120+ are allowed", () => {
   }
 });
 
-test("callers cannot shrink leadMinutes below 120", () => {
-  expect(isBeforeLead(wallFrom(60), NOW, 60)).toBe(true);
-  expect(isBeforeLead(wallFrom(119), NOW, 60)).toBe(true);
-  expect(isBeforeLead(wallFrom(120), NOW, 60)).toBe(false);
+test("isBeforeLead honours a smaller or larger admin leadMinutes", () => {
+  expect(isBeforeLead(wallFrom(60), NOW, 60)).toBe(false);
+  expect(isBeforeLead(wallFrom(59), NOW, 60)).toBe(true);
   expect(isBeforeLead(wallFrom(180), NOW, 180)).toBe(false);
   expect(isBeforeLead(wallFrom(179), NOW, 180)).toBe(true);
+  // 4-hour minimum: 3 h 59 m must stay blocked (minute precision, not hour rounding).
+  expect(isBeforeLead(wallFrom(239), NOW, 240)).toBe(true);
+  expect(isBeforeLead(wallFrom(240), NOW, 240)).toBe(false);
+  expect(isBeforeLead(wallFrom(0), NOW, 0)).toBe(false);
+  expect(isBeforeLead(wallFrom(-1), NOW, 0)).toBe(true);
 });
 
 test("validateNLBookingLeadTime matches isBeforeLead for 12-hour selections", () => {
@@ -75,39 +101,68 @@ test("validateNLBookingLeadTime matches isBeforeLead for 12-hour selections", ()
     const p = parts12(minutes);
     const result = validateNLBookingLeadTime(p.day, p.hour, p.minute, p.period, NOW);
     expect(result.isValid, `${p.wall} (+${minutes}m)`).toBe(minutes >= 120);
-    if (minutes < 120) expect(result.errorMessage).toMatch(/2 hours/i);
+    if (minutes < 120) expect(result.errorMessage.length).toBeGreaterThan(0);
     else expect(result.errorMessage).toBe("");
   }
 });
 
 test("12 AM / 12 PM and midnight day boundaries in Europe/Amsterdam civil time", () => {
-  // Just after midnight on the selected day is earlier today relative to 11:00.
   expect(validateNLBookingLeadTime("2026-06-15", 12, 0, "AM", NOW).isValid).toBe(false);
   expect(validateNLBookingLeadTime("2026-06-15", 12, 30, "AM", NOW).isValid).toBe(false);
-  // Noon is +60m from 11:00 → still inside the two-hour window.
   expect(validateNLBookingLeadTime("2026-06-15", 12, 0, "PM", NOW).isValid).toBe(false);
-  // 1:00 PM is exactly +120m.
   expect(validateNLBookingLeadTime("2026-06-15", 1, 0, "PM", NOW).isValid).toBe(true);
-  // Previous calendar day near midnight.
   expect(validateNLBookingLeadTime("2026-06-14", 11, 30, "PM", NOW).isValid).toBe(false);
-  // Next day morning is allowed.
   expect(validateNLBookingLeadTime("2026-06-16", 12, 0, "AM", NOW).isValid).toBe(true);
-  // Month / year rollover.
   expect(validateNLBookingLeadTime("2025-12-31", 11, 0, "PM", "2026-01-01T00:30").isValid).toBe(false);
   expect(validateNLBookingLeadTime("2026-01-01", 3, 0, "AM", "2026-01-01T00:30").isValid).toBe(true);
+});
+
+test("billableWaitMinutes subtracts included pickup waiting from stop waits", () => {
+  expect(billableWaitMinutes(0, 15)).toBe(0);
+  expect(billableWaitMinutes(15, 15)).toBe(0);
+  expect(billableWaitMinutes(45, 15)).toBe(30);
+  expect(billableWaitMinutes(10, 15)).toBe(0);
+  expect(billableWaitMinutes(20, 20)).toBe(0);
+  expect(billableWaitMinutes(45, 20)).toBe(25);
+});
+
+test("stopWaitOptions starts from Settings included waiting minutes", () => {
+  expect(stopWaitOptions(15)).toEqual([0, 15, 30, 45, 60, 90, 120, 180]);
+  expect(stopWaitOptions(20)).toEqual([0, 20, 30, 45, 60, 90, 120, 180]);
+  expect(stopWaitOptions(0)).toEqual([0, 30, 45, 60, 90, 120, 180]);
+  expect(stopWaitOptions(45)).toEqual([0, 45, 60, 90, 120, 180]);
+});
+
+test("minHoursFrom prefers explicit minHours then notice hours", () => {
+  expect(minHoursFrom(settings({ minHours: 4, minNoticeHours: 2 }))).toBe(4);
+  expect(minHoursFrom(settings({ minHours: 2, minNoticeHours: 2 }))).toBe(2);
+  expect(minHoursFrom({ minNoticeHours: 3, waitingMinutes: 15, cancellationHours: 24 } as BookingRules)).toBe(3);
+  expect(hourlyDurations(2)[0]).toBe(2);
+  expect(hourlyDurations(4)[0]).toBe(4);
+});
+
+test("isFreeCancellation uses the cancellation window from Settings", () => {
+  expect(isFreeCancellation(wallFrom(24 * 60), NOW, 24)).toBe(true);
+  expect(isFreeCancellation(wallFrom(24 * 60 - 1), NOW, 24)).toBe(false);
+  expect(isFreeCancellation(wallFrom(6 * 60), NOW, 6)).toBe(true);
+  expect(isFreeCancellation(wallFrom(5 * 60), NOW, 6)).toBe(false);
+});
+
+test("leadTooSoonMessage interpolates admin notice hours", () => {
+  expect(leadTooSoonMessage(settings({ minNoticeHours: 1 }), en.forms)).toBe(en.forms.quoteTooSoonOne);
+  expect(leadTooSoonMessage(settings({ minNoticeHours: 4 }), en.forms)).toContain("4");
 });
 
 test("amsterdamWallOffset moves a real instant then reads the Dutch wall clock", () => {
   const ahead = amsterdamWallOffset(120);
   expect(ahead).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
-  // Against "now" on the same clock, +120 is exactly at the boundary (allowed).
   expect(isBeforeLead(ahead, amsterdamWallOffset(0))).toBe(false);
   expect(isBeforeLead(amsterdamWallOffset(119), amsterdamWallOffset(0))).toBe(true);
 });
 
-test("picker shows the lead error and blocks Done inside the 2-hour window", async ({ page }) => {
+test("picker shows the lead error and blocks Done inside the configured lead window", async ({ page }) => {
   const d = en.dateTimePicker;
-  const leadMessage = /2 hours/i;
+  const leadMessage = /hours/i;
   await page.goto("/en");
   const when = page.locator("#enquire").getByLabel(en.booking.when, { exact: true });
   await when.scrollIntoViewIfNeeded();
@@ -119,7 +174,6 @@ test("picker shows the lead error and blocks Done inside the 2-hour window", asy
   const dayKey = `${String(now.y).padStart(4, "0")}-${String(now.m).padStart(2, "0")}-${String(now.d).padStart(2, "0")}`;
   await dialog.locator(`[data-day="${dayKey}"]`).click();
 
-  // +30 minutes from the Dutch clock → inside the window.
   const soon = amsterdamParts(new Date(Date.now() + 30 * 60_000));
   const soon12 = soon.h % 12 || 12;
   const soonPeriod = soon.h >= 12 ? "PM" : "AM";
@@ -130,9 +184,7 @@ test("picker shows the lead error and blocks Done inside the 2-hour window", asy
   await expect(dialog.getByRole("alert")).toContainText(leadMessage);
   await expect(dialog.getByRole("button", { name: d.done })).toBeDisabled();
 
-  // +3 hours → allowed; Done confirms.
   const later = amsterdamParts(new Date(Date.now() + 180 * 60_000));
-  // If the lead window crossed midnight, move to that calendar day.
   const laterKey = `${String(later.y).padStart(4, "0")}-${String(later.m).padStart(2, "0")}-${String(later.d).padStart(2, "0")}`;
   if (laterKey !== dayKey) {
     if ((await dialog.locator(`[data-day="${laterKey}"]`).count()) === 0) {

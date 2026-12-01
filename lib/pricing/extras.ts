@@ -89,7 +89,14 @@ export function cleanExtras(raw: unknown): ExtraPick[] {
 
 /** What an hourly add-on is billed for: per ride, the ride's hours but at least its minimum. */
 export function hourlyExtraHours(spec: NonNullable<ExtraSpec["hourly"]>, legHours: readonly number[]): number {
-  return legHours.reduce((sum, hours) => sum + Math.max(spec.minHours, Math.ceil(hours)), 0);
+  const floor = Math.max(1, Math.ceil(spec.minHours));
+  const minMinutes = floor * 60;
+  return legHours.reduce((sum, hours) => {
+    const minutes = Number(hours) * 60;
+    // Minute-precise floor: e.g. 3 h 59 m must not count as meeting a 4 h trailer minimum.
+    if (!(minutes >= minMinutes)) return sum + floor;
+    return sum + Math.ceil(minutes / 60);
+  }, 0);
 }
 
 /**

@@ -21,8 +21,25 @@ export const GUEST_MESSAGEABLE: readonly RequestStatus[] = ["new", "contacted", 
 export const SERVICES = ["airport_transfer", "business_travel", "hourly", "private_occasion", "bespoke"] as const;
 export type Service = (typeof SERVICES)[number];
 
-/** The durations an hourly ("as directed") booking can ask for, in hours. */
-export const HOURLY_DURATIONS = [4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+/** Longest hourly ("as directed") booking offered in the UI, in hours. */
+export const MAX_HOURLY_DURATION = 12;
+
+/**
+ * Hourly duration choices from the Settings minimum billed hours up to {@link MAX_HOURLY_DURATION}.
+ * Example: minHours = 2 → [2, 3, 4, …, 12]; minHours = 4 → [4, 5, …, 12].
+ */
+export function hourlyDurations(minHours = 2): number[] {
+  // Ceil — never round down, or a fractional minimum (e.g. 3.1) would offer 3 h and allow
+  // up to ~59 minutes short of the configured floor.
+  const min = Math.max(1, Math.min(MAX_HOURLY_DURATION, Math.ceil(Number(minHours)) || 2));
+  return Array.from({ length: MAX_HOURLY_DURATION - min + 1 }, (_, i) => min + i);
+}
+
+/**
+ * Default list when Settings are not available yet (matches {@link DEFAULT_BOOKING_RULES.minHours}).
+ * Prefer {@link hourlyDurations} with the live `minHours` from Booking rules.
+ */
+export const HOURLY_DURATIONS: readonly number[] = hourlyDurations(2);
 
 /** The English labels this column held before the keys existed, for the one-off migration. */
 export const LEGACY_SERVICE_LABELS: Record<string, Service> = {
