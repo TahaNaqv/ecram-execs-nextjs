@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, inArray, ne, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { carKey, heldKeys } from "@/lib/fleet/held";
 import { fleetPicks, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
@@ -25,7 +25,10 @@ export async function lockFleet(tx: Db) {
 
 type ConfirmedRow = { id: string; reference: string; vehicle: string | null; vehicles: unknown; extras: unknown; service: string; pickupAt: string | null; returnAt: string | null; durationHours: number | null; blockMinutes: number | null; driveBackMinutes: number | null };
 
-/** The confirmed bookings with a particular car whose stretches could touch the given stretches. */
+/** Statuses that hold assigned cars for clash checks (confirmed and paid both reserve the vehicle). */
+const HELD_STATUSES = ["confirmed", "paid"] as const;
+
+/** The confirmed/paid bookings with a particular car whose stretches could touch the given stretches. */
 async function confirmedNear(db: Db, blocks: Block[], excludeId?: string): Promise<ConfirmedRow[]> {
   if (blocks.length === 0) return [];
   // A trip (at most 16 hours) plus its drive home (at most 11, see route-core.ts) is under two days
@@ -36,7 +39,7 @@ async function confirmedNear(db: Db, blocks: Block[], excludeId?: string): Promi
     .from(q)
     .where(
       and(
-        eq(q.status, "confirmed"),
+        inArray(q.status, [...HELD_STATUSES]),
         // "Let us choose" holds no car, but it may hold the trailer
         or(ne(q.vehicle, "advise"), sql`${q.extras} @> ${JSON.stringify([{ key: TRAILER_KEY }])}::jsonb`),
         or(sql`${q.pickupAt} between ${lo}::timestamp and ${hi}::timestamp`, sql`${q.returnAt} between ${lo}::timestamp and ${hi}::timestamp`),
@@ -45,7 +48,7 @@ async function confirmedNear(db: Db, blocks: Block[], excludeId?: string): Promi
     );
 }
 
-/** The cars that already hold a confirmed booking at some point of this trip (keys only, nothing about the bookings). */
+/** The cars that already hold a confirmed/paid booking at some point of this trip (keys only, nothing about the bookings). */
 export async function busyVehicleKeys(window: Window, opts: { excludeId?: string; db?: Db } = {}): Promise<Set<string>> {
   const mine = windowBlocks(window);
   const rows = await confirmedNear(opts.db ?? db, mine, opts.excludeId);
@@ -60,9 +63,9 @@ export async function busyVehicleKeys(window: Window, opts: { excludeId?: string
 }
 
 /**
- * Another booking already holds one of these cars across this trip: a confirmed booking, or one still
+ * Another booking already holds one of these cars across this trip: a confirmed/paid booking, or one still
  * pending (new, in discussion, or at the payment step). The review panel uses this so staff can offer
- * another car or decline. Confirming still refuses only a confirmed clash.
+ * another car or decline. Confirming still refuses a confirmed or paid clash.
  */
 export async function holdConflict(
   booking: { id?: string; vehicle: string | null; vehicles?: unknown; extras?: unknown; pickupAt: string | null; returnAt: string | null; service: string; durationHours: number | null; blockMinutes?: number | null; driveBackMinutes?: number | null },
@@ -90,12 +93,15 @@ export async function holdConflict(
     if (shared.length === 0) continue;
     const theirs = blocksOf({ ...row, status: "confirmed" });
     // `trailer`: what clashes is only the luggage trailer, so removing it from this booking resolves it
-    if (theirs.some((t) => mine.some((m) => overlaps(t, m)))) return { reference: row.reference, pending: row.status !== "confirmed", trailer: shared.every((k) => k === TRAILER_KEY) };
+    if (theirs.some((t) => mine.some((m) => overlaps(t, m)))) {
+      const held = row.status === "confirmed" || row.status === "paid";
+      return { reference: row.reference, pending: !held, trailer: shared.every((k) => k === TRAILER_KEY) };
+    }
   }
   return null;
 }
 
-/** The reference of a confirmed booking that already holds one of this booking's cars at some point of this trip, or null when they are all free. */
+/** The reference of a confirmed/paid booking that already holds one of this booking's cars at some point of this trip, or null when they are all free. */
 export async function clashingReference(
   tx: Db,
   booking: { id?: string; vehicle: string | null; vehicles?: unknown; extras?: unknown; pickupAt: string | null; returnAt: string | null; service: string; durationHours: number | null; blockMinutes?: number | null; driveBackMinutes?: number | null },
