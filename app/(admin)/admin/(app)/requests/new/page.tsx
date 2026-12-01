@@ -68,7 +68,7 @@ async function Form() {
       <NewBookingForm
         partners={partners.map((p) => ({ value: p.id, label: `${p.name}${p.companyName ? ` — ${p.companyName}` : ""} (${p.email})` }))}
         services={(["airport_transfer", "business_travel", "hourly", "private_occasion"] as const).map((s) => ({ value: s, label: d.services[s] }))}
-        statuses={ACTIVE_STATUSES.filter((s) => s === "new" || s === "contacted" || s === "confirmed" || s === "completed").map((s) => ({ value: s, label: d.admin.statuses[s] }))}
+        statuses={ACTIVE_STATUSES.filter((s) => s !== "paid").map((s) => ({ value: s, label: d.admin.statuses[s] }))}
         vehicles={vehicleOptions}
         copy={t}
         locale={sessionAdmin.locale}

@@ -44,7 +44,7 @@ export async function setBookingStatus(
   id: string,
   { newStatus, sendMail, adminId, onlyFrom }: { newStatus: ActiveStatus; sendMail: boolean; adminId: string | null; onlyFrom?: ActiveStatus },
 ): Promise<StatusChange> {
-  // Paid remains exclusive to payment webhooks (lib/mollie/pay.ts → syncBookingPaymentStatus).
+  // Paid is never set by hand; payment shows through paymentStatus (lib/mollie/pay.ts syncBookingPaymentStatus)
   if (newStatus === "paid") return { status: "forbidden", error: MANUAL_PAID_BLOCKED };
 
   const [current] = await db.select().from(schema.quoteRequests).where(eq(schema.quoteRequests.id, id)).limit(1);

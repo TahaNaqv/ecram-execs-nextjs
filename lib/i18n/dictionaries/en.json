@@ -416,7 +416,7 @@
     "qaRangeQ": "What Is The Vehicle’s Electric Range?",
     "qaRangeA": "Up to {km} km on a full charge, as stated by the manufacturer ({standard}).",
     "qaDurationQ": "What Is The Minimum And Maximum Booking Duration?",
-    "qaDurationA": "Bookings are for a minimum of two hours and a maximum of 24 hours, as set in our booking rules.",
+    "qaDurationA": "Bookings are for a minimum of four hours and a maximum of 24 hours, as set in our booking rules.",
     "qaFeaturesQ": "What Luxury Features And Amenities Are Included?",
     "qaFeaturesA": "{list}.",
     "qaLuggageQ": "What Is The Luggage Capacity?",

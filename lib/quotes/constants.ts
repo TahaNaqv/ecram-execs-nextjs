@@ -5,7 +5,8 @@ export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 /**
  * Statuses the dashboard offers, in the order the team moves a booking.
  * Confirmation comes before paid: new → in discussion → confirmed → quoted → paid → completed.
- * Cancelled leaves the sequence. The "paid" status is set by the payment webhook.
+ * Cancelled leaves the sequence. "paid" is kept for the database type but not used: payment shows through paymentStatus
+ * (2 Dec 2026), so a paid ride stays confirmed for dispatch, invoicing and the customer's page.
  */
 export const ACTIVE_STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
 export type ActiveStatus = (typeof ACTIVE_STATUSES)[number];
@@ -28,10 +29,10 @@ export const MAX_HOURLY_DURATION = 12;
  * Hourly duration choices from the Settings minimum billed hours up to {@link MAX_HOURLY_DURATION}.
  * Example: minHours = 2 → [2, 3, 4, …, 12]; minHours = 4 → [4, 5, …, 12].
  */
-export function hourlyDurations(minHours = 2): number[] {
+export function hourlyDurations(minHours = 4): number[] {
   // Ceil — never round down, or a fractional minimum (e.g. 3.1) would offer 3 h and allow
   // up to ~59 minutes short of the configured floor.
-  const min = Math.max(1, Math.min(MAX_HOURLY_DURATION, Math.ceil(Number(minHours)) || 2));
+  const min = Math.max(1, Math.min(MAX_HOURLY_DURATION, Math.ceil(Number(minHours)) || 4));
   return Array.from({ length: MAX_HOURLY_DURATION - min + 1 }, (_, i) => min + i);
 }
 
@@ -39,7 +40,7 @@ export function hourlyDurations(minHours = 2): number[] {
  * Default list when Settings are not available yet (matches {@link DEFAULT_BOOKING_RULES.minHours}).
  * Prefer {@link hourlyDurations} with the live `minHours` from Booking rules.
  */
-export const HOURLY_DURATIONS: readonly number[] = hourlyDurations(2);
+export const HOURLY_DURATIONS: readonly number[] = hourlyDurations(4);
 
 /** The English labels this column held before the keys existed, for the one-off migration. */
 export const LEGACY_SERVICE_LABELS: Record<string, Service> = {

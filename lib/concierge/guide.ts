@@ -9,6 +9,7 @@ import type { Dictionary } from "@/lib/i18n/types";
 import { siteConfig } from "@/lib/site-config";
 import { hourlyDurations } from "@/lib/quotes/constants";
 import { minHoursFrom } from "@/lib/booking/rules";
+import { MIN_HOURS } from "@/lib/pricing/rates";
 import { MAX_STOPS, stopWaitOptions } from "@/lib/quotes/stops";
 
 /** The cars by name, read from the fleet data so the concierge never lists a car the website does not show. */
@@ -35,7 +36,7 @@ export function siteGuide(dict: Dictionary, rules?: BookingRules): string {
   const b = dict.booking;
   const p = dict.portal;
   const c = dict.corporatePartner;
-  const minHours = rules ? minHoursFrom(rules) : 2;
+  const minHours = rules ? minHoursFrom(rules) : MIN_HOURS;
   const durationChoices = hourlyDurations(minHours);
   const hours = `${durationChoices[0]} to ${durationChoices[durationChoices.length - 1]}`;
   const waitingMinutes = rules?.waitingMinutes ?? 15;
@@ -86,7 +87,7 @@ You cannot look up, change or cancel a booking, see the status of a request, or 
  * exact time. The button's name is the visitor's own language's, as the card shows it.
  */
 export function bookingByChat(dict: Dictionary, today: string, rules?: BookingRules): string {
-  const minHours = rules ? minHoursFrom(rules) : 2;
+  const minHours = rules ? minHoursFrom(rules) : MIN_HOURS;
   const durationChoices = hourlyDurations(minHours);
   const hours = `${durationChoices[0]} to ${durationChoices[durationChoices.length - 1]}`;
   return `BOOKING BY CHAT

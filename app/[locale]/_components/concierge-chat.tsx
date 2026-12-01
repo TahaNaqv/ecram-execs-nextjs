@@ -361,39 +361,15 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
         // The receipt arrives with the finished card, and only then
         setQuote(finished && isQuote(data.quote) ? data.quote : null);
       }
-      // Show the extras carousel only when the API says so — never force it back after Skip / "no add-ons".
-      const replyText = typeof data.reply === "string" ? data.reply : "";
+      // Show the extras carousel only when the server says so. Guessing from words here ("extra", "with", "all") opened it on
+      // "one extra stop" or a question about the total (review of 2 Dec 2026); the server already decides on the same message.
       const skippedExtras = isExtrasSkipReply(trimmed);
-      const askedExtrasDirect =
-        !skippedExtras &&
-        /\b(add[\s-]?ons?|extras?|champagne|chocolates?|flowers?|newspapers?|(images?|photos?|pictures?).{0,40}(add|extra|pric)|(add|extra).{0,40}(images?|photos?|pictures?|pric))\b/i.test(
-          trimmed,
-        );
-      const replyAboutExtras =
-        !skippedExtras &&
-        /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|(photos?|pictures?).{0,24}pric|with prices?\s*\(before|carousel\s+below|choose from the list below|list below)\b/i.test(
-          replyText,
-        );
-      const recentAddonTopic = nextMessages.some((m) =>
-        /\b(add[\s-]?ons?|extras?|champagne|mo[eë]t|chocolates?|flowers?|newspapers?|bijboekingen|carousel\s+below)\b/i.test(
-          m.text,
-        ),
-      );
-      const priceFollowUp =
-        !skippedExtras &&
-        recentAddonTopic &&
-        /\b(pric(?:e|es|ing)?|proces|prises?|prize|cost|how\s+much|prijs|show|list|all|them|with|photos?|pictures?)\b/i.test(
-          trimmed,
-        );
       const parsedAddons = parseExtrasCarousel(data as Record<string, unknown>);
       const apiWantsExtras =
         data.extras === true || data.extras === "true" || data.extras === 1 || Boolean(parsedAddons?.length);
       // Never re-open the carousel after a skip, a typed pick ("1 × …"), or when extras are already on the draft.
       const extrasAlreadyAnswered = Array.isArray((data.draft as { extras?: unknown } | undefined)?.extras) || Array.isArray(nextDraft?.extras);
-      const showExtras =
-        !skippedExtras &&
-        !extrasAlreadyAnswered &&
-        (apiWantsExtras || askedExtrasDirect || replyAboutExtras || priceFollowUp);
+      const showExtras = !skippedExtras && !extrasAlreadyAnswered && apiWantsExtras;
       const addonItems =
         parsedAddons && parsedAddons.length > 0
           ? parsedAddons

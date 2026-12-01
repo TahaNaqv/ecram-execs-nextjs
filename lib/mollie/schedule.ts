@@ -105,7 +105,7 @@ async function autoApprove(_mode: "test" | "live", requestId?: string, limit = 2
 }
 
 async function announcePaid(mode: "test" | "live", requestId?: string, limit = 40) {
-  // Include "paid": syncBookingPaymentStatus may already have advanced the booking before this step runs.
+  // "paid" is listed for safety only: since 2 Dec 2026 nothing moves a booking to that status
   const rows = await db
     .select()
     .from(q)

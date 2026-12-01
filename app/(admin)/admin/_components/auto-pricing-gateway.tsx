@@ -155,7 +155,7 @@ export function AutoPricingGateway({
 
   // Saves the Status menu choice via authorise, then emails when that status has a letter. Paid is webhook-only.
   async function handleSend() {
-    if (status === "paid" || status === "quoted") {
+    if (status === "paid") {
       showNotice(MANUAL_PAYMENT_TOAST, false);
       return;
     }

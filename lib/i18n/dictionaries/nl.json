@@ -416,7 +416,7 @@
     "qaRangeQ": "Wat is de elektrische actieradius van het voertuig?",
     "qaRangeA": "Tot {km} km op een volle lading, volgens opgave van de fabrikant ({standard}).",
     "qaDurationQ": "Wat is de minimale en maximale boekingsduur?",
-    "qaDurationA": "Boekingen duren minimaal twee uur en maximaal 24 uur, volgens onze boekingsregels.",
+    "qaDurationA": "Boekingen duren minimaal vier uur en maximaal 24 uur, volgens onze boekingsregels.",
     "qaFeaturesQ": "Welke luxe voorzieningen zijn inbegrepen?",
     "qaFeaturesA": "{list}.",
     "qaLuggageQ": "Wat is de bagagecapaciteit?",

@@ -67,8 +67,9 @@ export type FleetVehicle = {
   drivetrain: "bev" | "phev" | "ice";
   specs?: VehicleSpecs;
   /**
-   * Optional printed hint only for announced UPCOMING models. Bookable FLEET models use admin app_settings
-   * (lib/fleet/catalog.ts comingSoon) — not a hardcoded expected value here.
+   * When a vehicle is not on the road yet: the expected launch, as the client words it (e.g. "Q2 2027"). The default only:
+   * the team switches a model between "coming soon" and bookable on the admin vehicles page (lib/fleet/catalog.ts
+   * comingSoon), and a coming-soon model is shown greyed out on the booking form and cannot be booked (27 Nov 2026).
    */
   expected?: string;
   /** Has no tow bar: the luggage trailer cannot be booked behind it (the Audi e-tron GT, the client 26 Nov 2026) */
@@ -106,7 +107,9 @@ export const FLEET: FleetVehicle[] = [
       "/assets/fleet-mercedes-vle-300-rear-bench.jpg",
     ],
     drivetrain: "bev",
-    // Availability / coming-soon is driven by admin app_settings (lib/fleet/catalog.ts comingSoon), not a printed default.
+    // The client, 22 Nov 2026: every vehicle is available now except the VLE 300. The default only: once the team saves
+    // the coming-soon switch on the admin vehicles page, that setting decides (lib/fleet/catalog.ts comingSoon).
+    expected: "Q2 2027",
     specs: {
       // 23 Nov 2026: the VLE 300 carries 7 passengers
       passengers: 7,

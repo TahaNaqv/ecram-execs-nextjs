@@ -88,7 +88,8 @@ export async function moneybirdPaidCents(requestId: string): Promise<number> {
  * refresh cannot wipe the receipt Financials sums.
  */
 export async function bookingReceivedCents(requestId: string, mode?: "test" | "live"): Promise<number> {
-  const resolved = mode ?? mollieConfig()?.mode ?? "test";
+  // With Mollie off nothing is taken by card, so leftover test-mode rows never count as money received
+  const resolved = mode ?? mollieConfig()?.mode ?? "live";
   const [mbPaid, molliePaid] = await Promise.all([moneybirdPaidCents(requestId), paidNet(requestId, resolved)]);
   return Math.max(mbPaid, molliePaid);
 }
@@ -562,7 +563,8 @@ export async function collectConfirmedCharge(requestId: string): Promise<void> {
  */
 export async function syncBookingPaymentStatus(requestId: string): Promise<string> {
   const config = mollieConfig();
-  const mode = config?.mode ?? "test";
+  // With Mollie off, test-mode rows left from testing never make a booking look paid
+  const mode = config?.mode ?? "live";
 
   let nextStatus: "PAID" | "PARTIAL" | "OPEN" | "UNPAID" = "OPEN";
 
@@ -600,18 +602,9 @@ export async function syncBookingPaymentStatus(requestId: string): Promise<strin
     .set({ paymentStatus: nextStatus })
     .where(eq(schema.quoteRequests.id, requestId));
 
-  // Fully settled through Mollie / receipts: advance booking status to paid (not via the admin status menu).
-  if (nextStatus === "PAID") {
-    await db
-      .update(schema.quoteRequests)
-      .set({ status: "paid", updatedAt: new Date() })
-      .where(
-        and(
-          eq(schema.quoteRequests.id, requestId),
-          inArray(schema.quoteRequests.status, ["new", "contacted", "quoted", "confirmed"]),
-        ),
-      );
-  }
+  // The booking's status is left alone: Paid shows through paymentStatus (the PAID pill, the pipeline's Paid step, the
+  // customer's payment line). Moving the status itself would take a paid ride out of dispatch, upcoming trips, the
+  // customer's page and invoicing, which all follow "confirmed" (review of 2 Dec 2026).
 
   return nextStatus;
 }

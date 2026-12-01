@@ -8,9 +8,12 @@ import { AlertIcon, CheckIcon, ChevronDownIcon } from "../../../_components/icon
 import { btn, field, fieldLabel } from "../../../_components/ui";
 import { useActionNotice } from "../../../_components/action-feedback";
 
-/** Statuses an admin may pick by hand. Paid / awaiting payment stay off this menu (payment flow only). */
-const MANUAL_STATUSES = ["new", "contacted", "confirmed", "completed"] as const;
-const PAYMENT_FLOW_STATUSES = new Set<string>(["quoted", "paid"]);
+/**
+ * Statuses an admin may pick by hand. "Awaiting payment" (quoted) stays: it is how a bespoke quote goes to a partner, who
+ * accepts it in their account. Paid is never picked: payment shows through the payment status, from what was received.
+ */
+const MANUAL_STATUSES = ["new", "contacted", "quoted", "confirmed", "completed"] as const;
+const PAYMENT_FLOW_STATUSES = new Set<string>(["paid"]);
 
 type Props = {
   id: string;

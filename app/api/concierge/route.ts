@@ -79,17 +79,6 @@ const ADDON_QUERY =
 const CAR_QUERY =
   /\b(cars?|fleet|vehicles?|auto'?s?|wagen(park)?|vloot|voertuigen|which car|welke auto|show (me )?the cars|toon (de )?auto)\b/i;
 
-/**
- * Follow-ups after add-ons/cars were discussed: "with prices", typos ("proces"),
- * "show me all", "could you show with proces", etc.
- */
-const LIST_FOLLOWUP =
-  /\b(with\s+pr\w*|show(\s+me)?(\s+with)?(\s+pr\w*)?|show(\s+me)?\s+all|list(\s+(them|all))?|all(\s+of\s+them)?|what\s+(do\s+they|does\s+(it|that))\s+cost|how\s+much|prijzen?|toon(\s+(ze|alles))?|allemaal|hoeveel(\s+kost(en)?)?|laat(\s+(ze|alles))?\s*zien|proces|prises?|pric(?:e|es|ing)?)\b/i;
-
-/** Price / show wording (incl. common typos) used when the prior topic was add-ons. */
-const PRICE_OR_SHOW =
-  /\b(pric(?:e|es|ing)?|proces|prises?|prize|cost|how\s+much|prijs|prijzen|kosten?|show|list|toon|zien|all|allemaal|them|ze|alles)\b/i;
-
 type Turn = {
   role: "user" | "assistant";
   content: string;
@@ -164,13 +153,39 @@ function isAddonCarouselReply(message: string): boolean {
   return false;
 }
 
-/** True only for a clear add-on / price ask — never for carousel picks, names, or short replies. */
+/** An add-on named as a topic: "extras" (plural), never "one extra stop", or one of the in-car items. */
+const ADDON_NOUN =
+  /\b(add[\s-]?ons?|extras|extra's|champagne|mo[eë]t|chocolates?|chocola|flowers?|bloemen|floral|newspapers?|kranten|bijboekingen?)\b/i;
+
+/** Asking what something costs, or what there is. */
+const ADDON_ASK =
+  /(\?|\b(pric(?:e|es|ing)|prices?|cost|costs|how\s+much|prijs|prijzen|kost(en)?|hoeveel|tarief|what|which|show|list|see|offer|available|welke|wat|toon|zien)\b)/i;
+
+/** The trip's total, not the add-ons. */
+const TOTAL_ASK = /\b(total|in\s+total|altogether|overall|totaal|in\s+totaal|whole\s+(trip|ride|booking))\b/i;
+
+/** A short follow-up after the add-ons were listed: "with prices", "show me them", "how much are they". */
+const ADDON_FOLLOWUP =
+  /^\s*(and\s+)?(with\s+(the\s+)?pric\w*|show\s+(me\s+)?(them|all|the\s+prices?)|how\s+much\s+(are|do)\s+(they|those|these)(\s+cost)?|(the\s+)?prices?|toon\s+(ze|alles)|hoeveel\s+kosten\s+ze|met\s+prijzen)\s*[?.!]*\s*$/i;
+
+/**
+ * True only for a clear question about the add-ons, answered with the fixed price list before the model. Everything else
+ * goes to the model: a carousel pick, a name, a trip with "one extra stop", "I'd like the champagne", the trip's total.
+ */
 function wantsAddonPrices(message: string, history: Turn[]): boolean {
-  if (isAddonCarouselReply(message)) return false;
-  if (ADDON_QUERY.test(message)) return true;
-  if (lastCarouselTopic(history) !== "addons") return false;
-  // Follow-ups like "with prices" / "show me all" after add-ons were discussed.
-  return LIST_FOLLOWUP.test(message) || PRICE_OR_SHOW.test(message);
+  if (isAddonCarouselReply(message) || TOTAL_ASK.test(message)) return false;
+  if (ADDON_NOUN.test(message) && ADDON_ASK.test(message) && !/\b(i('|\s+a)?d\s+like|i\s+want|please\s+add|add\s+(a|the|one|two|\d))\b/i.test(message)) return true;
+  return lastCarouselTopic(history) === "addons" && ADDON_FOLLOWUP.test(message);
+}
+
+/** Asking which cars there are; a bare mention ("can the car take a child seat?") is left to the model. */
+const CAR_ASK = /\b(which|what|show|list|see|available|options?|choose|pick|welke|wat|toon|zien|kies)\b/i;
+
+/** True only for a clear question about the fleet, or a short follow-up after the cars were listed. */
+function wantsCarList(message: string, history: Turn[]): boolean {
+  if (isAddonCarouselReply(message) || TOTAL_ASK.test(message)) return false;
+  if (CAR_QUERY.test(message) && CAR_ASK.test(message)) return true;
+  return lastCarouselTopic(history) === "cars" && ADDON_FOLLOWUP.test(message);
 }
 
 export type ExtrasCarouselItem = {
@@ -790,8 +805,7 @@ export async function POST(req: Request) {
       }
 
       const wantsAddOns = wantsAddonPrices(message, conversationHistory);
-      const followTopic = LIST_FOLLOWUP.test(message) || PRICE_OR_SHOW.test(message) ? lastCarouselTopic(conversationHistory) : null;
-      const wantsCars = CAR_QUERY.test(message) || followTopic === "cars";
+      const wantsCars = wantsCarList(message, conversationHistory);
 
       if (wantsAddOns) {
         return finish(addonPricesPayload(dict.addOns, locale, incoming), { fallback: true, ready: false, extras: true }, incoming);
@@ -932,7 +946,7 @@ Hourly rates only. Never invent journey totals or provide a full receipt in text
 
 ${siteGuide(dict, rules)}
 
-${bookingByChat(dict, todayLabel())}
+${bookingByChat(dict, todayLabel(), rules)}
 
 KNOWLEDGE BASE:
 -----------------------------------
@@ -964,8 +978,7 @@ CRITICAL RULES:
     let quote: ChatQuote | null = null;
 
     const asksAddOns = wantsAddonPrices(message, conversationHistory);
-    const followTopic = LIST_FOLLOWUP.test(message) || PRICE_OR_SHOW.test(message) ? lastCarouselTopic(conversationHistory) : null;
-    const asksCars = CAR_QUERY.test(message) || followTopic === "cars";
+    const asksCars = wantsCarList(message, conversationHistory);
 
     // Price / list ask for add-ons: answer from extras.ts and show the carousel — never the booking 5-step prompt.
     if (asksAddOns) {
@@ -1094,7 +1107,7 @@ CRITICAL RULES:
         draft.extras === undefined &&
         !shownHasExtras &&
         (asksAddOns ||
-          /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
+          /\b(add[\s-]?ons?|extras|extra's|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
             reply,
           ));
 
@@ -1409,7 +1422,7 @@ CRITICAL RULES:
       draft.extras === undefined &&
       !shownHasExtras &&
       (asksAddOns ||
-        /\b(add[\s-]?ons?|extras?|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
+        /\b(add[\s-]?ons?|extras|extra's|mo[eë]t|bijboekingen|photos?\s+and\s+pric|pictures?\s+and\s+pric|carousel\s+below)\b/i.test(
           reply,
         ));
 

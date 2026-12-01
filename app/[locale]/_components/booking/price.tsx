@@ -1,7 +1,6 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { billableWaitMinutes } from "@/lib/booking/rules";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { carsToPrice } from "@/lib/pricing/booking";
 import { formatCents, hasHighRateExtras, legSpansDays, lineDay, priceBooking, VAT_RATE, vatByRate, type DayKind, type Price, type Segment } from "@/lib/pricing/rates";
@@ -26,8 +25,9 @@ export function tripPrice(
   segment: Segment,
   driveSeconds: number | null,
   distanceMeters: number | null = null,
-  includedWaitingMinutes = 15,
-  minHours = 2,
+  // Kept for the callers; stop waiting is billed in full (the free waiting in Settings is at the pick-up)
+  _includedWaitingMinutes = 15,
+  minHours = 4,
 ): (Price & { suggested: boolean }) | null {
   if (!trip.at) return null;
   const { cars, suggested } = carsToPrice({ vehicles: trip.cars, vehicle: trip.vehicle, passengers: trip.pax, luggage: trip.bags });
@@ -38,8 +38,8 @@ export function tripPrice(
     hours: hourly && trip.hours !== "" ? trip.hours : null,
     driveSeconds: hourly ? null : driveSeconds,
     distanceMeters: hourly ? null : distanceMeters,
-    // Included pickup waiting from Settings is free; only the surplus is billed as hours.
-    waitMinutes: hourly ? 0 : billableWaitMinutes(tripWaitMinutes(trip), includedWaitingMinutes),
+    // Each stop's wait is billed in full (the free waiting in Settings is at the pick-up, not at a stop)
+    waitMinutes: hourly ? 0 : tripWaitMinutes(trip),
     minHours,
     cars,
     suggested,

@@ -13,6 +13,7 @@
 // Nothing is written unless --apply and --confirm=CLEAR-TEST-DATA are both present and
 // ALLOW_DEV_RESET=1 is set. NODE_ENV=production and a host or database name that looks like
 // production are refused. Uses DATABASE_URL only (not DATABASE_URL_DIRECT).
+import { existsSync } from "node:fs";
 import postgres from "postgres";
 
 const CONFIRM = "--confirm=CLEAR-TEST-DATA";
@@ -90,6 +91,16 @@ if (process.env.NODE_ENV === "production") {
 }
 if (PRODUCTION_WORD.test(host) || PRODUCTION_WORD.test(database)) {
   console.error("Refusing to run: the database host or name looks like production.");
+  process.exit(1);
+}
+// The live database is "localhost" on the server and through an SSH tunnel, so a local host proves nothing: only a
+// database whose name says it is for testing may be wiped, and never on the server itself (review of 2 Dec 2026)
+if (!/(^|[_-])(dev|test|tests|testing|scratch|e2e|local)([_-]|$)/.test(database)) {
+  console.error(`Refusing to run: the database name "${database}" does not say dev, test, scratch, e2e or local.`);
+  process.exit(1);
+}
+if (existsSync("/srv/ecram-execs")) {
+  console.error("Refusing to run: this is the live server (/srv/ecram-execs exists).");
   process.exit(1);
 }
 // Hard stop: never wipe a remote database, even with ALLOW_DEV_RESET set.

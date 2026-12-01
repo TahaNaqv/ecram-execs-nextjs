@@ -422,12 +422,8 @@ export function listedCorporatePartners() {
 
 export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[]> => {
   await requireAdmin();
-  // Older admin creates left verifiedAt null (activation email flow). The directory only lists verified
-  // accounts; activate any admin-created login that already has a password so they appear and stay usable.
-  await db
-    .update(c)
-    .set({ verifiedAt: sql`coalesce(${c.verifiedAt}, now())`, updatedAt: new Date() })
-    .where(and(eq(c.source, "admin"), isNotNull(c.passwordHash), isNull(c.verifiedAt), isNull(c.archivedAt)));
+  // Reading the directory never changes an account: partners the team adds are verified when they are created
+  // (lib/admin/corporate-actions.ts); nothing on the live site was made by the short-lived activation-email flow.
 
   const [contacts, introducerRows] = await Promise.all([
     db

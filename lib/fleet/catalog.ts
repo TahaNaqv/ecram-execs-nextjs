@@ -77,6 +77,9 @@ export type ComingSoon = Record<string, string>;
 export const COMING_SOON_KEY = "coming_soon";
 export const MAX_EXPECTED_LENGTH = 40;
 
+/** Until the team first saves the switch, the `expected` printed in lib/fleet/vehicles.ts applies (the VLE 300). */
+export const PRINTED_COMING_SOON: ComingSoon = Object.fromEntries(FLEET.flatMap((vehicle) => (vehicle.expected ? [[vehicle.key, vehicle.expected]] : [])));
+
 /** Announced upcoming models always stay not bookable until moved into FLEET. */
 function withUpcomingLocked(stored: ComingSoon): ComingSoon {
   const soon: ComingSoon = { ...stored };
@@ -117,8 +120,8 @@ async function readComingSoon(): Promise<ComingSoon> {
   cacheTag(FLEET_CACHE_TAG);
   cacheLife("hours");
   const [row] = await db.select({ value: schema.appSettings.value }).from(schema.appSettings).where(eq(schema.appSettings.key, COMING_SOON_KEY)).limit(1);
-  // No row yet: empty map — the admin's persisted setting is the source of truth (not printed vehicle defaults).
-  return row ? cleanComingSoon(row.value) : {};
+  // Once saved, the admin's setting is the source of truth; until then the printed default holds
+  return row ? cleanComingSoon(row.value) : PRINTED_COMING_SOON;
 }
 
 /** The models not bookable yet. Driven by app_settings; announced UPCOMING models stay locked. */
@@ -127,8 +130,8 @@ export async function comingSoon(): Promise<ComingSoon> {
     return withUpcomingLocked(await readComingSoon());
   } catch (error) {
     console.error("[fleet] coming-soon models could not be read", error);
-    // On read failure keep announced models closed; do not invent bookable-fleet overrides.
-    return withUpcomingLocked({});
+    // On a read failure the printed default holds: an error never opens a car for booking
+    return withUpcomingLocked(PRINTED_COMING_SOON);
   }
 }
 

@@ -51,17 +51,19 @@ function incompleteCustomerPayload(
     requireStatus?: boolean;
   },
 ): string | null {
+  // Only what makes a letter impossible or wrong stops it: no address, no reference, no link to the booking, no amount
+  // where the letter is about one. A missing name, route or status is logged and the letter still goes, so a confirmed customer is never left without their email (review of
+  // 2 Dec 2026: these guards dropped mail silently).
   if (!present(data.email)) return "email";
-  if (!present(data.customerName)) return "customerName";
   if (!present(data.bookingId)) return "bookingId";
-  if (data.requireRoute) {
-    const hasRoute = present(data.pickupLocation) || present(data.dropoffLocation) || (typeof data.durationHours === "number" && data.durationHours > 0);
-    if (!hasRoute) return "route";
-  }
-  if (data.requirePrice && !present(data.totalPrice)) return "totalPrice";
   if (data.requireLink && !present(data.paymentLink)) return "paymentLink";
-  if (data.requireStatus && !present(data.status)) return "status";
-  void kind;
+  // A quote, a confirmation or a receipt with no amount ("The price for your booking is .") is worse than none
+  if (data.requirePrice && !present(data.totalPrice)) return "totalPrice";
+  const thin: string[] = [];
+  if (!present(data.customerName)) thin.push("customerName");
+  if (data.requireRoute && !(present(data.pickupLocation) || present(data.dropoffLocation) || (typeof data.durationHours === "number" && data.durationHours > 0))) thin.push("route");
+  if (data.requireStatus && !present(data.status)) thin.push("status");
+  if (thin.length > 0) console.warn(`[email] ${kind} for ${data.bookingId} sent without ${thin.join(", ")}`);
   return null;
 }
 
@@ -139,8 +141,8 @@ function bookedOn(q: QuoteRequest): string {
 
 /** Payment wording for a confirmation, from the lead time fixed when the booking was made. */
 function confirmationPayment(q: QuoteRequest, t: EmailCopy): string {
-  // Invoice-terms partners settle by invoice, not a Mollie "pay now" prompt.
-  if (q.invoiceTermsDays) return t.statusPayShort;
+  // Invoice-terms partners settle by invoice, and with card payments off nobody can pay online: no "pay now" wording
+  if (!wantsPayNowCopy(q)) return t.statusPayShort;
   const notice = leadNotice(q.pickupAt, bookedOn(q));
   if (notice === "short") return t.statusPayShort;
   if (notice === "long") return t.statusPayLong;
@@ -155,14 +157,13 @@ function wantsPayNowCopy(q: QuoteRequest): boolean {
 
 function statusFollowUp(q: QuoteRequest, t: EmailCopy, kind: PartnerEmailKind | EnquiryEmailKind): string {
   const href = customerLink(q);
-  if (kind === "contacted") return `<p>${esc(t.statusUnderReview)}</p>`;
+  // "Under review" is already the first line of the contacted letter
+  if (kind === "contacted") return "";
   if (kind === "confirmed") {
     return `<p>${esc(confirmationPayment(q, t))}</p>${href ? `<p><a href="${esc(href)}">${esc(t.statusInvoiceLink)}</a></p>` : ""}`;
   }
-  if (kind === "completed" && href) {
-    const receipt = `${href}${href.includes("?") ? "&" : "?"}receipt=1`;
-    return `<p><a href="${esc(receipt)}">${esc(t.statusReceiptLink)}</a></p>`;
-  }
+  // The booking page holds the invoice; there is no separate receipt download
+  if (kind === "completed" && href) return `<p><a href="${esc(href)}">${esc(t.statusInvoiceLink)}</a></p>`;
   return "";
 }
 

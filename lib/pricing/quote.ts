@@ -1,5 +1,5 @@
 import "server-only";
-import { billableWaitMinutes, bookingRules, DEFAULT_BOOKING_RULES, minHoursFrom, waitingMinutesFrom } from "@/lib/admin/booking-rules";
+import { bookingRules, DEFAULT_BOOKING_RULES, minHoursFrom } from "@/lib/admin/booking-rules";
 import { cachedDriveEstimate } from "@/lib/fleet/estimate";
 import { carsToPrice } from "./booking";
 import { cleanExtras } from "./extras";
@@ -44,10 +44,11 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
       bookingRules().catch(() => null),
     ]);
     // Each stop's wait, as the form sent them with the stops (blank stops are dropped with their waits).
-    // Included pickup waiting from Settings is free; only the surplus is billed as hours.
+    // Each stop's wait is billed in full, as on the live site: the free waiting in Settings is the wait at the pick-up,
+    // not time the customer books at a stop (review of 2 Dec 2026; changing that is the client's pricing decision)
     const stopWaits = hourly ? 0 : (b.destinationWaits ?? []).slice(0, stops.length).reduce((sum, w) => sum + (Number.isFinite(w) && w > 0 ? w : 0), 0);
     const settings = rules ?? DEFAULT_BOOKING_RULES;
-    const waitMinutes = billableWaitMinutes(stopWaits, waitingMinutesFrom(settings));
+    const waitMinutes = stopWaits;
     const { cars, suggested } = carsToPrice(b);
     return priceBooking({
       segment,
