@@ -134,20 +134,29 @@ function lastCarouselTopic(history: Turn[]): "addons" | "cars" | null {
   return null;
 }
 
-/** Name or email given so the visitor can continue (e.g. after being asked before seeing add-ons). */
-function looksLikeContactReply(message: string): boolean {
+/**
+ * Carousel confirmations and booking replies must not re-trigger the priced add-ons early-return
+ * ("Skip, no add-ons", "1 × Moët…", a name/email, a short yes/no).
+ */
+function isAddonCarouselReply(message: string): boolean {
   const text = message.trim();
+  if (!text) return true;
+  if (/^skip\b/i.test(text)) return true;
+  if (/\bno add[\s-]?ons?\b/i.test(text)) return true;
+  if (/\d+\s*[×x]\s+/i.test(text)) return true;
   if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(text)) return true;
-  return /^[A-Za-z][A-Za-z'`.-]*(?:\s+[A-Za-z][A-Za-z'`.-]*){0,3}$/.test(text) && text.length >= 2 && text.length <= 60;
+  if (/^[A-Za-z][A-Za-z'`.-]*(?:\s+[A-Za-z][A-Za-z'`.-]*){0,3}$/.test(text) && text.length <= 60) return true;
+  if (/^(yes|no|ok|okay|sure|thanks|thank you|ja|nee|prima)\b/i.test(text)) return true;
+  return false;
 }
 
-/** True when this turn should show the priced add-ons carousel (direct ask, price follow-up, or name after add-ons). */
+/** True only for a clear add-on / price ask — never for carousel picks, names, or short replies. */
 function wantsAddonPrices(message: string, history: Turn[]): boolean {
+  if (isAddonCarouselReply(message)) return false;
   if (ADDON_QUERY.test(message)) return true;
   if (lastCarouselTopic(history) !== "addons") return false;
-  if (LIST_FOLLOWUP.test(message) || PRICE_OR_SHOW.test(message)) return true;
-  // Visitor supplied their name/email after asking about add-ons — show the carousel now.
-  return looksLikeContactReply(message);
+  // Follow-ups like "with prices" / "show me all" after add-ons were discussed.
+  return LIST_FOLLOWUP.test(message) || PRICE_OR_SHOW.test(message);
 }
 
 export type ExtrasCarouselItem = {
