@@ -22,6 +22,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!parsedStatus.success) return NextResponse.json({ error: "Unknown status" }, { status: 400 });
     const newStatus = parsedStatus.data;
 
+    // Mark Paid: finance/approver roles only (same gate as updateRequest).
+    if (newStatus === "paid") {
+      const mayMarkPaid = can(admin.role, admin.permissions, "approve") || can(admin.role, admin.permissions, "financials");
+      if (!mayMarkPaid) {
+        return NextResponse.json({ error: "Only finance or approver roles can mark a booking Paid." }, { status: 403 });
+      }
+    }
+
     // Once Moneybird has sent the invoice the booking stays confirmed, is completed, or is cancelled (and then credited)
     if (await invoiceBlocksStatus(id, newStatus)) {
       return NextResponse.json(

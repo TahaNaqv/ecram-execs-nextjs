@@ -10,6 +10,7 @@ import { z } from "zod";
 import { DUMMY_HASH, verifyPassword } from "@/lib/auth/password";
 import { verifyTotp } from "@/lib/auth/totp";
 import { createSession, destroySession, requireAdmin } from "@/lib/auth/session";
+import { can } from "@/lib/admin/access";
 import { db, schema } from "@/lib/db";
 import { clashingReference, lockFleet } from "@/lib/fleet/availability";
 import { routeHold } from "@/lib/fleet/route";
@@ -23,6 +24,11 @@ import { syncAfter } from "@/lib/moneybird/after";
 import { invoiceBlocksDelete, invoiceBlocksStatus } from "@/lib/moneybird/sync";
 import { settleBookingAsPaid } from "@/lib/admin/mark-paid";
 import { forgetCustomer, paymentBlocksDelete } from "@/lib/mollie/pay";
+
+/** Owners/managers (approve or financials) may mark a booking Paid. */
+function mayMarkPaid(admin: Awaited<ReturnType<typeof requireAdmin>>) {
+  return can(admin.role, admin.permissions, "approve") || can(admin.role, admin.permissions, "financials");
+}
 
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -136,8 +142,11 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   const typed = before.service === "bespoke" || storedQuoteEuros(before.priceEstimate) == null ? submittedAmount : null;
   const quotedAmount = typed ?? before.quotedAmount ?? storedQuoteEuros(before.priceEstimate);
 
-  // Marking Paid requires a settleable amount up front (Financials sums actual receipts).
+  // Marking Paid: finance/approver only, and a settleable amount up front (Financials sums actual receipts).
   if (status === "paid" && before.status !== "paid") {
+    if (!mayMarkPaid(admin)) {
+      return { error: "Only finance or approver roles can mark a booking Paid." };
+    }
     const total = quotedAmount ?? before.quotedAmount;
     if (total == null || !(Number(total) > 0)) {
       return { error: "Set an amount on the booking before marking it Paid." };

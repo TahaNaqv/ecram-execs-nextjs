@@ -188,7 +188,7 @@ async function bookingStatus(requestId: string): Promise<string | null> {
   return row?.status ?? null;
 }
 
-const invoiceable = (status: string | null) => status === "confirmed" || status === "completed";
+const invoiceable = (status: string | null) => status === "confirmed" || status === "paid" || status === "completed";
 
 export async function liveInvoice(requestId: string): Promise<Row | null> {
   const [row] = await db
@@ -492,7 +492,9 @@ async function issue(row: Row, r: Booking, partner: Partner | null): Promise<Syn
   } catch (err) {
     const error = describeError(err);
     console.error(`[moneybird] invoice for ${row.reference} failed:`, error);
-    await release(row.id, { state: (await rowHasId(row.id)) ? "draft" : "failed", lastError: error });
+    // Keep any existing Moneybird id / totals / state on the local row; only record the error.
+    const hasId = await rowHasId(row.id);
+    await release(row.id, hasId ? { lastError: error } : { state: "failed", lastError: error });
     return { status: "failed", error };
   }
 }

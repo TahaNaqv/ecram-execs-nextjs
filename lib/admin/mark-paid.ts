@@ -15,6 +15,9 @@ const pay = schema.payments;
  * Prefer clearing the live Moneybird invoice's unpaid balance (and registering it there when
  * recording is on); otherwise insert a manual payments row for any remainder. Never treats
  * booking Status alone as money received — this writes the receipt rows Financials sums.
+ *
+ * When Moneybird rejects a payment update, the local Moneybird invoice copy is left unchanged;
+ * settlement still lands in the local payments table so Financials stay accurate.
  */
 export async function settleBookingAsPaid(
   requestId: string,
@@ -38,24 +41,33 @@ export async function settleBookingAsPaid(
     .limit(1);
 
   if (live) {
-    // Push the settlement to Moneybird when possible so a later refresh does not reopen unpaid.
+    // Push settlement to Moneybird when possible. On reject/busy/failure, leave the local invoice
+    // copy untouched so a later refresh can still see the true remote unpaid balance.
+    let moneybirdOk = true;
     if (due > 0 && live.moneybirdId) {
-      await recordPayment(requestId, due, now, `admin-paid-${requestId}`).catch((err) =>
-        console.error(`[mark-paid] Moneybird record for ${r.reference}:`, err instanceof Error ? err.message : err),
-      );
+      try {
+        const outcome = await recordPayment(requestId, due, now, `admin-paid-${requestId}`);
+        if (outcome === "failed" || outcome === "busy") {
+          moneybirdOk = false;
+          console.error(`[mark-paid] Moneybird record for ${r.reference}: ${outcome}`);
+        }
+      } catch (err) {
+        moneybirdOk = false;
+        console.error(`[mark-paid] Moneybird record for ${r.reference}:`, err instanceof Error ? err.message : err);
+      }
     }
-    // Financials uses Moneybird (total − unpaid). Align total to the booking amount — an older
-    // invoice can sit below the final fare; keeping that total left Paid bookings as Pending.
-    await db
-      .update(mb)
-      .set({
-        unpaidCents: 0,
-        state: "paid",
-        paidAt: live.paidAt ?? now,
-        totalCents: total,
-        updatedAt: now,
-      })
-      .where(eq(mb.id, live.id));
+    if (moneybirdOk) {
+      await db
+        .update(mb)
+        .set({
+          unpaidCents: 0,
+          state: "paid",
+          paidAt: live.paidAt ?? now,
+          totalCents: total,
+          updatedAt: now,
+        })
+        .where(eq(mb.id, live.id));
+    }
   }
 
   // Always keep a local receipt row too: Financials can take Mollie/manual paid when a Moneybird

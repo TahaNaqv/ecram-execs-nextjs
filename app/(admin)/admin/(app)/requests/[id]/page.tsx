@@ -356,6 +356,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
               status={r.status}
               quotedAmount={r.quotedAmount}
               priced={ratePriced(r)}
+              canMarkPaid={can(admin.role, admin.permissions, "approve") || can(admin.role, admin.permissions, "financials")}
               internalNotes={r.internalNotes}
               statusLabels={d.admin.statuses}
               copy={{
