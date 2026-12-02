@@ -4,7 +4,7 @@ import { priceExtras, type ExtraLine, type ExtraPick } from "./extras.ts";
 /**
  * The client's 2027 rate card (sent 8 Nov 2026, in use from then), as data. Every booking is billed by the hour per car, at a
  * rate that depends on the car, on whether the booker is a corporate partner, and on the day of the week, in whole hours
- * and at least two. Each billed hour includes a number of kilometres per car; a transfer that drives further pays the
+ * and at least the minimum (4 hours on the 2027 card). Each billed hour includes a number of kilometres per car; a transfer that drives further pays the
  * kilometres beyond that, per car. At the end 9% VAT is added to the rides (hours and kilometres), then the €12.50 service
  * fee, once per booking, with 21% VAT of its own. Add-ons (lib/pricing/extras.ts) are added at their own prices, each with
  * its own VAT.
@@ -12,47 +12,47 @@ import { priceExtras, type ExtraLine, type ExtraPick } from "./extras.ts";
  * Read by the booking flow in the browser and by the server, which works the price out again when a booking is sent and
  * stores it: nothing here may import server-only code. Amounts are whole euro cents throughout.
  */
-export const RATE_CARD_VERSION = "2027-01";
+export const RATE_CARD_VERSION = "2027-02";
 
 export type Segment = "corporate" | "public";
 export type DayKind = "weekday" | "saturday" | "sunday";
 
-/** Euro cents per hour, per car (the 2027 card prices each model on its own). */
+/**
+ * Euro cents per hour, per car, BEFORE 9% VAT (the 2027 rate card: "Prices exclude 9% tax").
+ * Source: Ecram_Execs_Rate_Card.pdf, 2027 Rate Card, pages 1 and 2.
+ */
 const RATES: Record<VehicleKey, Record<Segment, Record<DayKind, number>>> = {
   hongqi_e_hs9: {
-    corporate: { weekday: 7500, saturday: 9375, sunday: 11719 },
-    public: { weekday: 9000, saturday: 11250, sunday: 14063 },
+    corporate: { weekday: 7500, saturday: 9500, sunday: 12000 },
+    public: { weekday: 9000, saturday: 11500, sunday: 14500 },
   },
   audi: {
     corporate: { weekday: 8000, saturday: 10000, sunday: 12500 },
-    public: { weekday: 9500, saturday: 11875, sunday: 14844 },
+    public: { weekday: 9500, saturday: 12000, sunday: 15000 },
   },
   mercedes_vle_300: {
-    corporate: { weekday: 8500, saturday: 9500, sunday: 10000 },
-    public: { weekday: 10000, saturday: 11000, sunday: 11500 },
+    corporate: { weekday: 9000, saturday: 11000, sunday: 14000 },
+    public: { weekday: 11000, saturday: 12500, sunday: 15500 },
   },
   range_rover: {
-    corporate: { weekday: 10000, saturday: 12500, sunday: 15625 },
-    public: { weekday: 12000, saturday: 15000, sunday: 18750 },
+    corporate: { weekday: 10500, saturday: 13000, sunday: 16000 },
+    public: { weekday: 12000, saturday: 15000, sunday: 19000 },
   },
   cadillac_escalade: {
-    corporate: { weekday: 10500, saturday: 13125, sunday: 16406 },
-    public: { weekday: 12500, saturday: 15625, sunday: 19531 },
+    corporate: { weekday: 11000, saturday: 13500, sunday: 16500 },
+    public: { weekday: 12500, saturday: 15500, sunday: 19500 },
   },
-  // Net of 9% VAT. The customer hourly prices are €135/€155/€165 corporate and €165/€185/€195 public.
   mercedes_esprinter: {
-    corporate: { weekday: 12385, saturday: 14220, sunday: 15138 },
-    public: { weekday: 15138, saturday: 16972, sunday: 17890 },
+    corporate: { weekday: 13500, saturday: 17500, sunday: 22500 },
+    public: { weekday: 18000, saturday: 23000, sunday: 28000 },
   },
 };
 
-/** Customer hourly price including 9% VAT, in euro cents. The quote engine still adds VAT to the net rate above. */
-const CUSTOMER_HOURLY: Partial<Record<VehicleKey, Record<Segment, Record<DayKind, number>>>> = {
-  mercedes_esprinter: {
-    corporate: { weekday: 13500, saturday: 15500, sunday: 16500 },
-    public: { weekday: 16500, saturday: 18500, sunday: 19500 },
-  },
-};
+/**
+ * Cars with a separate VAT-inclusive customer price. The 2027 card lists every car before VAT, so none has one now
+ * (the eSprinter used to). Leave empty unless the client publishes a gross price for a car again.
+ */
+const CUSTOMER_HOURLY: Partial<Record<VehicleKey, Record<Segment, Record<DayKind, number>>>> = {};
 
 /** Kilometres each billed hour includes, per car (the 2027 card's kilometre allowance). */
 const KM_PER_HOUR: Record<VehicleKey, number> = {
@@ -61,7 +61,7 @@ const KM_PER_HOUR: Record<VehicleKey, number> = {
   mercedes_vle_300: 40,
   range_rover: 35,
   cadillac_escalade: 35,
-  mercedes_esprinter: 25,
+  mercedes_esprinter: 35,
 };
 
 /** Euro cents per kilometre beyond the allowance, the same for every car. */
