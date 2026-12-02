@@ -213,14 +213,19 @@ test("W4: the concierge answers what it can in the visitor's language, and says 
   expect(bestMatch("how do I reach you by phone", faqs)?.answer).toBe(c.faq16A);
   expect(bestMatch("are the cars electric?", faqs)?.answer).toBe(c.faq10A);
 
-  expect(await ask("How much does it cost?")).toEqual({ reply: c.faq15A, handoff: false });
-  expect(await ask("Hello!")).toEqual({ reply: c.welcome, handoff: false });
+  // Name and email first (saved on the admin chat); business answers follow once contact is known.
+  expect(await ask("Hello!")).toEqual({ reply: c.askContact, handoff: false });
+  expect(await ask("How much does it cost?")).toEqual({ reply: c.askContact, handoff: false });
+  const withLead = { name: "Alex Example", email: "alex@example.com" };
+  const askWithLead = async (message: string, locale: "en" | "nl" = "en") =>
+    (await (await api.post("/api/concierge", { data: { message, locale, draft: withLead } })).json()) as { reply: string; handoff: boolean };
+  expect(await askWithLead("How much does it cost?")).toEqual({ reply: c.faq15A, handoff: false });
   // Something it cannot answer is said plainly, with what it can help with, and goes to the team
-  const unknown = await ask("suggest me food places");
+  const unknown = await askWithLead("suggest me food places");
   expect(unknown).toEqual({ reply: c.fallbackScope, handoff: true });
   // In Dutch for a Dutch visitor
-  expect(await ask("tell me weather places", "nl")).toEqual({ reply: nl.conciergeSection.fallbackScope, handoff: true });
-  expect((await ask("Hoeveel kost een rit?", "nl")).reply).toBe(nl.conciergeSection.faq15A);
+  expect(await askWithLead("tell me weather places", "nl")).toEqual({ reply: nl.conciergeSection.fallbackScope, handoff: true });
+  expect((await askWithLead("Hoeveel kost een rit?", "nl")).reply).toBe(nl.conciergeSection.faq15A);
   await api.dispose();
 });
 

@@ -576,6 +576,8 @@
     "fallbackScope": "I can answer questions about booking and cancellations, airport transfers and flight tracking, our fully electric fleet, corporate accounts, waiting time and our chauffeurs. For anything else, our reservations team is available 24/7 via WhatsApp.",
     "fallbackBusy": "Our reservations desk is available day and night. You can contact our team directly via WhatsApp.",
     "welcome": "Good day. I am the Ecram Execs Concierge. How may I assist with your journey today?",
+    "askContact": "Good day. I am the Ecram Execs Concierge. May I have your full name and email address first, so I can assist you?",
+    "helpOffer": "Thank you. How may I help — booking a ride, prices and rates, minimum hours and notice, our fleet, airport transfers, add-ons, or corporate accounts?",
     "whatsappCta": "Continue on WhatsApp",
     "whatsappHandoff": "Transfer to WhatsApp",
     "chipAirport": "Airport Transfers",

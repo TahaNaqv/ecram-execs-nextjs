@@ -8,7 +8,7 @@ import type { Locale } from "@/lib/i18n/config";
 import { cleanPhoneInput } from "@/lib/phone";
 import { plain } from "./plain";
 import { PLACE_KINDS, type PlaceKind } from "@/lib/places/types";
-import { cleanExtras, extrasLine, TRAILER_KEY, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
+import { cleanExtras, extrasLine, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
 import { COUNTRY_CODES, hourlyDurations } from "@/lib/quotes/constants";
 import { MAX_STOPS, asWait } from "@/lib/quotes/stops";
 import { MIN_HOURS } from "@/lib/pricing/rates";
@@ -108,8 +108,8 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
   extras: (v) => {
     if (!Array.isArray(v)) return undefined;
     if (v.length === 0) return [];
-    // The chat books the in-car add-ons only: the trailer is chosen on the website, priced by the hour
-    const picks = cleanExtras(v).filter((pick) => pick.key !== TRAILER_KEY);
+    // Full catalogue including the luggage trailer (hourly); same set as the website extras step.
+    const picks = cleanExtras(v);
     return picks.length > 0 ? picks : undefined;
   },
 };
@@ -279,6 +279,17 @@ export function todayLabel() {
  * and the models coming soon (shown greyed out there, lib/fleet/catalog.ts comingSoon). If the table cannot be read no
  * switched-off car is hidden, as there.
  */
+/** Models with no available register unit — hidden even when browsing the fleet in chat. */
+export async function switchedOffVehicleKeys(): Promise<ReadonlySet<string>> {
+  try {
+    const rows = await db.select({ id: vehicles.id, modelKey: vehicles.modelKey, status: vehicles.status }).from(vehicles);
+    return new Set(switchedOffKeys(rows));
+  } catch (error) {
+    console.error("Failed to read vehicle availability:", error);
+    return new Set();
+  }
+}
+
 export async function unavailableVehicleKeys(): Promise<ReadonlySet<string>> {
   const soon = Object.keys(await comingSoon());
   try {
@@ -317,7 +328,9 @@ export function assess(
   if (!draft.phone) missing.push("phone");
   // A number for the person travelling means nothing without their name (the form asks for the name first)
   if (draft.passengerPhone && !draft.passengerName) missing.push("passengerName");
-  // Asked after the journey and the contact details, and not assumed: the card stays back until the visitor says yes or no
+  // Must be chosen (fleet key or "advise"): tripOf defaults an unset car to advise, which would otherwise mark ready and show the receipt too early
+  if (!draft.vehicle) missing.push("vehicle");
+  // Asked after the car, and not assumed: the card stays back until the visitor says yes or no
   if (missing.length === 0 && draft.extras === undefined) missing.push("extras");
 
   const trip = tripOf(draft);

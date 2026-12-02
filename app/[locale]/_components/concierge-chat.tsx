@@ -637,6 +637,7 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
                     copy={{
                       label: cardCopy.reviewExtras || "Add-ons",
                       price: cardCopy.extrasPrice || "{price} excl. {rate}% BTW / VAT",
+                      priceFrom: "from {price} incl. {rate}% BTW / VAT",
                       add: cardCopy.extrasAdd || "Add",
                       added: cardCopy.extrasAdded || "Added",
                       fewer: cardCopy.extrasFewer || "Fewer {item}",

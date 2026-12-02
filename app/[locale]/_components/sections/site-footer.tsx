@@ -92,7 +92,7 @@ export async function SiteFooter() {
       </div>
       <div className="light-surface bg-white text-ink-600">
         {/* From md the copyright and icons share one row. From lg the icons sit in the middle. */}
-        <div className="mx-auto grid max-w-[1280px] gap-4 px-4 pt-5 pb-16 text-[12px] sm:px-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-center md:px-8 md:py-5 lg:grid-cols-[1fr_auto_1fr] 2xl:max-w-[1440px]">
+        <div className="mx-auto grid max-w-[1280px] gap-4 px-4 py-5 text-[12px] sm:px-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-center md:px-8 lg:grid-cols-[1fr_auto_1fr] 2xl:max-w-[1440px]">
           <span>
             © <CopyrightYear /> Ecram Execs{siteConfig.kvk && ` · KvK ${siteConfig.kvk}`} ·{" "}
             <Link className="text-inherit" href={localizedPath("/privacy", locale)}>

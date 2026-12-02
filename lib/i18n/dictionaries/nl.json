@@ -576,6 +576,8 @@
     "fallbackScope": "Ik kan vragen beantwoorden over boeken en annuleren, luchthaventransfers en vluchttracking, ons volledig elektrische wagenpark, zakelijke accounts, wachttijd en onze chauffeurs. Voor al het andere is ons reserveringsteam 24/7 bereikbaar via WhatsApp.",
     "fallbackBusy": "Ons reserveringsbureau is dag en nacht bereikbaar. U kunt rechtstreeks contact opnemen met ons team via WhatsApp.",
     "welcome": "Goedendag. Ik ben de Ecram Execs Concierge. Hoe kan ik u vandaag helpen met uw reis?",
+    "askContact": "Goedendag. Ik ben de Ecram Execs Concierge. Mag ik eerst uw volledige naam en e-mailadres, zodat ik u kan helpen?",
+    "helpOffer": "Dank u. Waarmee kan ik helpen — een rit boeken, prijzen en tarieven, minimale uren en aanzegtermijn, onze vloot, luchthaventransfers, bijboekingen, of zakelijke accounts?",
     "whatsappCta": "Doorgaan via WhatsApp",
     "whatsappHandoff": "Overdragen naar WhatsApp",
     "chipAirport": "Luchthaventransfers",

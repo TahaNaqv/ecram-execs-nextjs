@@ -1,5 +1,5 @@
 import { VEHICLE_CHOICES } from "@/lib/fleet/vehicles";
-import { CHOCOLATE_OPTIONS, IN_CAR_EXTRA_KEYS, MAX_PER_EXTRA } from "@/lib/pricing/extras";
+import { CHAT_EXTRA_KEYS, CHOCOLATE_OPTIONS, MAX_PER_EXTRA } from "@/lib/pricing/extras";
 import { PLACE_KINDS } from "@/lib/places/types";
 import { hourlyDurations } from "@/lib/quotes/constants";
 
@@ -63,16 +63,16 @@ export const BOOKING_TOOL = {
       extras: {
         type: ["array", "null"],
         description:
-          "Add-ons waiting in the car. Send the whole list each time; it replaces the previous one. " +
+          "Add-ons for the ride, including the luggage trailer. Send the whole list each time; it replaces the previous one. " +
           "An empty list means the visitor wants none. null clears the answer so it can be asked again. " +
-          `Each item is one catalogue add-on, at most ${MAX_PER_EXTRA} of it. ` +
-          'chocolates needs option "classic" or "dairy_free".',
+          `Each item is one catalogue add-on (trailer at most 1; others at most ${MAX_PER_EXTRA}). ` +
+          'chocolates needs option "classic" or "dairy_free". The trailer is billed by the hour (minimum hours on the rate card).',
         items: {
           type: "object",
           additionalProperties: false,
           required: ["key", "count"],
           properties: {
-            key: { type: "string", enum: [...IN_CAR_EXTRA_KEYS] },
+            key: { type: "string", enum: [...CHAT_EXTRA_KEYS] },
             count: { type: "integer", minimum: 1, maximum: MAX_PER_EXTRA },
             option: { type: "string", enum: [...CHOCOLATE_OPTIONS], description: 'For chocolates only: "classic" or "dairy_free"' },
           },

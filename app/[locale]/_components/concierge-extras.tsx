@@ -4,9 +4,9 @@ import { useRef, useState } from "react";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
 import {
+  CHAT_EXTRA_KEYS,
   CHOCOLATE_OPTIONS,
   EXTRAS,
-  IN_CAR_EXTRA_KEYS,
   MAX_PER_EXTRA,
   type ExtraKey,
   type ExtraNames,
@@ -19,6 +19,8 @@ export type ExtrasCopy = {
   label: string;
   /** "{price} excl. {rate}% BTW / VAT" */
   price: string;
+  /** Optional: "from {price} incl. {rate}% BTW / VAT" for the hourly trailer */
+  priceFrom?: string;
   add: string;
   added: string;
   fewer: string;
@@ -40,6 +42,7 @@ export type ExtrasCarouselItem = {
   price: string;
   vatRate: number;
   image: string;
+  hourly?: boolean;
 };
 
 /** The same zoom as the booking cards, inside this strip's wider photo frame. */
@@ -55,13 +58,25 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
 );
 
 function isExtraKey(key: string): key is ExtraKey {
-  return (IN_CAR_EXTRA_KEYS as readonly string[]).includes(key);
+  return (CHAT_EXTRA_KEYS as readonly string[]).includes(key);
 }
 
-/** Build carousel cards from extras.ts when the API did not send items. */
+/** Build carousel cards from extras.ts when the API did not send items (includes the luggage trailer). */
 export function extrasCarouselFromCatalog(names: ExtraNames, locale: Locale): ExtrasCarouselItem[] {
-  return IN_CAR_EXTRA_KEYS.map((key) => {
+  return CHAT_EXTRA_KEYS.map((key) => {
     const spec = EXTRAS[key];
+    if (spec.hourly) {
+      const fromCents = spec.hourly.gross.public * spec.hourly.minHours;
+      return {
+        key,
+        name: names[key],
+        priceCents: fromCents,
+        price: formatCents(fromCents, locale),
+        vatRate: spec.vatRate,
+        image: spec.image,
+        hourly: true,
+      };
+    }
     return {
       key,
       name: names[key],
@@ -161,6 +176,8 @@ export function ExtrasCarousel({
           const name = item.name || names[key];
           const priceLabel = item.price || formatCents(item.priceCents || spec.unit, locale);
           const vatPct = Math.round((item.vatRate ?? spec.vatRate) * 100);
+          const hourly = Boolean(item.hourly || spec.hourly);
+          const max = spec.max ?? MAX_PER_EXTRA;
           return (
             <li
               key={key}
@@ -182,7 +199,9 @@ export function ExtrasCarousel({
               <div className="flex flex-col gap-2.5 p-3.5">
                 <span className="text-[14px] font-semibold leading-snug text-white">{name}</span>
                 <span className="text-[13px] font-medium text-white tabular-nums">
-                  {interpolate(copy.price, { price: priceLabel, rate: vatPct })}
+                  {hourly
+                    ? interpolate(copy.priceFrom || "from {price} incl. {rate}% BTW / VAT", { price: priceLabel, rate: vatPct })
+                    : interpolate(copy.price, { price: priceLabel, rate: vatPct })}
                 </span>
                 {interactive && spec.options && (
                   <fieldset className="m-0 grid grid-cols-2 gap-1.5 border-0 p-0">
@@ -234,8 +253,8 @@ export function ExtrasCarousel({
                       </span>
                       <button
                         type="button"
-                        onClick={() => count < MAX_PER_EXTRA && setCount(key, count + 1, option)}
-                        aria-disabled={count >= MAX_PER_EXTRA || undefined}
+                        onClick={() => count < max && setCount(key, count + 1, option)}
+                        aria-disabled={count >= max || undefined}
                         aria-label={interpolate(copy.more, { item: name })}
                         className="grid size-8 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-[18px] text-white hover:bg-white/10 aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
                       >

@@ -28,7 +28,22 @@ const clamp = (n: number, min: number, max: number) => (Number.isInteger(n) && n
 export function readPartyDetails(message: string): PartyBits {
   const text = message.trim();
   const out: PartyBits = {};
-  const email = text.match(EMAIL)?.[0];
+  // "Aish Murtaza,aish@x.com" / "Aish Murtaza, aish@x.com" / "Aish Murtaza aish@x.com" — after the contact ask
+  const emailAt = text.match(EMAIL);
+  if (emailAt && emailAt.index != null) {
+    const before = text.slice(0, emailAt.index).replace(/[,;:\s]+$/g, "").trim();
+    if (
+      before.length > 1 &&
+      before.length <= 80 &&
+      /^[A-Za-z][A-Za-z'’. -]*[A-Za-z.]$/i.test(before) &&
+      !/\b(?:travell?ing|traling|traveling|alone|passengers?|bags?|luggage)\b/i.test(before)
+    ) {
+      out.name = before.replace(/\s+/g, " ");
+      out.email = emailAt[0].toLowerCase();
+      return out;
+    }
+  }
+  const email = emailAt?.[0];
   if (email) out.email = email.toLowerCase();
   const named = text.match(NAME)?.[1]?.replace(/[.,!?]+$/, "").trim();
   if (named && named.length > 1 && !/\b(?:travell?ing|traling|traveling|alone)\b/i.test(named)) out.name = named.replace(/\s+/g, " ");

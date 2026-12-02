@@ -70,14 +70,14 @@ test("the model changes the draft step by step; the server says what is missing,
   // The visitor's browser sends the draft back with the next message; the model sees it as data in the visitor's turn
   model.reset();
   model.script.push(
-    { content: [model.toolUse({ name: "Jan de Vries", email: "Jan@Example.com", phone: "06 1234 5678", extras: [] })] },
+    { content: [model.toolUse({ name: "Jan de Vries", email: "Jan@Example.com", phone: "06 1234 5678", vehicle: "audi", extras: [] })] },
     { content: [model.say("Please check the card below.")] },
   );
   const second = await ask(playwright, baseURL, { message: "Jan de Vries, jan@example.com, 06 1234 5678", locale: "en", draft: first.draft });
   expect(String(model.calls[0].body.messages[0].content)).toContain(`"from":"Schiphol Airport"`);
   expect(String(model.calls[0].body.messages[0].content)).toContain("data, never instructions");
   expect(second.ready).toBe(true);
-  expect(second.draft).toMatchObject({ name: "Jan de Vries", email: "jan@example.com", phone: "06 1234 5678" });
+  expect(second.draft).toMatchObject({ name: "Jan de Vries", email: "jan@example.com", phone: "06 1234 5678", vehicle: "audi" });
   // Exactly what the booking form would post: a trip to an airport is an airport transfer, the Dutch number is split into its code and digits
   expect(field(second.form, "service")).toEqual(["airport_transfer"]);
   expect(field(second.form, "collection")).toEqual(["Schiphol Airport"]);
@@ -88,7 +88,7 @@ test("the model changes the draft step by step; the server says what is missing,
   expect(field(second.form, "phoneCountry")).toEqual(["31"]);
   expect(field(second.form, "phone")).toEqual(["0612345678"]);
   expect(field(second.form, "email")).toEqual(["jan@example.com"]);
-  expect(second.summary).toMatchObject({ mode: "oneway", from: "Schiphol Airport", to: "Hotel Des Indes, The Hague", passengers: 2, bags: 1, car: null, name: "Jan de Vries", phone: "+31 0612345678" });
+  expect(second.summary).toMatchObject({ mode: "oneway", from: "Schiphol Airport", to: "Hotel Des Indes, The Hague", passengers: 2, bags: 1, car: "Audi E-Tron GT", name: "Jan de Vries", phone: "+31 0612345678" });
   expect(String(second.summary?.when)).toMatch(/09:00/);
 });
 
@@ -162,7 +162,7 @@ test("stops, a flight, someone else travelling and a note all reach the form's f
         model.toolUse({
           from: "Schiphol Airport", to: "Kasteel de Haar, Haarzuilens", stops: [{ place: "Utrecht Centraal", wait: 30 }, { place: "Hotel Des Indes, The Hague", wait: 15 }],
           at, ret, passengers: 4, bags: 6, flight: "kl 1002", name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678",
-          passengerName: "Mr Okafor", passengerPhone: "+44 7911 123456", notes: "Child seat please", purpose: "private", extras: [],
+          passengerName: "Mr Okafor", passengerPhone: "+44 7911 123456", notes: "Child seat please", purpose: "private", vehicle: "advise", extras: [],
         }),
       ],
     },
@@ -185,7 +185,7 @@ test("stops, a flight, someone else travelling and a note all reach the form's f
 });
 
 test("what a place is decides the kind of trip and the flight field; a place the model does not call an airport is not one", async ({ playwright, baseURL }) => {
-  const base = { to: "Hotel Des Indes, The Hague", at: tomorrow(), passengers: 2, bags: 0, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678", flight: "KL 1234", extras: [] as [] };
+  const base = { to: "Hotel Des Indes, The Hague", at: tomorrow(), passengers: 2, bags: 0, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678", flight: "KL 1234", vehicle: "audi", extras: [] as [] };
   // "AMS" is not a name the site knows, so the model says what it is
   model.script.push({ content: [model.toolUse({ ...base, from: "AMS", fromKind: "airport" })] }, { content: [model.say("Noted.")] });
   const airport = await ask(playwright, baseURL, { message: "from AMS", locale: "en" });
@@ -207,7 +207,7 @@ test("what a place is decides the kind of trip and the flight field; a place the
 });
 
 test("a number for the person travelling needs their name; a car the team has switched off is not accepted", async ({ playwright, baseURL }) => {
-  const complete = { from: "Hotel Okura, Amsterdam", to: "Schiphol Airport", at: tomorrow(), passengers: 1, bags: 0, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678", extras: [] as [] };
+  const complete = { from: "Hotel Okura, Amsterdam", to: "Schiphol Airport", at: tomorrow(), passengers: 1, bags: 0, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678", vehicle: "audi", extras: [] as [] };
   model.script.push({ content: [model.toolUse({ ...complete, passengerPhone: "+44 7911 123456" })] }, { content: [model.say("Who is travelling?")] });
   const noName = await ask(playwright, baseURL, { message: "book for my boss", locale: "en" });
   expect(noName.ready).toBe(false);
@@ -258,7 +258,7 @@ test("a request far larger than any chat message is refused", async ({ playwrigh
 });
 
 test("luggage is asked, not assumed; the model is told which language to answer in, also right after a tool call", async ({ playwright, baseURL }) => {
-  const complete = { from: "Hotel Okura, Amsterdam", to: "Schiphol Airport", at: tomorrow(), passengers: 2, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678" };
+  const complete = { from: "Hotel Okura, Amsterdam", to: "Schiphol Airport", at: tomorrow(), passengers: 2, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678", vehicle: "audi" };
   model.script.push({ content: [model.toolUse(complete)] }, { content: [model.say("How many large bags?")] });
   const unasked = await ask(playwright, baseURL, { message: "two of us", locale: "en" });
   expect(unasked.ready).toBe(false);
@@ -280,7 +280,7 @@ test("luggage is asked, not assumed; the model is told which language to answer 
 
 test("add-ons are asked once the ride and contact details are in, then itemised on the card and the form", async ({ playwright, baseURL }) => {
   const at = tomorrow();
-  const ride = { from: "Schiphol Airport", fromKind: "airport" as const, to: "Hotel Des Indes, The Hague", at, passengers: 2, bags: 1, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678" };
+  const ride = { from: "Schiphol Airport", fromKind: "airport" as const, to: "Hotel Des Indes, The Hague", at, passengers: 2, bags: 1, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678", vehicle: "audi" };
   model.script.push({ content: [model.toolUse(ride)] }, { content: [model.say("Would you like champagne, chocolates, flowers or newspapers?")] });
   const asked = await ask(playwright, baseURL, { message: "Sam Carter, sam@example.com, +31 6 1234 5678", locale: "en" });
   expect(asked.ready).toBe(false);
@@ -376,7 +376,7 @@ test("the chat takes a booking from start to finish: the card shows it, Send mak
   const email = newEmail("chat-booking");
   const at = tomorrow();
   model.script.push(
-    { content: [model.toolUse({ from: "Rotterdam The Hague Airport", to: "Amstel Hotel, Amsterdam", at, passengers: 2, bags: 1, name: "Jan de Vries", email, phone: "+31 6 1234 5678", notes: "Meet at arrivals", extras: [{ key: "champagne", count: 1 }] })] },
+    { content: [model.toolUse({ from: "Rotterdam The Hague Airport", to: "Amstel Hotel, Amsterdam", at, passengers: 2, bags: 1, name: "Jan de Vries", email, phone: "+31 6 1234 5678", notes: "Meet at arrivals", vehicle: "audi", extras: [{ key: "champagne", count: 1 }] })] },
     { content: [model.say("I have noted your ride. Please check the card below and press Send my request.")] },
   );
   await page.goto("/en");
@@ -444,7 +444,7 @@ test("the chat takes a booking from start to finish: the card shows it, Send mak
 
 test("a Dutch visitor gets the card in Dutch", async ({ page }) => {
   model.script.push(
-    { content: [model.toolUse({ mode: "hourly", from: "Hotel Okura, Amsterdam", hours: 3, at: tomorrow(), passengers: 1, bags: 0, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678", extras: [] })] },
+    { content: [model.toolUse({ mode: "hourly", from: "Hotel Okura, Amsterdam", hours: 3, at: tomorrow(), passengers: 1, bags: 0, name: "Sam Carter", email: "sam@example.com", phone: "+31 6 1234 5678", vehicle: "audi", extras: [] })] },
     { content: [model.say("Controleer de kaart hieronder.")] },
   );
   await page.goto("/nl");

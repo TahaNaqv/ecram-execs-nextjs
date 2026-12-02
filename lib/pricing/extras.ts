@@ -18,8 +18,10 @@ export const TRAILER_KEY = "trailer" satisfies (typeof EXTRA_KEYS)[number];
 export const TRAILER_SUITCASES = 15;
 /** The add-ons kept in stock (the admin's Add-ons page and its low-stock reminders): everything but the trailer. */
 export const STOCKED_EXTRA_KEYS = EXTRA_KEYS.filter((key) => key !== TRAILER_KEY);
-/** The add-ons that wait in the car (the chat's carousel and booking tool offer these; the trailer is booked on the website). */
+/** In-car add-ons only (no trailer) — inventory / stocked catalogue. */
 export const IN_CAR_EXTRA_KEYS = STOCKED_EXTRA_KEYS;
+/** Everything the concierge chat carousel and booking tool can offer, including the luggage trailer. */
+export const CHAT_EXTRA_KEYS = EXTRA_KEYS;
 export type ExtraKey = (typeof EXTRA_KEYS)[number];
 
 /** The chocolate box comes in two selections, so a guest with a dietary need can still have one. */
