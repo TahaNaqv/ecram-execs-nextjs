@@ -4,7 +4,9 @@ import { db } from "@/lib/db";
 import { quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { heldKeys } from "@/lib/fleet/held";
-import { vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
+import { UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
+
+const REGISTERABLE_MODEL_KEYS = new Set<string>([...VEHICLE_KEYS, ...UPCOMING.map((car) => car.key)]);
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
@@ -102,7 +104,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const rateSunday = optionalCents(formData, "rateSunday");
   // A car registered as one of the printed models counts as one more of that model; "" is a car typed in by hand
   const modelText = optionalText(formData, "modelKey");
-  const modelKey = modelText && (VEHICLE_KEYS as readonly string[]).includes(modelText) ? modelText : null;
+  const modelKey = modelText && REGISTERABLE_MODEL_KEYS.has(modelText) ? modelText : null;
   if (modelText && !modelKey) return { ok: false, error: "model" };
   const evRangeKm = optionalInt(formData, "evRangeKm", 0, 2000);
   if (optionalText(formData, "evRangeKm") && evRangeKm == null) return { ok: false, error: "range" };

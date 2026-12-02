@@ -15,6 +15,12 @@ export const ACTIVE_STATUSES = ["new", "contacted", "confirmed", "quoted", "paid
 export type ActiveStatus = (typeof ACTIVE_STATUSES)[number];
 
 /**
+ * Status filter tabs on the bookings list. No "Awaiting payment" (`quoted`) — those rows sit under In discussion.
+ * Paid stays as a filter (automatic from payment), Cancelled as the exit state.
+ */
+export const LIST_FILTER_STATUSES = ["new", "contacted", "confirmed", "paid", "completed", "cancelled"] as const;
+
+/**
  * Badge label for the header / list: reflects money when fully paid, otherwise the lifecycle status.
  * `quoted` → In discussion (Awaiting payment removed from the menu). Completed / cancelled stay as-is.
  */

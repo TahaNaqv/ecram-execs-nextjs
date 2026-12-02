@@ -14,11 +14,47 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { customerHourly, formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
 import { MODEL_TEMPLATES, modelTemplate, type ModelTemplate } from "@/lib/fleet/templates";
-import { vehicleModel } from "@/lib/fleet/vehicles";
-import { modelTally, tallyKey } from "@/lib/fleet/tally";
+import { FLEET, UPCOMING, vehicleModel } from "@/lib/fleet/vehicles";
+import { catalogTallyModels, modelTally, tallyKey } from "@/lib/fleet/tally";
 import { pushToast } from "../../_components/action-feedback";
 
 type VehicleCopy = Dictionary["admin"]["vehicles"];
+
+const CATALOG_PREFIX = "catalog:";
+const isCatalogPlaceholder = (id: string) => id.startsWith(CATALOG_PREFIX);
+
+/** Catalog models with no register unit yet — shown in the table so Coming soon / Bookable cards always have a matching row. */
+function catalogPlaceholders(registered: readonly VehicleRow[]): VehicleRow[] {
+  const present = new Set(
+    registered.map((row) => tallyKey(row)).filter((key) => !key.startsWith("car:")),
+  );
+  const imagesOf = (key: string) =>
+    FLEET.find((vehicle) => vehicle.key === key)?.images ?? UPCOMING.find((vehicle) => vehicle.key === key)?.images ?? [];
+  const epoch = new Date(0);
+  return catalogTallyModels()
+    .filter((model) => !present.has(model.key))
+    .map((model) => ({
+      id: `${CATALOG_PREFIX}${model.key}`,
+      name: model.name,
+      vin: null,
+      licensePlate: null,
+      color: null,
+      evRangeKm: 0,
+      batterySoC: 0,
+      status: "unavailable",
+      apkExpiry: null,
+      insuranceExpiry: null,
+      iltPermitStatus: "Pending",
+      images: [...imagesOf(model.key)],
+      seats: null,
+      luggage: null,
+      rateWeekday: null,
+      rateSaturday: null,
+      rateSunday: null,
+      modelKey: model.key,
+      updatedAt: epoch,
+    }));
+}
 
 const labelClass = "mb-1.5 block text-[13px] font-medium leading-5 text-zinc-700";
 const fieldClass =
@@ -155,6 +191,11 @@ function fillFromModel(form: HTMLFormElement | null, template: ModelTemplate) {
 
 function ModelField({ initial, formRef, copy }: { initial: string; formRef: React.RefObject<HTMLFormElement | null>; copy: VehicleCopy }) {
   const [model, setModel] = useState(initial);
+  useEffect(() => {
+    setModel(initial);
+    const template = modelTemplate(initial);
+    if (template) fillFromModel(formRef.current, template);
+  }, [initial, formRef]);
   const chosen = modelTemplate(model);
   return (
     <div className="min-w-0">
@@ -291,8 +332,11 @@ export function FleetComplianceSentinel({
 }) {
   const soon = new Set(comingSoonKeys);
   const modelComingSoon = (row: { id: string; modelKey?: string | null }) => {
-    const model = vehicleModel(row);
-    return Boolean(model && soon.has(model));
+    const key =
+      vehicleModel(row) ??
+      (row.modelKey && soon.has(row.modelKey) ? row.modelKey : null) ??
+      (isCatalogPlaceholder(row.id) ? row.id.slice(CATALOG_PREFIX.length) : null);
+    return Boolean(key && soon.has(key));
   };
   const router = useRouter();
   const [vehicleList, setVehicleList] = useState<VehicleRow[]>(vehicles);
@@ -301,10 +345,12 @@ export function FleetComplianceSentinel({
     setVehicleSource(vehicles);
     setVehicleList(vehicles);
   }
+  const displayList = [...vehicleList, ...catalogPlaceholders(vehicleList)];
   const [view, setView] = useState<"table" | "showcase" | "apk">("table");
-  const [selectedId, setSelectedId] = useState<string | null>(vehicles[0]?.id ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editor, setEditor] = useState<VehicleRow | null>(null);
+  const [draftModelKey, setDraftModelKey] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
@@ -335,10 +381,11 @@ export function FleetComplianceSentinel({
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   // A filter on a model whose last unit was removed falls back to the whole fleet
   const filter = modelFilter && tally.some((entry) => entry.key === modelFilter) ? modelFilter : null;
-  const shown = filter ? vehicleList.filter((vehicle) => tallyKey(vehicle) === filter) : vehicleList;
+  const shown = filter ? displayList.filter((vehicle) => tallyKey(vehicle) === filter) : displayList;
   const selected = shown.find((vehicle) => vehicle.id === selectedId) ?? shown[0] ?? null;
 
   const handleToggle = (vehId: string, currentStatus: string) => {
+    if (isCatalogPlaceholder(vehId)) return;
     const nextStatus = currentStatus === "available" ? "unavailable" : "available";
     setVehicleList((prev) =>
       prev.map((v) => (v.id === vehId ? { ...v, status: nextStatus } : v))
@@ -356,6 +403,7 @@ export function FleetComplianceSentinel({
   };
 
   const handleDelete = (vehId: string, name: string) => {
+    if (isCatalogPlaceholder(vehId)) return;
     setPendingDelete({ id: vehId, name });
   };
 
@@ -382,8 +430,13 @@ export function FleetComplianceSentinel({
     return () => window.removeEventListener("keydown", onKey);
   }, [pendingDelete]);
 
-  const openEditor = (veh: VehicleRow | null) => {
-    setEditor(veh);
+  const openEditor = (veh: VehicleRow | null, modelKey = "") => {
+    const draft =
+      veh && !isCatalogPlaceholder(veh.id)
+        ? vehicleModel(veh) ?? veh.modelKey ?? ""
+        : modelKey || (veh?.modelKey ?? "");
+    setEditor(veh && !isCatalogPlaceholder(veh.id) ? veh : null);
+    setDraftModelKey(draft);
     setFormError(null);
     setIsAddModalOpen(true);
   };
@@ -499,7 +552,7 @@ export function FleetComplianceSentinel({
       ) : null}
 
       <div className="flex min-h-[32rem] w-full flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm">
-          {vehicleList.length === 0 ? (
+          {displayList.length === 0 ? (
             <p className="p-8 text-center text-sm text-zinc-400">{copy.emptyFleet}</p>
           ) : view === "showcase" && selected ? (
             <div className="grid items-stretch gap-4 bg-zinc-50 p-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
@@ -539,7 +592,9 @@ export function FleetComplianceSentinel({
                 copy={copy}
                 usage={usage[selected.id]}
                 comingSoon={modelComingSoon(selected)}
-                onToggle={() => handleToggle(selected.id, selected.status)}
+                onToggle={() => {
+                  if (!isCatalogPlaceholder(selected.id)) handleToggle(selected.id, selected.status);
+                }}
               />
             </div>
           ) : view === "table" ? (
@@ -590,7 +645,15 @@ export function FleetComplianceSentinel({
                           {corporateRate(rateKey(veh), "sunday", copy) ? <span className="mt-1 block text-[11px] font-normal text-zinc-500">{corporateRate(rateKey(veh), "sunday", copy)}</span> : null}
                         </td>
                         <td className="px-4 py-3.5 text-center">
-                          {comingSoon ? (
+                          {isCatalogPlaceholder(veh.id) ? (
+                            <span
+                              className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${
+                                comingSoon ? "bg-amber-50 text-amber-800 ring-amber-200" : "bg-zinc-100 text-zinc-600 ring-zinc-200"
+                              }`}
+                            >
+                              {comingSoon ? copy.soonToggle : copy.statusOff}
+                            </span>
+                          ) : comingSoon ? (
                             <span className="inline-flex rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">{copy.soonToggle}</span>
                           ) : (
                             <AvailabilitySwitch on={isAvailable} onClick={() => handleToggle(veh.id, veh.status)} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
@@ -599,21 +662,33 @@ export function FleetComplianceSentinel({
 
                         <td className="px-4 py-3.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-3">
-                            <button
-                              type="button"
-                              onClick={() => openEditor(veh)}
-                              className="text-blue-600 font-medium hover:underline cursor-pointer"
-                            >
-                              {copy.editTitle}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(veh.id, veh.name)}
-                              className="text-zinc-400 hover:text-rose-600 p-1 rounded transition cursor-pointer"
-                              title={copy.deleteVehicle}
-                            >
-                              <TrashIcon size={15} />
-                            </button>
+                            {isCatalogPlaceholder(veh.id) ? (
+                              <button
+                                type="button"
+                                onClick={() => openEditor(null, veh.modelKey ?? "")}
+                                className="text-blue-600 font-medium hover:underline cursor-pointer"
+                              >
+                                {copy.addVehicleAction.trim()}
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditor(veh)}
+                                  className="text-blue-600 font-medium hover:underline cursor-pointer"
+                                >
+                                  {copy.editTitle}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(veh.id, veh.name)}
+                                  className="text-zinc-400 hover:text-rose-600 p-1 rounded transition cursor-pointer"
+                                  title={copy.deleteVehicle}
+                                >
+                                  <TrashIcon size={15} />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -649,21 +724,33 @@ export function FleetComplianceSentinel({
                       </td>
                       <td className="px-4 py-3.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-3">
-                          <button
-                            type="button"
-                            onClick={() => openEditor(veh)}
-                            className="text-blue-600 font-medium hover:underline cursor-pointer"
-                          >
-                            {copy.editTitle}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(veh.id, veh.name)}
-                            className="text-zinc-400 hover:text-rose-600 p-1 rounded transition cursor-pointer"
-                            title={copy.deleteVehicle}
-                          >
-                            <TrashIcon size={15} />
-                          </button>
+                          {isCatalogPlaceholder(veh.id) ? (
+                            <button
+                              type="button"
+                              onClick={() => openEditor(null, veh.modelKey ?? "")}
+                              className="text-blue-600 font-medium hover:underline cursor-pointer"
+                            >
+                              {copy.addVehicleAction.trim()}
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditor(veh)}
+                                className="text-blue-600 font-medium hover:underline cursor-pointer"
+                              >
+                                {copy.editTitle}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(veh.id, veh.name)}
+                                className="text-zinc-400 hover:text-rose-600 p-1 rounded transition cursor-pointer"
+                                title={copy.deleteVehicle}
+                              >
+                                <TrashIcon size={15} />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -724,7 +811,7 @@ export function FleetComplianceSentinel({
             <h3 className="text-base font-semibold text-zinc-950 mb-4">{editor ? copy.editTitle : copy.registerTitle}</h3>
             <form
               ref={formRef}
-              key={editor?.id ?? "new"}
+              key={editor?.id ?? `new:${draftModelKey}`}
               onSubmit={(e) => {
                 e.preventDefault();
                 const data = new FormData(e.currentTarget);
@@ -752,7 +839,7 @@ export function FleetComplianceSentinel({
               className="min-w-0 space-y-4"
             >
               {editor ? <input type="hidden" name="id" value={editor.id} /> : null}
-              <ModelField initial={editor ? (vehicleModel(editor) ?? "") : ""} formRef={formRef} copy={copy} />
+              <ModelField initial={editor ? (vehicleModel(editor) ?? editor.modelKey ?? "") : draftModelKey} formRef={formRef} copy={copy} />
               <div>
                 <label className={labelClass} htmlFor="vehicle-name">{copy.labelModel}</label>
                 <input

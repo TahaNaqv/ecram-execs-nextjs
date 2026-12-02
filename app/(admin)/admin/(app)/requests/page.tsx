@@ -5,7 +5,7 @@ import { formatEuro, formatRelative, formatTimestamp, isPast, pickupInstant, pic
 import { unseenPartnerMessages } from "@/lib/admin/portal";
 import { EXTRA_FILTERS, listRequests, PAGE_SIZE, requestStats, statusCounts } from "@/lib/admin/queries";
 import { cleanExtras, TRAILER_KEY } from "@/lib/pricing/extras";
-import { ACTIVE_STATUSES } from "@/lib/quotes/constants";
+import { LIST_FILTER_STATUSES } from "@/lib/quotes/constants";
 import { bookingServiceName, isCorporateBooking } from "@/lib/quotes/audience";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -318,9 +318,12 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
 
   const all = Object.values(counts).reduce((a, b) => a + b, 0);
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  // No "Awaiting payment" tab — legacy quoted rows count under In discussion.
+  const tabCount = (s: (typeof LIST_FILTER_STATUSES)[number]) =>
+    s === "contacted" ? counts.contacted + counts.quoted : counts[s];
   const tabs = [
     { key: "", label: t.requests.all, n: all, dot: "" },
-    ...ACTIVE_STATUSES.map((s) => ({ key: s, label: t.statuses[s], n: counts[s], dot: STATUS_DOT[s] })),
+    ...LIST_FILTER_STATUSES.map((s) => ({ key: s, label: t.statuses[s], n: tabCount(s), dot: STATUS_DOT[s] })),
   ];
   const filtered = Boolean(q || status || queue || extra);
   const extraTabs = [
@@ -390,7 +393,8 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
         <nav className="-mx-3 overflow-x-auto px-3 sm:mx-0 sm:px-0" aria-label={t.common.filterByStatus}>
           <div className="inline-flex gap-1 rounded-lg bg-zinc-100/80 p-1">
             {tabs.map((t) => {
-              const active = (status ?? "") === t.key;
+              const activeKey = status === "quoted" ? "contacted" : (status ?? "");
+              const active = activeKey === t.key;
               return (
                 <Link
                   key={t.key || "all"}

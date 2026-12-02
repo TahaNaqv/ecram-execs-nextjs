@@ -3,7 +3,7 @@ import { and, count, desc, eq, ilike, inArray, isNotNull, or, sql, type SQL } fr
 import { cache } from "react";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
-import { ACTIVE_STATUSES, REQUEST_STATUSES, type RequestStatus } from "@/lib/quotes/constants";
+import { LIST_FILTER_STATUSES, REQUEST_STATUSES, type RequestStatus } from "@/lib/quotes/constants";
 
 const { quoteRequests: q, requestEvents: ev, adminUsers, corporateContacts: contacts } = schema;
 export const PAGE_SIZE = 10;
@@ -58,8 +58,14 @@ export async function listRequests({ status, search, page = 1, queue, extra }: L
   const where: SQL[] = [];
   const extraFilter = extraCondition(extra);
   if (extraFilter) where.push(extraFilter);
-  if (status && (ACTIVE_STATUSES as readonly string[]).includes(status)) {
-    where.push(eq(q.status, status as RequestStatus));
+  // Map legacy "quoted" (Awaiting payment) into In discussion; list tabs no longer offer quoted.
+  const filterStatus = status === "quoted" ? "contacted" : status;
+  if (filterStatus && (LIST_FILTER_STATUSES as readonly string[]).includes(filterStatus)) {
+    where.push(
+      filterStatus === "contacted"
+        ? inArray(q.status, ["contacted", "quoted"])
+        : eq(q.status, filterStatus as RequestStatus),
+    );
   }
   // Same rule as isCorporateBooking (lib/quotes/audience.ts): a partner account, the partner portal or site, or the corporate rate card.
   // A company name on a public booking, and a private occasion, stay in the standard stream.
