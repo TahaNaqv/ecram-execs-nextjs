@@ -241,9 +241,11 @@ async function paymentSets(rows: QuoteRequest[]) {
       birdCents.set(row.id, Number(row.cents));
     }
   }
+  // Same rule as bookingReceivedCents / the detail page: the larger of Moneybird settled and Mollie net.
+  // Preferring an unpaid Moneybird invoice alone hid card payments and left the list on Confirmed + PENDING.
   const paidCents = new Map<string, number>();
   for (const id of ids) {
-    const received = withInvoice.has(id) ? (birdCents.get(id) ?? 0) : (mollieCents.get(id) ?? 0);
+    const received = Math.max(birdCents.get(id) ?? 0, mollieCents.get(id) ?? 0);
     if (received > 0) paidCents.set(id, received);
   }
   const paid = new Set([...paidCents.entries()].filter(([, cents]) => cents > 0).map(([id]) => id));
@@ -283,19 +285,25 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
       const title = interpolate(feeOnly ? t.requests.feePaidNote : t.requests.partPaidNote, { paid: paidLabel, rest });
       return { status: "PARTIAL" as const, title, label: feeOnly ? interpolate(t.review.serviceFeeBadge, { amount: paidLabel }) : undefined };
     }
-    // Paid only when Mollie (or recorded) receipts cover the total — never from a stale paymentStatus alone.
-    if (received > 0 && total > 0 && received >= total) return { status: "PAID" };
-    // New / awaiting-plan bookings with no receipt: Pending (orange), even if payment_status was wrongly stored as PAID.
+    // Full receipts or legacy booking status "paid" — same signals as the detail header (not a stale paymentStatus alone).
+    if ((received > 0 && total > 0 && received >= total) || r.status === "paid") return { status: "PAID" };
+    // No receipt yet: Pending/OPEN standing is computed for callers, but the list never paints a PENDING pill.
     const awaiting = waiting.has(r.id) || r.status === "new" || r.status === "contacted" || r.status === "quoted";
-    const stored = received <= 0 && (r.paymentStatus?.trim().toUpperCase() === "PAID" || r.paymentStatus?.trim().toUpperCase() === "PARTIAL") ? "OPEN" : r.paymentStatus;
+    const stored =
+      received <= 0 &&
+      (r.paymentStatus?.trim().toUpperCase() === "PAID" || r.paymentStatus?.trim().toUpperCase() === "PARTIAL")
+        ? "OPEN"
+        : r.paymentStatus;
     return { status: paymentStanding(stored, false, awaiting && received <= 0), title: waiting.has(r.id) ? t.requests.notPaidNote : undefined };
   };
+  /** List cards: lifecycle badge carries Paid; only show a secondary pill for part-paid / fee — never PENDING. */
   const paymentStatusBadge = (r: QuoteRequest) => {
     const standing = paymentStandingFor(r);
-    // Fully PAID is not a second green pill next to Confirmed — progress/detail show Paid. Keep PARTIAL / fee badges.
-    if (standing.status === "PAID") return null;
+    if (standing.status !== "PARTIAL") return null;
     return <PaymentStatusBadge status={standing.status} title={standing.title} label={standing.label} />;
   };
+  const listFullyPaid = (r: QuoteRequest) =>
+    paymentStandingFor(r).status === "PAID" || r.status === "paid";
   const messageBell = (id: string) => {
     const n = unseen.get(id) ?? 0;
     if (!n) return null;
@@ -485,7 +493,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                           <p className="truncate text-xs text-zinc-500">{r.email}</p>
                         </div>
                         <span className="flex flex-col items-end gap-1">
-                          <StatusBadge status={r.status} fullyPaid={paymentStandingFor(r).status === "PAID"} />
+                          <StatusBadge status={r.status} fullyPaid={listFullyPaid(r)} />
                           <UrgentBadge request={r} />
                           {paymentStatusBadge(r)}
                         </span>
@@ -626,7 +634,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                       </td>
                       <td className="px-3 py-3.5">
                         <span className="flex flex-col items-start gap-1">
-                          <StatusBadge status={r.status} fullyPaid={paymentStandingFor(r).status === "PAID"} />
+                          <StatusBadge status={r.status} fullyPaid={listFullyPaid(r)} />
                           <UrgentBadge request={r} />
                           {paymentStatusBadge(r)}
                           {invoices.get(r.id) && (

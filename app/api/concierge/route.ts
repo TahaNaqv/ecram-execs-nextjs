@@ -15,7 +15,7 @@ import {
   SHOW_DATE_PICKER_TOOL,
 } from "@/lib/concierge/booking-tool";
 import { faqsFrom } from "@/lib/concierge/faqs";
-import { bookingRules, leadMinutesFrom } from "@/lib/admin/booking-rules";
+import { bookingRules, leadMinutesFrom, minHoursFrom } from "@/lib/admin/booking-rules";
 import { bookingByChat, fleetNames, siteGuide } from "@/lib/concierge/guide";
 import { comingSoon } from "@/lib/fleet/catalog";
 import { bestMatch } from "@/lib/concierge/match";
@@ -31,6 +31,7 @@ import { EXTRAS, IN_CAR_EXTRA_KEYS, extraName, type ExtraNames } from "@/lib/pri
 import { quoteDraft, type ChatQuote } from "@/lib/concierge/price";
 import {
   asksAboutPrice,
+  bookingRulesReply,
   namedCarRateReply,
   publicRateCard,
 } from "@/lib/concierge/rates";
@@ -39,6 +40,10 @@ import { getDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { withinLimit } from "@/lib/rate-limit";
 import { visitor } from "@/lib/request-meta";
+
+/** Name / email / phone alone are not an open booking — journey fields are. */
+const CONTACT_ONLY = new Set(["name", "email", "phone"]);
+const journeyDraft = (draft: Draft) => Object.keys(draft).some((key) => !CONTACT_ONLY.has(key));
 
 /** Anyone can call this endpoint, so accepted input is deliberately small. */
 const MAX_MESSAGE = 500;
@@ -329,17 +334,6 @@ function visitorTurn(
     );
   }
 
-  const missingContact = [
-    !draft.name ? "full name" : null,
-    !draft.email ? "email address" : null,
-  ].filter(Boolean);
-
-  if (missingContact.length > 0) {
-    parts.push(
-      `COMPULSORY: the visitor's ${missingContact.join(" and ")} ${missingContact.length > 1 ? "are" : "is"} not recorded yet. Ask for ${missingContact.length > 1 ? "them" : "it"} now, before answering anything else. If the visitor's new message contains ${missingContact.length > 1 ? "them" : "it"}, record with update_booking and then answer their earlier question.`,
-    );
-  }
-
   if (parts.length === 0) return message;
 
   return `${parts.join("\n\n")}\n\nThe visitor's new message, which you are answering now:\n${message}`;
@@ -592,7 +586,7 @@ export async function POST(req: Request) {
 
     // Skip / "no add-ons" during the booking extras step: record none and move on — never re-show the catalogue.
     let skippedExtrasStep = false;
-    if (isExtrasSkip(message) && incoming.extras === undefined && Object.keys(incoming).length > 0) {
+    if (isExtrasSkip(message) && incoming.extras === undefined && journeyDraft(incoming)) {
       const peek = assess(incoming, dict.forms, locale, new Set(), dict.addOns, leadMinutes);
       if (peek.missing.length === 1 && peek.missing[0] === "extras") {
         incoming = { ...incoming, extras: [] };
@@ -601,7 +595,7 @@ export async function POST(req: Request) {
     }
 
     const wantsBooking =
-      Object.keys(incoming).length > 0 ||
+      journeyDraft(incoming) ||
       BOOKING_INTENT.test(message) ||
       confirmationPhrase(message);
 
@@ -706,10 +700,7 @@ export async function POST(req: Request) {
       };
     };
 
-    if (
-      confirmationPhrase(message) &&
-      Object.keys(incoming).length > 0
-    ) {
+    if (confirmationPhrase(message) && journeyDraft(incoming)) {
       const heldCard = await cardFor(incoming);
 
       return finish(
@@ -747,14 +738,9 @@ export async function POST(req: Request) {
     }
 
     if (GREETING.test(message) && !wantsBooking) {
-      const helpGreeting =
-        locale === "nl"
-          ? "Hallo, welkom bij Ecram Execs. Mag ik uw volledige naam en e-mailadres, zodat ik u kan helpen?"
-          : "Hello, welcome to Ecram Execs. May I have your full name and email address first, so I can assist you?";
-
       return finish(
         {
-          reply: helpGreeting,
+          reply: section.welcome,
           handoff: false,
         },
         { fallback: !apiKey },
@@ -762,9 +748,20 @@ export async function POST(req: Request) {
     }
 
     if (!apiKey) {
+      const rulesAnswer = bookingRulesReply(message, locale, rules);
+      if (rulesAnswer) {
+        return finish(
+          {
+            reply: rulesAnswer,
+            handoff: false,
+          },
+          { fallback: true },
+        );
+      }
+
       if (asksAboutPrice(message)) {
         const held =
-          wantsBooking && Object.keys(incoming).length > 0
+          wantsBooking && journeyDraft(incoming)
             ? await cardFor(incoming)
             : null;
 
@@ -783,10 +780,7 @@ export async function POST(req: Request) {
           );
         }
 
-        const rateAnswer = namedCarRateReply(
-          message,
-          locale,
-        );
+        const rateAnswer = namedCarRateReply(message, locale, minHoursFrom(rules));
 
         if (rateAnswer) {
           return finish(
@@ -841,10 +835,7 @@ export async function POST(req: Request) {
         );
       }
 
-      if (
-        wantsBooking &&
-        Object.keys(incoming).length > 0
-      ) {
+      if (wantsBooking && journeyDraft(incoming)) {
         const heldCard = await cardFor(incoming);
 
         return finish(
@@ -910,37 +901,35 @@ Tone & Style:
 - Use [HANDOFF_WHATSAPP] at the end when a handoff is required.
 
 ANSWER THE QUESTION ASKED:
-- Answer every question about Ecram Execs (services, fleet, add-ons, prices, policies, airports, corporate accounts, website help) directly and specifically, using the facts in this briefing. Answer first, then offer the next step.
+- Answer every question about Ecram Execs (services, fleet, add-ons, prices and hourly rates, minimum booking hours, lead time / notice, waiting time, cancellation, policies, airports, corporate accounts, website help) directly and specifically, using the facts in this briefing (HOW THIS WEBSITE WORKS, PUBLIC HOURLY RATES, BOOKING BY CHAT, KNOWLEDGE BASE). Answer first; then briefly offer further help if useful.
 - Never deflect a question that this briefing can answer. Never say "I can't quote that" or "it is shown later" for something listed below.
-- Do not start a booking flow unless booking intent is explicit.
-- FULL NAME AND EMAIL ARE COMPULSORY, AND ASKED FIRST. If the booking draft has no name or no email, your very first reply asks for the missing one(s) politely in one short sentence (e.g. "May I have your full name and email address first, so I can assist you?"), whatever the visitor wrote, including off-topic or price questions. Do not answer anything else until you have both.
-- As soon as the visitor gives them, record them with update_booking (name, email), then in the same reply answer the question they asked earlier in the chat, fully and directly.
-- If the visitor gives only one of the two, ask for the other. If the email looks invalid, ask again. Never skip this step, and never ask for them a second time once recorded.
+- Stay strictly within booking and Ecram Execs service topics. For anything else, redirect politely and offer WhatsApp when needed.
+- Do not start a booking flow unless the visitor clearly wants to book a ride, or continues an open journey already in the draft.
+- After a greeting, or when the visitor has only shared a name or email and has not asked to book, offer help in one short sentence focused on booking-related topics (booking a ride, prices, minimum hours and notice, fleet, airport transfers, add-ons, corporate accounts). Do not ask for pickup, destination, date/time, or other booking fields yet.
+- Full name, email and mobile are collected during the booking (see BOOKING BY CHAT), after the journey and party details — never as a gate before answering questions, and never before the visitor wants to book.
 
 ADD-ONS (answer from this list, with prices, whenever asked):
 ${addOnCatalog(dict.addOns, locale)}
 
-Up to 5 of each. When the visitor asks about add-ons, extras or their prices (including follow-ups like "with prices" or "show me all"), give one short sentence that names the prices from the list above; the scrollable add-on carousel with those same prices is attached under your reply automatically every time — never skip it or invent other figures. Then ask for the journey so the booking can be completed.
+Up to 5 of each. When the visitor asks about add-ons, extras or their prices (including follow-ups like "with prices" or "show me all"), give one short sentence that names the prices from the list above; the scrollable add-on carousel with those same prices is attached under your reply automatically every time — never skip it or invent other figures. Then offer to help book if they wish.
 
 LISTS AND PROCESSES:
 - When the visitor asks for a list or a process (add-ons, cars, how booking works), do not describe it at length. Give one short sentence; the on-screen carousel or card carries the detail and is always shown under your reply for add-ons and cars.
 - When the visitor asks to see the cars or the fleet, call show_cars so the car carousel appears; do not list every car in words.
-- After any such answer, move the visitor toward completing the booking, one missing step at a time.
+- After an informational answer, invite them to book or ask another question. Do not push missing booking steps unless they are already booking.
 
-BOOKING FLOW (follow this order):
-1. Full name and email first (compulsory, see above). Record them with update_booking.
-2. Record every other detail the visitor gives using update_booking:
-   from, to, at, hours, passengers, bags, car, extras, phone.
-3. Ask only for missing information, one item at a time: pickup location, destination, date/time, passengers, and luggage.
-4. Once journey and party details are clear, call show_cars.
+BOOKING FLOW (same order as BOOKING BY CHAT):
+1. Start only when the visitor wants to book, or continues a journey already in the draft.
+2. Record every detail they give with update_booking: from, to, at, hours, passengers, bags, car, extras, name, email, phone.
+3. Ask for missing details one or two at a time, never a long list, in this order: pickup and destination (or hours for an hourly booking), date/time, passengers, luggage, then full name, email and mobile number (with country code).
+4. Once the journey is clear and no car has been chosen, call show_cars.
 5. Ask the visitor to select a vehicle or say no preference.
-6. Ask about extras (the add-on list is shown on screen).
-7. Ask for the phone number if still missing.
-8. Once complete, tell the visitor the booking card is ready to review and submit.
-9. The booking is only submitted when the visitor presses the send button.
+6. Ask about extras once a car (or no preference) and contact details are recorded; the add-on list is shown on screen.
+7. Once complete, tell the visitor the booking card is ready to review and submit.
+8. The booking is only submitted when the visitor presses the send button.
 
 PUBLIC HOURLY RATES:
-${publicRateCard(locale)}
+${publicRateCard(locale, minHoursFrom(rules))}
 
 Hourly rates only. Never invent journey totals or provide a full receipt in text.
 
@@ -980,29 +969,35 @@ CRITICAL RULES:
     const asksAddOns = wantsAddonPrices(message, conversationHistory);
     const asksCars = wantsCarList(message, conversationHistory);
 
+    // Live booking rules (min hours, notice, waiting, cancellation) — answer from Settings, not the model.
+    const rulesAnswer = bookingRulesReply(message, locale, rules);
+    if (rulesAnswer && !journeyDraft(draft)) {
+      return finish({ reply: rulesAnswer, handoff: false }, { fallback: true }, draft);
+    }
+
     // Price / list ask for add-ons: answer from extras.ts and show the carousel — never the booking 5-step prompt.
     if (asksAddOns) {
       return finish(addonPricesPayload(dict.addOns, locale, draft), { extras: true }, draft);
     }
 
     const state = () => {
+      const bookingOpen = journeyDraft(draft);
       const hasBookingContext =
-        Object.keys(draft).length > 0 ||
+        bookingOpen ||
         BOOKING_INTENT.test(message) ||
         asksAddOns ||
         asksCars;
 
-      const assessed =
-        Object.keys(draft).length > 0
-          ? assess(
-              draft,
-              dict.forms,
-              locale,
-              unavailable,
-              dict.addOns,
-              leadMinutes,
-            )
-          : null;
+      const assessed = bookingOpen
+        ? assess(
+            draft,
+            dict.forms,
+            locale,
+            unavailable,
+            dict.addOns,
+            leadMinutes,
+          )
+        : null;
 
       const needsBookingExtras = Boolean(
         hasBookingContext && assessed && !assessed.ready && assessed.missing.includes("extras"),
@@ -1012,13 +1007,9 @@ CRITICAL RULES:
       const showExtrasBooking = needsBookingExtras;
 
       return {
-        ...(Object.keys(draft).length > 0
-          ? { draft }
-          : {}),
+        ...(Object.keys(draft).length > 0 ? { draft } : {}),
 
-        ready: hasBookingContext
-          ? (assessed?.ready ?? false)
-          : false,
+        ready: hasBookingContext ? (assessed?.ready ?? false) : false,
 
         ...(hasBookingContext && assessed?.ready
           ? {
@@ -1032,18 +1023,12 @@ CRITICAL RULES:
             }
           : {}),
 
-        ...(hasBookingContext &&
-        assessed?.ready &&
-        quote
-          ? { quote }
-          : {}),
+        ...(hasBookingContext && assessed?.ready && quote ? { quote } : {}),
 
         // Carousel whenever cars were resolved (tool or forced intent) — never gate on draft alone.
         ...(cars && cars.length > 0 ? { cars } : {}),
 
-        ...(hasBookingContext && picker
-          ? { picker }
-          : {}),
+        ...(hasBookingContext && picker ? { picker } : {}),
 
         ...(showExtrasBooking
           ? bookingExtrasPayload(dict.addOns, locale)
@@ -1063,17 +1048,16 @@ CRITICAL RULES:
     };
 
     const priced = async () => {
-      const assessed =
-        Object.keys(draft).length > 0
-          ? assess(
-              draft,
-              dict.forms,
-              locale,
-              unavailable,
-              dict.addOns,
-              leadMinutes,
-            )
-          : null;
+      const assessed = journeyDraft(draft)
+        ? assess(
+            draft,
+            dict.forms,
+            locale,
+            unavailable,
+            dict.addOns,
+            leadMinutes,
+          )
+        : null;
 
       quote = assessed?.ready
         ? await quoteDraft(
@@ -1096,7 +1080,7 @@ CRITICAL RULES:
 
       let reply =
         match?.answer ??
-        (Object.keys(draft).length > 0
+        (journeyDraft(draft)
           ? (await cardFor(draft)).reply
           : section.fallbackScope);
 
@@ -1134,9 +1118,7 @@ CRITICAL RULES:
       return finish(
         {
           reply,
-          handoff:
-            !match?.answer &&
-            Object.keys(draft).length === 0,
+          handoff: !match?.answer && !journeyDraft(draft),
           ...shown,
           ...extrasPayload,
           ...(asksCars && cars && cars.length > 0 ? { cars } : {}),

@@ -53,6 +53,14 @@ export function extraCondition(extra: string | undefined): SQL | undefined {
   return undefined;
 }
 
+/**
+ * List tabs treat money separately from lifecycle status: a confirmed booking with paymentStatus PAID
+ * shows under Paid (badge "Paid"), not under Confirmed. Legacy rows may still use status = 'paid'.
+ */
+const paymentIsPaid = sql`upper(coalesce(${q.paymentStatus}, '')) = 'PAID'`;
+const confirmedUnpaid = and(eq(q.status, "confirmed"), sql`upper(coalesce(${q.paymentStatus}, 'OPEN')) <> 'PAID'`)!;
+const paidForList = or(eq(q.status, "paid"), and(eq(q.status, "confirmed"), paymentIsPaid))!;
+
 export async function listRequests({ status, search, page = 1, queue, extra }: ListFilters) {
   await requireAdmin();
   const where: SQL[] = [];
@@ -61,11 +69,15 @@ export async function listRequests({ status, search, page = 1, queue, extra }: L
   // Map legacy "quoted" (Awaiting payment) into In discussion; list tabs no longer offer quoted.
   const filterStatus = status === "quoted" ? "contacted" : status;
   if (filterStatus && (LIST_FILTER_STATUSES as readonly string[]).includes(filterStatus)) {
-    where.push(
-      filterStatus === "contacted"
-        ? inArray(q.status, ["contacted", "quoted"])
-        : eq(q.status, filterStatus as RequestStatus),
-    );
+    if (filterStatus === "contacted") {
+      where.push(inArray(q.status, ["contacted", "quoted"]));
+    } else if (filterStatus === "confirmed") {
+      where.push(confirmedUnpaid);
+    } else if (filterStatus === "paid") {
+      where.push(paidForList);
+    } else {
+      where.push(eq(q.status, filterStatus as RequestStatus));
+    }
   }
   // Same rule as isCorporateBooking (lib/quotes/audience.ts): a partner account, the partner portal or site, or the corporate rate card.
   // A company name on a public booking, and a private occasion, stay in the standard stream.
@@ -118,9 +130,19 @@ export async function listRequests({ status, search, page = 1, queue, extra }: L
 
 export const statusCounts = cache(async () => {
   await requireAdmin();
-  const rows = await db.select({ status: q.status, n: count() }).from(q).groupBy(q.status);
+  const [rows, [paidConfirmed]] = await Promise.all([
+    db.select({ status: q.status, n: count() }).from(q).groupBy(q.status),
+    db
+      .select({ n: count() })
+      .from(q)
+      .where(and(eq(q.status, "confirmed"), paymentIsPaid)),
+  ]);
   const counts = Object.fromEntries(REQUEST_STATUSES.map((s) => [s, 0])) as Record<RequestStatus, number>;
   for (const r of rows) counts[r.status] = r.n;
+  // Move confirmed + paymentStatus PAID out of Confirmed into Paid so tab totals do not overlap.
+  const shifted = paidConfirmed?.n ?? 0;
+  counts.confirmed = Math.max(0, counts.confirmed - shifted);
+  counts.paid += shifted;
   return counts;
 });
 
