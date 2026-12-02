@@ -1,7 +1,7 @@
 import { APPLICATION_DOT, APPLICATION_STYLE } from "@/lib/admin/format";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import type { ApplicationStatus } from "@/lib/partners/criteria";
-import type { RequestStatus } from "@/lib/quotes/constants";
+import { lifecycleBadgeStatus, type RequestStatus } from "@/lib/quotes/constants";
 import { isUrgent } from "@/lib/quotes/urgency";
 import { StatusChip } from "./status-chip";
 
@@ -10,9 +10,19 @@ import { StatusChip } from "./status-chip";
  * Component, and `adminDictionary()` is deduplicated per request, so this costs nothing.
  * Client Components must use {@link StatusChip} with a label passed from the server instead.
  */
-export async function StatusBadge({ status, size = "sm" }: { status: RequestStatus; size?: "sm" | "md" }) {
+export async function StatusBadge({
+  status,
+  fullyPaid = false,
+  size = "sm",
+}: {
+  status: RequestStatus;
+  /** When the trip balance is in, the badge reads Paid — not Confirmed. */
+  fullyPaid?: boolean;
+  size?: "sm" | "md";
+}) {
   const { admin: t } = await adminDictionary();
-  return <StatusChip status={status} label={t.statuses[status]} size={size} />;
+  const shown = lifecycleBadgeStatus(status, fullyPaid);
+  return <StatusChip status={shown} label={t.statuses[shown]} size={size} />;
 }
 
 export async function ApplicationBadge({ status, size = "sm" }: { status: ApplicationStatus; size?: "sm" | "md" }) {

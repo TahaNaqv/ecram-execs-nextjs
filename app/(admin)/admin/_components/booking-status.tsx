@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { STATUS_DOT, STATUS_STYLE } from "@/lib/admin/format";
-import { REQUEST_STATUSES, type RequestStatus } from "@/lib/quotes/constants";
+import { lifecycleBadgeStatus, REQUEST_STATUSES, type RequestStatus } from "@/lib/quotes/constants";
 import { CheckIcon } from "./icons";
 
 const EVENT = "ee-booking-status";
@@ -54,35 +54,43 @@ export function LiveStatusBadge({
   requestId,
   status,
   labels,
+  fullyPaid = false,
   size = "md",
 }: {
   requestId: string;
   status: RequestStatus;
   labels: Record<RequestStatus, string>;
+  /** When the trip balance is in, the badge reads Paid (progress bar step) — not Confirmed. */
+  fullyPaid?: boolean;
   size?: "sm" | "md";
 }) {
   const live = useBookingStatus(requestId, status);
+  const shown = lifecycleBadgeStatus(live, fullyPaid);
   return (
     <span
       className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full font-medium ring-1 ring-inset ${
         size === "md" ? "px-2.5 py-1 text-xs" : "px-2 py-0.5 text-xs"
-      } ${STATUS_STYLE[live]}`}
+      } ${STATUS_STYLE[shown]}`}
     >
-      <span aria-hidden="true" className={`size-1.5 rounded-full ${STATUS_DOT[live]}`} />
-      {labels[live]}
+      <span aria-hidden="true" className={`size-1.5 rounded-full ${STATUS_DOT[shown]}`} />
+      {labels[shown]}
     </span>
   );
 }
 
-/** New, In discussion, Confirmed, Paid, Completed. A service fee does not move the bar onto Paid. */
-const PIPELINE = ["new", "contacted", "confirmed", "quoted", "completed"] as const;
+/**
+ * New → In discussion → Confirmed → Paid → Completed.
+ * Paid advances from receipts / paymentStatus — never from the Status dropdown.
+ */
+const PIPELINE = ["new", "contacted", "confirmed", "paid", "completed"] as const;
 
 export type PipelinePayment = "none" | "fee" | "full";
 
-const pipelineIndex = (status: RequestStatus): number => {
+const pipelineIndex = (status: RequestStatus, payment: PipelinePayment): number => {
   if (status === "completed") return 4;
-  if (status === "quoted" || status === "paid") return 3;
-  if (status === "confirmed") return 2;
+  // Full payment (or legacy status paid) sits on Paid; a service fee alone stays on Confirmed.
+  if (payment === "full" || status === "paid") return 3;
+  if (status === "confirmed" || status === "quoted") return 2;
   if (status === "contacted") return 1;
   return 0;
 };
@@ -97,9 +105,9 @@ export function LivePipeline({
 }: {
   requestId: string;
   status: RequestStatus;
-  /** full: the trip balance is in, so the Paid step reads as settled. fee: only the service fee; the bar stays on Confirmed. */
+  /** full: trip balance received → Paid step. fee: service fee only → stay on Confirmed. */
   payment?: PipelinePayment;
-  steps: { pending: string; discussion: string; confirmed: string; payment: string; paid: string; completed: string };
+  steps: { pending: string; discussion: string; confirmed: string; paid: string; completed: string };
   progressLabel: string;
   cancelledNote: string;
 }) {
@@ -107,9 +115,8 @@ export function LivePipeline({
   if (live === "cancelled") {
     return <div className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-sm text-zinc-600">{cancelledNote}</div>;
   }
-  const at = pipelineIndex(live);
-  const settled = payment === "full" || live === "paid";
-  const labels = [steps.pending, steps.discussion, steps.confirmed, settled && at >= 3 ? steps.paid : steps.payment, steps.completed];
+  const at = pipelineIndex(live, payment);
+  const labels = [steps.pending, steps.discussion, steps.confirmed, steps.paid, steps.completed];
   return (
     <ol className="grid grid-cols-5 gap-3" aria-label={progressLabel}>
       {PIPELINE.map((step, i) => {

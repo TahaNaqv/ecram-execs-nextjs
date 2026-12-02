@@ -46,7 +46,6 @@ import { CarMixPreview, convoySentence, previewCars, ReviewStep, RouteOutline, s
 import { buildReceiptPdf, downloadReceiptPdf } from "./receipt-pdf";
 import { bookingsSent } from "./sent";
 import { VehicleDetails, type FleetDictionary } from "./vehicle-details";
-import { dropPayTab, holdPayTab } from "./pay-tab";
 import { ExtrasStep } from "./extras-step";
 
 function numberedStops(trip: Trip, t: BookingCopy, shorten = false): string[] {
@@ -243,7 +242,6 @@ export function BookingFlow({
   lockedNotice,
   sealedHref,
   payOnline = false,
-  payInNewTab = false,
   sentPayment = null,
   persistKey,
   leadMinutes = MIN_PICKUP_LEAD_MINUTES,
@@ -253,7 +251,6 @@ export function BookingFlow({
   minHours = MIN_HOURS,
 }: {
   payOnline?: boolean;
-  payInNewTab?: boolean;
   variant: "public" | "portal";
   locale: Locale;
   copy: BookingCopy;
@@ -611,7 +608,6 @@ export function BookingFlow({
           onSend={(quoted, shown) => {
             if (sealedHref && sealed.current !== sealedHref) return;
             try {
-              if (payInNewTab && shown?.payNow) holdPayTab(t.payTabOpening, t.payTabFailed);
               rememberRideReceipt(buildRideReceipt({ trip, entered, booker, quoted, copy: t, addOns, locale }));
               const data = new FormData();
               for (const [k, v] of sentFields(entered, variant)) data.append(k, v);
@@ -625,7 +621,6 @@ export function BookingFlow({
               startTransition(() => submit(data));
             } catch (err) {
               console.error("[booking] send for review failed before submit", err);
-              dropPayTab();
             }
           }}
         />
@@ -1797,10 +1792,11 @@ export function BookingStatusBadge({ label, tone = "neutral" }: { label: string;
   return (
     <span
       className={`inline-flex w-fit items-center gap-2 rounded-full px-3.5 py-1.5 text-[11px] font-semibold tracking-[0.18em] uppercase ${
-        confirmed ? "bg-emerald-700 text-white" : "bg-ink-950 text-white"
+        // Literal #fff: navy theme remaps `text-white` to ink, which made CONFIRMED unreadable on emerald.
+        confirmed ? "bg-emerald-700 text-[#ffffff] [-webkit-text-fill-color:#ffffff]" : "bg-ink-950 text-white"
       }`}
     >
-      <span aria-hidden="true" className="size-1.5 rounded-full bg-white" />
+      <span aria-hidden="true" className={`size-1.5 rounded-full ${confirmed ? "bg-[#ffffff]" : "bg-white"}`} />
       {label}
     </span>
   );
@@ -2085,35 +2081,10 @@ export function BookingDone({
   const shown = useRef(false);
   const [receipt, setReceipt] = useState<RideReceipt | null>(null);
   const [payState, setPayState] = useState<string | null>(payment ? "open" : null);
-  const [checking, setChecking] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const [receiptBlocked, setReceiptBlocked] = useState(false);
   const paid = payState === PAID;
   const checkoutUrl = checkoutUrlOk(payment?.checkoutUrl) ? payment.checkoutUrl : null;
-
-  const checkPayment = useRef<() => void>(() => {});
-  checkPayment.current = () => {
-    const key = payment?.guestKey;
-    const ref = reference.trim();
-    if (!key || !/^EE-[A-Z0-9]{6}$/i.test(ref)) {
-      setPayError(t.payLiveRetry);
-      return;
-    }
-    setChecking(true);
-    const params = new URLSearchParams({ ref, k: key, sync: "1" });
-    fetch(`/api/booking/state?${params}`, { cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data: { payment?: string | null } | null) => {
-        if (!data) {
-          setPayError(t.payLiveRetry);
-          return;
-        }
-        setPayError(null);
-        setPayState(typeof data.payment === "string" && data.payment ? data.payment : "open");
-      })
-      .catch(() => setPayError(t.payLiveRetry))
-      .finally(() => setChecking(false));
-  };
 
   useEffect(() => {
     if (shown.current) return;
@@ -2134,10 +2105,29 @@ export function BookingDone({
       setPayError(t.payLiveRetry);
       return;
     }
-    checkPayment.current();
-    const timer = window.setInterval(() => checkPayment.current(), 5000);
-    return () => window.clearInterval(timer);
-  }, [livePayment, guestKey, paid, t.payLiveRetry]);
+    const ref = reference.trim();
+    if (!/^EE-[A-Z0-9]{6}$/i.test(ref)) return;
+    let stopped = false;
+    const ask = () => {
+      const params = new URLSearchParams({ ref, k: guestKey, sync: "1" });
+      fetch(`/api/booking/state?${params}`, { cache: "no-store" })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data: { payment?: string | null } | null) => {
+          if (stopped || !data) return;
+          setPayError(null);
+          setPayState(typeof data.payment === "string" && data.payment ? data.payment : "open");
+        })
+        .catch(() => {
+          if (!stopped) setPayError(t.payLiveRetry);
+        });
+    };
+    ask();
+    const timer = window.setInterval(ask, 5000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [livePayment, guestKey, paid, reference, t.payLiveRetry]);
 
   const openReceipt = () => {
     if (!receipt) return;
@@ -2230,16 +2220,6 @@ export function BookingDone({
                 className="inline-flex h-11 cursor-not-allowed items-center rounded-lg border-0 bg-ink-950 px-5 text-[13px] font-semibold tracking-wide text-white opacity-60"
               >
                 {t.payLiveNow}
-              </button>
-            )}
-            {!paid && (
-              <button
-                type="button"
-                disabled={checking}
-                onClick={() => checkPayment.current()}
-                className="inline-flex h-11 cursor-pointer items-center rounded-lg border border-solid border-ink-225 bg-white px-5 text-[13px] font-semibold tracking-wide text-ink-950 hover:border-ink-950 disabled:cursor-progress disabled:opacity-70"
-              >
-                {checking ? t.payLiveChecking : t.payLiveCheck}
               </button>
             )}
           </div>

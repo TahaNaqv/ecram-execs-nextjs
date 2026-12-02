@@ -5,7 +5,7 @@ import { CORPORATE_TERM_DAYS, amsterdamToday } from "@/lib/admin/financials-shar
 import { spokenLocale } from "@/lib/i18n/config";
 import { isCorporateBooking } from "@/lib/quotes/audience";
 import { vatSplit } from "@/lib/payments/charges";
-import { formatCurrency } from "@/lib/pricing/rates";
+import { formatCurrencyEn } from "@/lib/pricing/rates";
 import { centsFromMoney, invoiceWorkflows, moneybird, moneyFromCents, salesTaxRates, type MoneybirdSalesInvoice } from "./client";
 import { moneybirdConfig } from "./config";
 import { dueInDays } from "./invoice";
@@ -22,10 +22,10 @@ import { INVOICE_MAIL } from "./words";
 
 const c = schema.bookingCharges;
 
-/** The charge as typed excl. VAT, with its VAT and total (the invoice itself carries Moneybird's own breakdown). */
+/** The charge as typed excl. VAT, with its VAT and total — English euro figures for the invoice email line. */
 function chargeAmount(charge: { amountCents: number; vatBasisPoints: number }, mail: (typeof INVOICE_MAIL)[keyof typeof INVOICE_MAIL]) {
   const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
-  return mail.vatSplit(formatCurrency(netCents / 100), String(charge.vatBasisPoints / 100), formatCurrency(vatCents / 100), formatCurrency(charge.amountCents / 100));
+  return mail.vatSplit(formatCurrencyEn(netCents / 100), String(charge.vatBasisPoints / 100), formatCurrencyEn(vatCents / 100), formatCurrencyEn(charge.amountCents / 100));
 }
 
 export type ChargeResult = { status: "off" | "done" | "busy" | "failed" | "skipped"; error?: string };
@@ -95,19 +95,21 @@ export async function issueChargeInvoice(chargeId: string): Promise<ChargeResult
     if (!inv) {
       const contactId = await ensureContact(r, partner ?? null, workflowId);
       const corporate = Boolean(partner) || isCorporateBooking(r);
+      // Typed excl. VAT + tax rate (21% for close protection): Moneybird adds VAT; total must still match amountCents
+      const { netCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
       inv = await moneybird<MoneybirdSalesInvoice>("POST", "sales_invoices.json", {
         sales_invoice: {
           contact_id: contactId,
           reference,
           currency: "EUR",
-          prices_are_incl_tax: true,
+          prices_are_incl_tax: false,
           first_due_interval: dueInDays(corporate, r.pickupAt, amsterdamToday(), CORPORATE_TERM_DAYS),
-          language: locale,
+          language: "en",
           ...(workflowId ? { workflow_id: workflowId } : {}),
           details_attributes: [
             {
-              description: `${r.reference} · ${charge.description}`,
-              price: moneyFromCents(charge.amountCents),
+              description: charge.description,
+              price: moneyFromCents(netCents),
               amount: "1",
               tax_rate_id: charge.vatBasisPoints === 900 ? rates.low : rates.high,
               ledger_account_id: config.ledgerExtras,
@@ -127,7 +129,8 @@ export async function issueChargeInvoice(chargeId: string): Promise<ChargeResult
       return { status: "skipped" };
     }
 
-    const mail = INVOICE_MAIL[locale];
+    // Separately invoiced charge emails use English VAT copy (excl. / VAT% / total)
+    const mail = INVOICE_MAIL.en;
     const who = partner?.name || r.name;
     const message = [mail.greeting(who), "", mail.intro, "", `${mail.reference}: ${r.reference}`, `${charge.description}: ${chargeAmount(charge, mail)}`].join("\n");
     const to = partner ? partner.invoiceEmail || partner.email : r.email;

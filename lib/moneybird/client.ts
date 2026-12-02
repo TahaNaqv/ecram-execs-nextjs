@@ -64,6 +64,30 @@ function mockNumber() {
   return `2026-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 }
 
+/** In-memory mock invoices so send/GET keep the draft's full total (never a hardcoded demo amount). */
+type MockInvoice = {
+  id: string;
+  invoice_id: string | null;
+  reference: string;
+  state: string;
+  total_price_incl_tax: string;
+  total_unpaid: string;
+  url: string;
+  payment_url: string;
+  sent_at?: string;
+  paid_at?: string | null;
+};
+const mockInvoices = new Map<string, MockInvoice>();
+
+function mockInvoiceUrl(id: string) {
+  return `/api/mock/moneybird/invoice?id=${encodeURIComponent(id)}&view=customer`;
+}
+
+function rememberMock(inv: MockInvoice): MockInvoice {
+  mockInvoices.set(inv.id, inv);
+  return inv;
+}
+
 function handleMockMoneybird<T>(method: string, path: string, body: unknown): T {
   const reqBody = body as Record<string, unknown> | null | undefined;
   if (method === "GET" && path.startsWith("workflows.json")) {
@@ -94,57 +118,70 @@ function handleMockMoneybird<T>(method: string, path: string, body: unknown): T 
   }
   if (method === "POST" && path.startsWith("sales_invoices.json")) {
     const s = reqBody?.sales_invoice as Record<string, unknown> | undefined;
-    const details = (s?.details_attributes ?? []) as Array<{ price?: string | number; amount?: number }>;
+    const details = (s?.details_attributes ?? []) as Array<{ price?: string | number; amount?: string | number }>;
     const total = details.reduce((sum: number, d) => sum + Math.round(Number(d.price ?? 0) * 100) * Number(d.amount ?? 1), 0);
     const moneyStr = (total / 100).toFixed(2);
     const newId = mockId();
-    return {
+    return rememberMock({
       id: newId,
       invoice_id: null,
       reference: (s?.reference as string) ?? "EE-MOCK",
       state: "draft",
       total_price_incl_tax: moneyStr,
       total_unpaid: moneyStr,
-      url: `/api/mock/moneybird/invoice?id=${newId}&view=customer`,
-      payment_url: `/api/mock/moneybird/invoice?id=${newId}&view=customer`,
-    } as T;
+      url: mockInvoiceUrl(newId),
+      payment_url: mockInvoiceUrl(newId),
+    }) as T;
   }
   if (method === "PATCH" && path.includes("/send_invoice.json")) {
     const id = path.split("/")[1];
-    return {
+    const prev = mockInvoices.get(id);
+    const total = prev?.total_price_incl_tax ?? "0.00";
+    return rememberMock({
       id,
-      invoice_id: mockNumber(),
-      reference: "EE-MOCK",
+      invoice_id: prev?.invoice_id ?? mockNumber(),
+      reference: prev?.reference ?? "EE-MOCK",
       state: "open",
-      total_price_incl_tax: "178.63",
-      total_unpaid: "178.63",
-      url: `/api/mock/moneybird/invoice?id=${id}&view=customer`,
-      payment_url: `/api/mock/moneybird/invoice?id=${id}&view=customer`,
+      total_price_incl_tax: total,
+      total_unpaid: prev?.total_unpaid ?? total,
+      url: mockInvoiceUrl(id),
+      payment_url: mockInvoiceUrl(id),
       sent_at: new Date().toISOString(),
-    } as T;
+    }) as T;
   }
   if (method === "GET" && path.startsWith("sales_invoices/")) {
     const id = path.replace(".json", "").split("/")[1];
+    const prev = mockInvoices.get(id);
+    if (prev) return prev as T;
+    // Unknown id (e.g. process restarted): do not invent a demo total — leave zeros for the caller to reconcile
     return {
       id,
       invoice_id: mockNumber(),
       reference: "EE-MOCK",
       state: "open",
-      total_price_incl_tax: "178.63",
-      total_unpaid: "178.63",
-      url: "https://moneybird.com/mock-customer-view",
-      payment_url: "https://moneybird.com/mock-pay",
+      total_price_incl_tax: "0.00",
+      total_unpaid: "0.00",
+      url: mockInvoiceUrl(id),
+      payment_url: mockInvoiceUrl(id),
       sent_at: new Date().toISOString(),
     } as T;
   }
   if (method === "PATCH" && path.includes("/duplicate_creditinvoice.json")) {
-    return {
-      id: mockId(),
+    const sourceId = path.split("/")[1];
+    const source = mockInvoices.get(sourceId);
+    const total = source?.total_price_incl_tax ?? "0.00";
+    const credit = `-${total.replace(/^-/, "")}`;
+    const newId = mockId();
+    return rememberMock({
+      id: newId,
       invoice_id: mockNumber(),
+      reference: source?.reference ? `${source.reference}-CR` : "EE-MOCK-CR",
       state: "draft",
-      total_price_incl_tax: "-178.63",
-      total_unpaid: "-178.63",
-    } as T;
+      total_price_incl_tax: credit,
+      total_unpaid: credit,
+      url: mockInvoiceUrl(newId),
+      payment_url: mockInvoiceUrl(newId),
+    }) as T;
   }
   if (method === "PATCH" && path.includes("/register_payment_creditinvoice.json")) {
     return {
@@ -152,13 +189,32 @@ function handleMockMoneybird<T>(method: string, path: string, body: unknown): T 
       state: "paid",
     } as T;
   }
+  if (method === "POST" && path.includes("/payments.json")) {
+    const id = path.split("/")[1];
+    const prev = mockInvoices.get(id);
+    if (prev) {
+      const payment = reqBody?.payment as { price?: string } | undefined;
+      const paidCents = Math.round(Number(payment?.price ?? prev.total_unpaid) * 100);
+      const unpaidCents = Math.max(0, Math.round(Number(prev.total_unpaid) * 100) - paidCents);
+      const unpaid = (unpaidCents / 100).toFixed(2);
+      rememberMock({
+        ...prev,
+        total_unpaid: unpaid,
+        state: unpaidCents <= 0 ? "paid" : prev.state,
+        paid_at: unpaidCents <= 0 ? new Date().toISOString() : prev.paid_at,
+      });
+    }
+    return { id: mockId() } as T;
+  }
   if (method === "PATCH" && path.startsWith("sales_invoices/")) {
-    return {
-      id: mockId(),
-      state: "open",
-    } as T;
+    const id = path.split("/")[1]?.replace(".json", "");
+    const prev = id ? mockInvoices.get(id) : undefined;
+    if (prev) return rememberMock({ ...prev, state: prev.state === "draft" ? "open" : prev.state }) as T;
+    return { id: id ?? mockId(), state: "open" } as T;
   }
   if (method === "DELETE" && path.startsWith("sales_invoices/")) {
+    const id = path.replace(".json", "").split("/")[1];
+    if (id) mockInvoices.delete(id);
     return {} as T;
   }
   return {} as T;

@@ -1,14 +1,14 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import type { RouteMapLinks } from "@/lib/fleet/map";
 import type { Locale } from "@/lib/i18n/config";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { refreshOnce } from "@/lib/nav/refresh-once";
 import { sendGuestMessage, type GuestMessageState } from "@/lib/quotes/guest-actions";
-import { BookingStatusBadge, DownloadableReceiptCard, parseRideReceipt, RouteMap, storedRideReceipt, type RideReceipt } from "./booking-flow";
+import { BookingStatusBadge, RouteMap } from "./booking-flow";
 import type { BookingCopy } from "./copy";
 import { PayButton } from "../pay-button";
 import { AcceptCharge } from "./accept-charge";
@@ -16,8 +16,6 @@ import type { PaymentView } from "@/lib/mollie/pay";
 
 type Copy = Dictionary["guestBooking"];
 type Message = { id: string; by: "guest" | "team"; body: string; at: string };
-
-const noSubscription = () => () => {};
 
 function checkoutHref(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -48,7 +46,7 @@ const WAITING = new Set(["new", "contacted", "quoted"]);
 /**
  * The visitor's booking after it is sent. Every booking is reviewed by hand (the client, 8 Nov 2026): while it is, the
  * page says so and asks every few seconds whether anything changed, then shows the decision (approved, a conversation, or
- * not possible) without a reload. The receipt kept in this tab is offered for its own booking only.
+ * not possible) without a reload.
  */
 export function GuestBookingView({
   reference,
@@ -58,13 +56,11 @@ export function GuestBookingView({
   name,
   facts,
   map,
-  price,
   messages,
   lastMessageAt,
   open,
   copy: t,
   bookingCopy,
-  savedReceipt,
   invoice,
   awaitingInvoice,
   payment,
@@ -80,14 +76,11 @@ export function GuestBookingView({
   name: string;
   facts: { label: string; value: string }[];
   map: RouteMapLinks | null;
-  price: { total: number; exact: boolean } | null;
   messages: Message[];
   lastMessageAt: string | null;
   open: boolean;
   copy: Copy;
   bookingCopy: BookingCopy;
-  /** Itinerary from the stored booking, used when this tab has no receipt of its own (chat bookings, email links). */
-  savedReceipt: RideReceipt | null;
   /** The booking's Moneybird invoice once it has been sent: its number, and its page (to pay it, while it is open). */
   invoice: { number: string; href: string | null; pay: boolean; emailed: boolean } | null;
   /** Approved, and Moneybird is making the invoice: the page keeps asking until it is there. */
@@ -108,13 +101,16 @@ export function GuestBookingView({
 }) {
   const router = useRouter();
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
+  const [livePaymentStatus, setLivePaymentStatus] = useState<string | null>(paymentStatus ?? null);
   const displayStatus = liveStatus ?? status;
   const heading = useRef<HTMLHeadingElement>(null);
-  const [checking, setChecking] = useState(false);
-  const [payError, setPayError] = useState<string | null>(null);
   const safeCheckout = checkoutHref(checkoutUrl);
   const openedPay = useRef<string | null>(null);
   const invoicePayUrl = invoice?.pay ? checkoutHref(invoice.href) ?? (invoice.href?.startsWith("https://") ? invoice.href : null) : null;
+
+  useEffect(() => {
+    setLivePaymentStatus(paymentStatus ?? null);
+  }, [paymentStatus]);
   useEffect(() => {
     const url = safeCheckout || invoicePayUrl;
     if (!url || openedPay.current === url) return;
@@ -122,14 +118,11 @@ export function GuestBookingView({
     const opened = window.open(url, "_blank", "noopener,noreferrer");
     if (opened) opened.opener = null;
   }, [safeCheckout, invoicePayUrl]);
-  // The receipt this tab kept when the booking was sent (none on the server, nor in another browser)
-  const storedReceipt = useSyncExternalStore(noSubscription, () => storedRideReceipt(reference), () => null);
-  const receipt = useMemo(() => parseRideReceipt(storedReceipt) ?? savedReceipt, [storedReceipt, savedReceipt]);
 
-  // Asks for the status and the conversation's last change; the page is fetched again only when one of them moved.
-  // An open Mollie payment stays "none" until it is paid, so the confirmation tab keeps asking until that changes.
+  // Asks for the status and the conversation's last change; full RSC refresh only when booking/message/invoice moved.
+  // Payment-only changes update local badge state so Check Payment does not force a full-page reload.
   useEffect(() => {
-    const followPayment = payment != null && payment.state !== "paid" && paymentStatus !== "paid";
+    const followPayment = payment != null && payment.state !== "paid" && livePaymentStatus !== "paid";
     if (!WAITING.has(displayStatus) && !awaitingInvoice && !followPayment) return;
     let stopped = false;
     // Waiting for the invoice or a payment is short: stop asking after a while (the page shows the answer on a reload)
@@ -142,9 +135,12 @@ export function GuestBookingView({
         if (!res.ok || stopped) return;
         const now = (await res.json()) as { status: string; lastMessageAt: string | null; invoice: string | null; payment: string | null };
         const moved = now.status !== displayStatus || now.lastMessageAt !== lastMessageAt || (now.invoice ?? null) !== (invoice?.number ?? null);
-        const paymentMoved = (now.payment ?? null) !== (paymentStatus ?? null);
+        const nextPayment = now.payment ?? null;
         if (now.status !== displayStatus) setLiveStatus(now.status);
-        if (moved || paymentMoved) refreshOnce(router, true);
+        const paymentBecamePaid = nextPayment === "paid" && livePaymentStatus !== "paid";
+        if (nextPayment !== livePaymentStatus) setLivePaymentStatus(nextPayment);
+        // Booking / conversation / invoice / newly paid: server re-render. Other payment polls stay local.
+        if (moved || paymentBecamePaid) refreshOnce(router, true);
       } catch {}
     };
     void ask();
@@ -161,7 +157,7 @@ export function GuestBookingView({
       document.removeEventListener("visibilitychange", onShow);
       window.removeEventListener("focus", onShow);
     };
-  }, [displayStatus, lastMessageAt, reference, linkKey, router, awaitingInvoice, invoice?.number, payment, paymentStatus]);
+  }, [displayStatus, lastMessageAt, reference, linkKey, router, awaitingInvoice, invoice?.number, payment, livePaymentStatus]);
 
   // The Mollie tab reports the outcome here. This tab then asks for the booking again.
   useEffect(() => {
@@ -212,7 +208,7 @@ export function GuestBookingView({
   }[displayStatus] ?? { eyebrow: t.reviewEyebrow, heading: interpolate(t.reviewHeading, { name }), note: t.reviewNote };
   const reviewing = displayStatus === "new" || displayStatus === "quoted";
   const confirmedLook = displayStatus === "confirmed" || displayStatus === "completed";
-  const settled = payment?.state === "paid" || paymentStatus === "paid";
+  const settled = payment?.state === "paid" || livePaymentStatus === "paid";
 
   const paying = Boolean(
     payment && displayStatus !== "cancelled" && (settled || (!payment.awaitingConfirmation && (displayStatus === "confirmed" || displayStatus === "completed" || payment.first || payment.rest))),
@@ -221,20 +217,17 @@ export function GuestBookingView({
   return (
     <div className="flex w-full flex-col gap-8">
       <div role="status" aria-live="polite" className="flex flex-col gap-8">
-        <div className="flex flex-col gap-6 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex min-w-0 max-w-[640px] flex-col gap-5">
-            <div className="flex flex-wrap items-center gap-3">
-              <BookingStatusBadge label={view.eyebrow} tone={confirmedLook ? "confirmed" : "neutral"} />
-              {payment && reference && (settled || payment.rest || !payment.awaitingConfirmation) ? <BookingStatusBadge label={paymentBadge(paymentStatus, payment.state, bookingCopy, Boolean(payment.rest))} /> : null}
-              {reference ? <span className="text-[12px] font-semibold tracking-[0.16em] text-ink-600 uppercase">{reference}</span> : null}
-            </div>
-            <h2 ref={heading} tabIndex={-1} className="m-0 font-serif text-[clamp(32px,4.2vw,46px)] leading-[1.08] font-normal outline-none">
-              {view.heading}
-            </h2>
-            {!paying && view.note ? <p className="m-0 text-[15px] text-ink-700">{view.note}</p> : null}
-            {payment?.awaitingConfirmation && !settled && !confirmedLook ? <p className="m-0 text-[15px] text-ink-700">{bookingCopy.payAwaitConfirm}</p> : null}
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <BookingStatusBadge label={view.eyebrow} tone={confirmedLook ? "confirmed" : "neutral"} />
+            {payment && reference && (settled || payment.rest || !payment.awaitingConfirmation) ? <BookingStatusBadge label={paymentBadge(livePaymentStatus, payment.state, bookingCopy, Boolean(payment.rest))} /> : null}
+            {reference ? <span className="text-[12px] font-semibold tracking-[0.16em] text-ink-600 uppercase">{reference}</span> : null}
           </div>
-          <DownloadableReceiptCard copy={bookingCopy} locale={locale} reference={reference} status={view.eyebrow} name={name} receipt={receipt} price={price} />
+          <h2 ref={heading} tabIndex={-1} className="m-0 max-w-[640px] font-serif text-[clamp(32px,4.2vw,46px)] leading-[1.08] font-normal outline-none">
+            {view.heading}
+          </h2>
+          {!paying && view.note ? <p className="m-0 max-w-[640px] text-[15px] text-ink-700">{view.note}</p> : null}
+          {payment?.awaitingConfirmation && !settled && !confirmedLook ? <p className="m-0 max-w-[640px] text-[15px] text-ink-700">{bookingCopy.payAwaitConfirm}</p> : null}
         </div>
         {paying && payment && (
           <div className="flex flex-col items-start gap-3">
@@ -252,10 +245,14 @@ export function GuestBookingView({
             {payment.due > 0 && payment.state !== "progress" && (
               <div className="flex flex-row flex-wrap items-center gap-3">
                 {payBlocked && safeCheckout ? <p className="m-0 w-full text-[13px] text-ink-700">{bookingCopy.payLiveBlocked}</p> : null}
-                {payError ? <p role="alert" className="m-0 w-full text-[13px] text-error">{payError}</p> : null}
                 {safeCheckout ? (
-                  <a href={safeCheckout} className="inline-flex cursor-pointer rounded-full bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase no-underline hover:bg-ink-800">
-                    {bookingCopy.payLiveNow}
+                  <a
+                    href={safeCheckout}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex cursor-pointer rounded-full bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase no-underline hover:bg-ink-800"
+                  >
+                    {interpolate(payment.first ? t.paySecure : t.payNow, { amount: payment.dueLabel })}
                   </a>
                 ) : (
                   <PayButton
@@ -265,34 +262,11 @@ export function GuestBookingView({
                     locale={locale}
                     label={interpolate(payment.first ? t.paySecure : t.payNow, { amount: payment.dueLabel })}
                     pendingLabel={t.payOpening}
+                    failedLabel={t.payFailed}
                     consentGranted={payment.first && !payment.agreed}
                     className="cursor-pointer rounded-full border-none bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase hover:bg-ink-800 disabled:cursor-progress disabled:opacity-70"
                   />
                 )}
-                <button
-                  type="button"
-                  disabled={checking || !reference || !linkKey}
-                  onClick={() => {
-                    if (!reference || !linkKey) return;
-                    setChecking(true);
-                    setPayError(null);
-                    const params = new URLSearchParams({ ref: reference, k: linkKey, sync: "1" });
-                    fetch(`/api/booking/state?${params}`, { cache: "no-store" })
-                      .then((response) => (response.ok ? response.json() : null))
-                      .then((now: { payment?: string | null } | null) => {
-                        if (!now) {
-                          setPayError(bookingCopy.payLiveRetry);
-                          return;
-                        }
-                        if ((now.payment ?? null) !== (paymentStatus ?? null)) refreshOnce(router);
-                      })
-                      .catch(() => setPayError(bookingCopy.payLiveRetry))
-                      .finally(() => setChecking(false));
-                  }}
-                  className="inline-flex cursor-pointer rounded-full border border-solid border-ink-225 bg-white px-5 py-3 text-[12px] font-semibold tracking-[0.16em] text-ink-950 uppercase hover:border-ink-950 disabled:cursor-progress disabled:opacity-70"
-                >
-                  {checking ? bookingCopy.payLiveChecking : bookingCopy.payLiveCheck}
-                </button>
               </div>
             )}
           </div>

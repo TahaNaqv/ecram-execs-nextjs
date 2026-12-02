@@ -61,7 +61,7 @@ import { guestUrl } from "@/lib/quotes/guest-link";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { browserMapKey, routeMapLinks } from "@/lib/fleet/map";
 import { AutoPricingGateway } from "../../../_components/auto-pricing-gateway";
-import { bookingTotalEuros, formatCurrency, hasHighRateExtras, legSpansDays, lineDay, type Price, VAT_RATE, vatByRate, storedQuoteEuros } from "@/lib/pricing/rates";
+import { bookingTotalEuros, formatCurrency, formatCurrencyEn, hasHighRateExtras, legSpansDays, lineDay, type Price, VAT_RATE, vatByRate, storedQuoteEuros } from "@/lib/pricing/rates";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { extraName, extrasLine, type ExtraNames } from "@/lib/pricing/extras";
 
@@ -227,10 +227,16 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           <div className="min-w-0 space-y-2">
             <h1 className="text-2xl font-semibold tracking-tight text-zinc-950">{guestName}</h1>
             <div className="flex flex-wrap items-center gap-2">
-              <LiveStatusBadge requestId={r.id} status={r.status} labels={statusLabels} size="md" />
+              {/* One badge: Paid when the balance is in, otherwise the lifecycle status (no second PAID pill). */}
+              <LiveStatusBadge
+                requestId={r.id}
+                status={r.status}
+                labels={statusLabels}
+                fullyPaid={paymentBadgeStatus === "PAID" || r.status === "paid" || paidSoFar?.kind === "full"}
+                size="md"
+              />
               <UrgentBadge request={r} size="md" />
-              {/* One workflow badge is enough when status is Paid. Extra payment pill only for PAID/PARTIAL on earlier steps. */}
-              {r.status !== "paid" && (paymentBadgeStatus === "PAID" || paymentBadgeStatus === "PARTIAL") ? (
+              {paymentBadgeStatus === "PARTIAL" ? (
                 <PaymentStatusBadge
                   status={paymentBadgeStatus}
                   size="md"
@@ -305,12 +311,11 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
         <LivePipeline
           requestId={r.id}
           status={r.status}
-          payment={paidSoFar?.kind === "full" || r.status === "paid" ? "full" : feeOnly ? "fee" : "none"}
+          payment={paidSoFar?.kind === "full" || r.status === "paid" || paymentBadgeStatus === "PAID" ? "full" : feeOnly ? "fee" : "none"}
           steps={{
             pending: rd.pipelinePending,
             discussion: d.admin.statuses.contacted,
             confirmed: rd.pipelineConfirmed,
-            payment: d.admin.statuses.paid,
             paid: d.admin.statuses.paid,
             completed: rd.pipelineCompleted,
           }}
@@ -611,10 +616,10 @@ async function CloseProtectionSection({ requestId, pickupAt, confirmed }: { requ
         return {
           id: charge.id,
           description: charge.description,
-          net: formatCurrency(netCents / 100),
-          vat: formatCurrency(vatCents / 100),
+          net: formatCurrencyEn(netCents / 100),
+          vat: formatCurrencyEn(vatCents / 100),
           vatRate: String(charge.vatBasisPoints / 100),
-          amount: formatCurrency(charge.amountCents / 100),
+          amount: formatCurrencyEn(charge.amountCents / 100),
           billing: charge.billing,
           status: charge.status,
           accepted: Boolean(charge.acceptedAt),

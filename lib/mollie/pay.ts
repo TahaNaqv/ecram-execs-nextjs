@@ -21,7 +21,8 @@ import { publicOrigin } from "./origin";
 
 const p = schema.payments;
 const rf = schema.refunds;
-const LEASE_MINUTES = 2;
+/** Short TTL so a crashed refresh cannot block return/status checks for minutes. */
+const LEASE_SECONDS = 20;
 export const IN_PROGRESS = ["creating", "open", "pending", "authorized"] as const;
 const REFUND_DONE = ["refunded", "failed", "canceled"] as const;
 
@@ -40,7 +41,7 @@ export type StartResult =
   | { status: "failed"; error: string };
 
 const leaseFree = (claimedAt: typeof p.claimedAt | typeof rf.updatedAt) =>
-  sql`(${claimedAt} is null or ${claimedAt} < now() - make_interval(mins => ${LEASE_MINUTES}))`;
+  sql`(${claimedAt} is null or ${claimedAt} < now() - make_interval(secs => ${LEASE_SECONDS}))`;
 
 async function lease(id: string): Promise<Payment | null> {
   const [row] = await db.update(p).set({ claimedAt: new Date() }).where(and(eq(p.id, id), leaseFree(p.claimedAt))).returning();
@@ -48,6 +49,8 @@ async function lease(id: string): Promise<Payment | null> {
 }
 const save = (id: string, patch: Partial<Payment>) => db.update(p).set({ ...patch, updatedAt: new Date() }).where(eq(p.id, id));
 const release = (id: string, patch: Partial<Payment> = {}) => save(id, { ...patch, claimedAt: null });
+/** Clears the lease without touching other columns (safe in `finally`). */
+const dropLease = (id: string) => db.update(p).set({ claimedAt: null, updatedAt: new Date() }).where(eq(p.id, id));
 
 const describe = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 500);
 
@@ -130,61 +133,86 @@ function fromMollie(m: MolliePayment): Partial<Payment> {
 export async function refreshPayment(id: string): Promise<{ status: string } | null> {
   const row = await lease(id);
   if (!row) return null;
-  if (!row.mollieId) {
-    await release(row.id);
-    return { status: row.status };
-  }
-  let m: MolliePayment;
+
+  let m: MolliePayment | undefined;
+  let nowPaid = false;
+  let chargedBackDelta = 0;
+  let statusOut = row.status;
+
   try {
-    m = await mollie<MolliePayment>("GET", `payments/${encodeURIComponent(row.mollieId)}`);
-  } catch (err) {
-    await release(row.id, { lastError: describe(err) });
-    throw err;
-  }
-  // Only a payment that is the one we opened is taken into account
-  if (centsOf(m.amount) !== row.amountCents || (row.requestId && m.metadata?.requestId !== row.requestId) || m.mode !== row.mode) {
-    await release(row.id, { lastError: "mismatch: Mollie's payment does not match this booking" });
-    return { status: row.status };
-  }
-  const nowPaid = m.status === "paid" && row.status !== "paid";
-  const chargedBack = centsOf(m.amountChargedBack);
-  await release(row.id, { ...fromMollie(m), lastError: null });
-  if (chargedBack > row.chargedBackCents && row.requestId) {
-    // The customer's bank took money back: the team must know (it is not paid any more)
-    await db.insert(schema.requestEvents).values({ requestId: row.requestId, event: "charged_back", params: { amount: ((chargedBack - row.chargedBackCents) / 100).toFixed(2) } });
-    const r = await booking(row.requestId);
-    if (r) await notifyTeamChargeback(r, chargedBack - row.chargedBackCents).catch(() => null);
-  }
-  if (nowPaid && row.requestId) {
-    await db.insert(schema.requestEvents).values({
-      requestId: row.requestId,
-      event: row.purpose === "balance" ? "balance_charged" : "paid",
-      params: { amount: (row.amountCents / 100).toFixed(2), method: m.method ?? undefined },
-    });
-    // The payment at booking saves the card for the balance
-    if (row.purpose === "upfront") await saveCard(row.requestId, m).catch((err) => console.error(`[mollie] saving the card for ${row.reference} failed:`, describe(err)));
-    const r = await booking(row.requestId);
-    if (r) {
-      // Payment confirmation email on every Mollie "paid" (including upfront). Team alert for non-upfront;
-      // upfront team notice stays on announcePaid (lib/mollie/schedule.ts).
-      const jobs: Promise<unknown>[] = [emailPaymentReceived(r, row.amountCents)];
-      if (row.purpose !== "upfront") jobs.push(notifyTeamPaid(r, row.amountCents, m.method));
-      await Promise.allSettled(jobs);
+    if (!row.mollieId) return { status: statusOut };
+
+    try {
+      m = await mollie<MolliePayment>("GET", `payments/${encodeURIComponent(row.mollieId)}`);
+    } catch (err) {
+      await save(row.id, { lastError: describe(err) });
+      throw err;
     }
+    // Only a payment that is the one we opened is taken into account
+    if (centsOf(m.amount) !== row.amountCents || (row.requestId && m.metadata?.requestId !== row.requestId) || m.mode !== row.mode) {
+      await save(row.id, { lastError: "mismatch: Mollie's payment does not match this booking" });
+      return { status: statusOut };
+    }
+    nowPaid = m.status === "paid" && row.status !== "paid";
+    chargedBackDelta = centsOf(m.amountChargedBack) - row.chargedBackCents;
+    statusOut = m.status;
+    await save(row.id, { ...fromMollie(m), lastError: null });
+  } finally {
+    // Always drop the lease so return/status polls never wait out a multi-minute TTL
+    await dropLease(id).catch(() => undefined);
   }
-  // The balance charge failed: the customer is asked to pay on the booking's page, the team is told (once)
-  if (row.purpose === "balance" && row.requestId && ["failed", "canceled", "expired"].includes(m.status) && !(["failed", "canceled", "expired"] as string[]).includes(row.status)) {
-    await onBalanceFailed(row.requestId, row.amountCents, m.details?.failureMessage ?? m.details?.failureReason ?? null).catch((err) =>
-      console.error(`[mollie] telling about the failed balance of ${row.reference} failed:`, describe(err)),
+
+  if (!m) return { status: statusOut };
+
+  // Sync booking paymentStatus first so the customer's page unblocks even if mail/Moneybird is slow
+  if (row.requestId) {
+    await syncBookingPaymentStatus(row.requestId).catch((err) =>
+      console.error(`[mollie] payment status for ${row.requestId} failed:`, describe(err)),
     );
   }
-  // Register on the Moneybird invoice (POST …/payments.json) so the invoice shows Paid and the pay/QR widget clears.
-  if (m.status === "paid" && row.requestId) await recordInBooks(row.id);
-  await refreshRefunds(row.id);
-  if (row.requestId) {
-    await syncBookingPaymentStatus(row.requestId);
-  }
-  return { status: m.status };
+
+  // Notifications and ledger work outside the lease; emails must not stall return/status checks
+  void (async () => {
+    try {
+      if (chargedBackDelta > 0 && row.requestId) {
+        await db.insert(schema.requestEvents).values({ requestId: row.requestId, event: "charged_back", params: { amount: (chargedBackDelta / 100).toFixed(2) } });
+        const r = await booking(row.requestId);
+        if (r) await notifyTeamChargeback(r, chargedBackDelta).catch(() => null);
+      }
+      if (nowPaid && row.requestId) {
+        await db.insert(schema.requestEvents).values({
+          requestId: row.requestId,
+          event: row.purpose === "balance" ? "balance_charged" : "paid",
+          params: { amount: (row.amountCents / 100).toFixed(2), method: m.method ?? undefined },
+        });
+        if (row.purpose === "upfront") {
+          await saveCard(row.requestId, m).catch((err) => console.error(`[mollie] saving the card for ${row.reference} failed:`, describe(err)));
+        }
+        const r = await booking(row.requestId);
+        if (r) {
+          const jobs: Promise<unknown>[] = [emailPaymentReceived(r, row.amountCents)];
+          if (row.purpose !== "upfront") jobs.push(notifyTeamPaid(r, row.amountCents, m.method));
+          await Promise.allSettled(jobs);
+        }
+      }
+      if (
+        row.purpose === "balance" &&
+        row.requestId &&
+        ["failed", "canceled", "expired"].includes(m.status) &&
+        !(["failed", "canceled", "expired"] as string[]).includes(row.status)
+      ) {
+        await onBalanceFailed(row.requestId, row.amountCents, m.details?.failureMessage ?? m.details?.failureReason ?? null).catch((err) =>
+          console.error(`[mollie] telling about the failed balance of ${row.reference} failed:`, describe(err)),
+        );
+      }
+      if (m.status === "paid" && row.requestId) await recordInBooks(row.id);
+      await refreshRefunds(row.id);
+    } catch (err) {
+      console.error(`[mollie] post-refresh work for ${row.reference} failed:`, describe(err));
+    }
+  })();
+
+  return { status: statusOut };
 }
 
 /** Keeps the card a paid first payment saved (Mollie's mandate): its id, and its label and last day for the admin and warnings. */
@@ -347,12 +375,30 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
   if (current) {
     // The balance being charged to the card: it settles first (the sweep finishes it)
     if (current.purpose === "balance") return { status: "in_progress" };
-    // Fast path: reuse a stored open checkout URL — no Mollie GET, no Moneybird, no new payment.
+    // Fast path: reuse or re-fetch an open checkout — never wait on Moneybird / email side-effects here
     if (current.status === "open" && current.mollieId) {
       const reused = safeCheckoutUrl(current.checkoutUrl, site);
       if (reused) return { status: "redirect", url: reused };
-    }
-    if (current.status === "creating" && !current.mollieId) {
+      try {
+        const m = await mollie<MolliePayment>("GET", `payments/${encodeURIComponent(current.mollieId)}`);
+        const url = safeCheckoutUrl(m._links?.checkout?.href, site);
+        await save(current.id, { ...fromMollie(m), lastError: null });
+        if (m.status === "open" && url) return { status: "redirect", url };
+        // Checkout link gone (expired) while still open: cancel so a fresh Pay click can open Mollie again
+        if (m.status === "open" && !url) {
+          try {
+            const canceled = await mollie<MolliePayment>("DELETE", `payments/${encodeURIComponent(current.mollieId)}`);
+            await save(current.id, { ...fromMollie(canceled), lastError: null });
+          } catch {
+            await save(current.id, { status: "canceled", checkoutUrl: null, lastError: "checkout expired" });
+          }
+        }
+      } catch (err) {
+        console.error(`[mollie] checkout lookup for ${r.reference} failed:`, describe(err));
+        // Mark aside so a new payment can be created below
+        await save(current.id, { status: "canceled", lastError: describe(err) });
+      }
+    } else if (current.status === "creating" && !current.mollieId) {
       // Made again with the same key: Mollie hands back the payment it may already have made
       const row = await lease(current.id);
       if (!row) return { status: "in_progress" };
@@ -360,44 +406,28 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
         const first = row.purpose === "upfront";
         const m = await createAtMollie(row, r, returnUrl, { purpose: row.purpose, first, customerId: first ? await ensureCustomer(r) : null });
         if (m.mode !== config.mode) throw new MollieError(0, null, "Mollie answered in the other mode");
-        await release(row.id, { ...fromMollie(m), lastError: null });
+        await save(row.id, { ...fromMollie(m), lastError: null });
         const url = safeCheckoutUrl(m._links?.checkout?.href, site);
         return url && m.status === "open" ? { status: "redirect", url } : { status: "in_progress" };
       } catch (err) {
-        await release(row.id, { lastError: describe(err) });
+        await save(row.id, { lastError: describe(err) });
         return { status: "failed", error: describe(err) };
+      } finally {
+        await dropLease(row.id).catch(() => undefined);
       }
-    }
-    const fresh = await refreshPayment(current.id).catch(() => null);
-    const [now] = await db.select().from(p).where(eq(p.id, current.id)).limit(1);
-    if (!fresh || !now) return { status: "in_progress" };
-    if ((IN_PROGRESS as readonly string[]).includes(now.status)) {
-      if (now.status !== "open" || now.purpose === "balance") return { status: "in_progress" };
-      const url = safeCheckoutUrl(now.checkoutUrl, site);
-      // After refresh, prefer the stored checkout when still open (avoid a second Mollie GET for return-host).
-      if (url) {
-        let due: Due;
-        try {
-          due = await dueNow(requestId);
-        } catch (err) {
-          // Amount check failed (Moneybird): still send them to the open checkout rather than hanging.
-          return { status: "redirect", url };
-        }
-        if (due.cents === now.amountCents && due.purpose === now.purpose) return { status: "redirect", url };
-      }
-      // The amount changed while this payment was open: cancel it when Mollie still allows, else let it run its course
-      try {
-        const m = await mollie<MolliePayment>("DELETE", `payments/${encodeURIComponent(now.mollieId!)}`);
-        await save(now.id, fromMollie(m));
-      } catch {
-        return url ? { status: "redirect", url } : { status: "in_progress" };
-      }
+    } else if (current.status === "pending" || current.status === "authorized") {
+      // Card flow in progress — do not start a second payment
+      return { status: "in_progress" };
     }
   }
 
   let due: Due;
   try {
-    due = await dueNow(requestId);
+    // Bound Moneybird lookups so Pay never sits on "Opening the payment page…" forever
+    due = await Promise.race([
+      dueNow(requestId),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Payment amount lookup timed out")), 8_000)),
+    ]);
   } catch (err) {
     // Moneybird cannot be asked what is open: no payment now, rather than a wrong amount
     return { status: "failed", error: describe(err) };
@@ -414,15 +444,17 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
     const customerId = due.first ? await ensureCustomer(r) : null;
     const m = await createAtMollie(row, r, returnUrl, { purpose: due.purpose, first: due.first, customerId });
     if (m.mode !== config.mode) throw new MollieError(0, null, "Mollie answered in the other mode");
-    await release(row.id, { ...fromMollie(m), lastError: null });
+    await save(row.id, { ...fromMollie(m), lastError: null });
     const url = safeCheckoutUrl(m._links?.checkout?.href, site);
     return url ? { status: "redirect", url } : { status: "failed", error: "no checkout link" };
   } catch (err) {
     // Nothing was made at Mollie (or it cannot be reached): the row steps aside, so the next click can try again
     const error = describe(err);
     console.error(`[mollie] payment for ${r.reference} failed:`, error);
-    await release(row.id, { status: "failed", lastError: error });
+    await save(row.id, { status: "failed", lastError: error });
     return { status: "failed", error };
+  } finally {
+    await dropLease(row.id).catch(() => undefined);
   }
 }
 
@@ -623,12 +655,24 @@ export async function refreshOnReturn(requestId: string): Promise<void> {
     await syncBookingPaymentStatus(requestId);
     return;
   }
-  const result = await refreshPayment(latest.id).catch((err) => {
-    console.error(`[mollie] return check for ${requestId} failed:`, err instanceof Error ? err.message : err);
-    return undefined;
-  });
-  if (result === null) console.error(`[mollie] return check for ${requestId}: payment ${latest.id} is busy (leased)`);
-  await syncBookingPaymentStatus(requestId);
+
+  const tryRefresh = () =>
+    refreshPayment(latest.id).catch((err) => {
+      console.error(`[mollie] return check for ${requestId} failed:`, err instanceof Error ? err.message : err);
+      return undefined as { status: string } | undefined;
+    });
+
+  let result = await tryRefresh();
+  // Contended with webhook/sweep: wait briefly for the other holder to finish writing, then retry once
+  if (result === null) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    result = await tryRefresh();
+  }
+  if (result === null) {
+    console.info(`[mollie] return check for ${requestId}: payment ${latest.id} still busy; syncing from stored status`);
+  }
+  // refreshPayment already syncs when it ran; always sync when busy/failed so the page is never left waiting on a lease
+  if (result == null) await syncBookingPaymentStatus(requestId);
 }
 
 export type PaymentSummary = {

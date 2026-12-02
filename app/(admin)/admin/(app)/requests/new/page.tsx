@@ -8,7 +8,7 @@ import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
 import { FLEET, vehicleModel } from "@/lib/fleet/vehicles";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { bookingRules } from "@/lib/admin/booking-rules";
-import { ACTIVE_STATUSES } from "@/lib/quotes/constants";
+import { LIFECYCLE_STATUSES } from "@/lib/quotes/constants";
 import { asc, isNotNull } from "drizzle-orm";
 import { ArrowLeftIcon } from "../../../_components/icons";
 import { Card, PageBody, PageHeader, Skeleton } from "../../../_components/ui";
@@ -68,7 +68,7 @@ async function Form() {
       <NewBookingForm
         partners={partners.map((p) => ({ value: p.id, label: `${p.name}${p.companyName ? ` — ${p.companyName}` : ""} (${p.email})` }))}
         services={(["airport_transfer", "business_travel", "hourly", "private_occasion"] as const).map((s) => ({ value: s, label: d.services[s] }))}
-        statuses={ACTIVE_STATUSES.filter((s) => s !== "paid").map((s) => ({ value: s, label: d.admin.statuses[s] }))}
+        statuses={LIFECYCLE_STATUSES.map((s) => ({ value: s, label: d.admin.statuses[s] }))}
         vehicles={vehicleOptions}
         copy={t}
         locale={sessionAdmin.locale}

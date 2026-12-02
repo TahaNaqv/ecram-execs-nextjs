@@ -9,7 +9,6 @@ import { submitQuote, type QuoteFormState } from "@/lib/quotes/actions";
 import { BookingDone, BookingFlow, claimRideReceipt, clearBookingDraft, startsAtCar, type BookingStep, type OfferedVehicle } from "./booking-flow";
 import type { BookingCopy, TripMessages } from "./copy";
 import { markBookingSent, useResetAfterBooking } from "./sent";
-import { dropPayTab, failPayTab, sendPayTab } from "./pay-tab";
 import { tripFromParams } from "./trip";
 import type { FleetDictionary } from "./vehicle-details";
 import type { AddOnsCopy } from "./copy";
@@ -27,6 +26,25 @@ function checkoutUrlOk(value: string | null | undefined): value is string {
     return (url.protocol === "http:" || url.protocol === "https:") && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
   } catch {
     return false;
+  }
+}
+
+/** Open Mollie only with a real checkout URL — never about:blank. Prefer a new tab; fall back to this tab. */
+function openCheckout(url: string): "tab" | "same" | "blocked" {
+  try {
+    const opened = window.open(url, "_blank", "noopener,noreferrer");
+    if (opened) {
+      opened.opener = null;
+      return "tab";
+    }
+  } catch {
+    // fall through
+  }
+  try {
+    window.location.assign(url);
+    return "same";
+  } catch {
+    return "blocked";
   }
 }
 
@@ -116,39 +134,20 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
     }
     markBookingSent();
     claimRideReceipt(sentReference);
-    // This tab opens the confirmation. Mollie is only the other tab, and it does not replace this one.
-    // The tab was opened at the click (pay-tab.ts); now it goes to Mollie, or closes when there is nothing to pay
+    // Mollie opens only after submit returns a real checkout URL (never a blank tab held during the click).
     if (payingNow) {
       if (!payUrl) {
-        failPayTab(copy.payTabFailed);
         if (href) router.push(`${href}${href.includes("?") ? "&" : "?"}pay=blocked`);
         return;
       }
-      const sent = sendPayTab(payUrl);
-      if (!sent) failPayTab(copy.payTabFailed);
-      if (href) router.push(sent ? href : `${href}${href.includes("?") ? "&" : "?"}pay=blocked`);
-    } else {
-      dropPayTab();
-      if (href) router.push(href);
+      const opened = openCheckout(payUrl);
+      // Same-tab fallback already left /book for Mollie — do not race a router.push on top of it.
+      if (opened === "same") return;
+      if (href) router.push(opened === "tab" ? href : `${href}${href.includes("?") ? "&" : "?"}pay=blocked`);
+    } else if (href) {
+      router.push(href);
     }
-  }, [sentReference, href, payUrl, payingNow, router, copy.payTabFailed]);
-
-  // Not sent (a field to fix, the server said no): leave a clear message in the payment tab if one was opened
-  const failed = state.status === "error";
-  useEffect(() => {
-    if (!failed) return;
-    failPayTab(copy.payTabFailed);
-  }, [failed, state, copy.payTabFailed]);
-  // Nor left waiting when this page goes away or the send itself breaks (no answer, so no error state): after a send the
-  // tab has already been handed to Mollie and there is nothing to close
-  useEffect(() => {
-    const drop = () => dropPayTab();
-    window.addEventListener("pagehide", drop);
-    return () => {
-      window.removeEventListener("pagehide", drop);
-      dropPayTab();
-    };
-  }, []);
+  }, [sentReference, href, payUrl, payingNow, router]);
 
   if (state.status === "success" && !again && payingNow) {
     return <div className="min-h-[60svh]" aria-busy="true" />;
@@ -176,7 +175,6 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
       initialStep={initialStep}
       sealedHref={sentReference || null}
       payOnline={payOnline}
-      payInNewTab
       result={{
         pending,
         message: state.status === "error" ? state.message : null,

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { after, NextRequest, NextResponse } from "next/server";
 import { runPaymentSteps } from "@/lib/mollie/schedule";
 import { getCorporateContact } from "@/lib/corporate/access";
@@ -6,16 +6,15 @@ import { partnerOwns, REF_RE } from "@/lib/corporate/bookings";
 import { db, schema } from "@/lib/db";
 import { isLocale, type Locale } from "@/lib/i18n/config";
 import { localizedPath } from "@/lib/i18n/pathnames";
-import { isLoopbackOrigin, siteOrigin } from "@/lib/mollie/config";
+import { isLoopbackOrigin, mollieConfig, siteOrigin } from "@/lib/mollie/config";
 import { refreshOnReturn } from "@/lib/mollie/pay";
 import { getGuestBooking } from "@/lib/quotes/guest";
-import { guestPath } from "@/lib/quotes/guest-link";
 import { withinLimit } from "@/lib/rate-limit";
 
 /**
- * Where Mollie sends the customer back after paying (or not): asks Mollie about the booking's payment, so the booking page
- * they land on is right at once, then sends them there. Done here rather than while rendering the page, which may be
- * rendered more than once. A website guest is checked by the private link's key, a partner by their session.
+ * Mollie always redirects here after checkout (`redirectUrl` is required — customers cannot stay on Mollie).
+ * With `stay=1` (payment opened in a new tab): sync the payment, tell the booking tab, then close this tab
+ * (or fall back to the booking page). Without stay, guests/partners are redirected to the booking page.
  */
 export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
@@ -27,88 +26,89 @@ export async function GET(req: NextRequest) {
   const stay = params.get("stay") === "1";
   const home = NextResponse.redirect(`${origin}${localizedPath("/", locale)}`, 303);
   try {
-    if (!REF_RE.test(ref)) return stay ? stayResponse(locale, ref || "—", null) : home;
+    if (!REF_RE.test(ref)) return stay ? closeTabResponse(locale, ref || "—", null, `${origin}${localizedPath("/", locale)}`) : home;
 
     if (params.get("for") === "partner") {
       const contact = await getCorporateContact();
       const target = `${origin}${localizedPath("/corporate-partner/account/booking", locale)}?ref=${encodeURIComponent(ref)}`;
-      if (!contact) return stay ? stayResponse(locale, ref, null) : NextResponse.redirect(target, 303);
+      if (!contact) return stay ? closeTabResponse(locale, ref, null, target) : NextResponse.redirect(target, 303);
       const q = schema.quoteRequests;
       const [booking] = await db.select({ id: q.id }).from(q).where(and(eq(q.reference, ref), partnerOwns(contact.id))).limit(1);
       if (booking && withinLimit(`paid-return:${booking.id}`, 6, 10 * 60_000)) {
         await refreshOnReturn(booking.id);
         after(() => runPaymentSteps(booking.id));
       }
-      // stay=1 is legacy (payment tab used to stay put); always send partners to the booking page.
+      if (stay) return closeTabResponse(locale, ref, booking ? await latestPaymentStatus(booking.id) : null, target);
       return NextResponse.redirect(target, 303);
     }
 
     const booking = await getGuestBooking(ref, params.get("k"));
-    if (!booking) return stay ? stayResponse(locale, ref, null) : home;
+    if (!booking) return stay ? closeTabResponse(locale, ref, null, `${origin}${localizedPath("/", locale)}`) : home;
     if (withinLimit(`paid-return:${booking.id}`, 6, 10 * 60_000)) {
       await refreshOnReturn(booking.id);
       after(() => runPaymentSteps(booking.id));
     }
-    // Always open the booking page (Paid / open status already synced above). stay=1 is legacy only.
-    return NextResponse.redirect(`${origin}${guestPath(booking, locale)}`, 303);
+    const { guestPath } = await import("@/lib/quotes/guest-link");
+    const bookingHref = `${origin}${guestPath(booking, locale)}`;
+    // Payment tab: notify booking tab and close (Mollie cannot keep the customer on checkout).
+    if (stay) return closeTabResponse(locale, booking.reference, await latestPaymentStatus(booking.id), bookingHref);
+    return NextResponse.redirect(bookingHref, 303);
   } catch (error) {
     console.error("[mollie] return failed", error instanceof Error ? error.message : error);
-    if (stay) return stayResponse(locale, REF_RE.test(ref) ? ref : "—", null);
+    if (stay) return closeTabResponse(locale, REF_RE.test(ref) ? ref : "—", null, `${origin}${localizedPath("/", locale)}`);
     return home;
   }
 }
 
-function stayResponse(locale: Locale, reference: string, status: string | null) {
-  return new NextResponse(stayPage(locale, reference, status), {
+async function latestPaymentStatus(requestId: string): Promise<string | null> {
+  const mode = mollieConfig()?.mode ?? "live";
+  const [row] = await db
+    .select({ status: schema.payments.status })
+    .from(schema.payments)
+    .where(and(eq(schema.payments.requestId, requestId), eq(schema.payments.mode, mode)))
+    .orderBy(desc(schema.payments.createdAt))
+    .limit(1);
+  return row?.status ?? null;
+}
+
+function closeTabResponse(locale: Locale, reference: string, status: string | null, fallbackHref: string) {
+  return new NextResponse(closeTabPage(locale, reference, status, fallbackHref), {
     status: 200,
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" },
   });
 }
 
-/** The payment tab's own result. No link back to the site: the booking tab follows the payment by itself. */
-function stayPage(locale: Locale, reference: string, status: string | null): string {
-  const kind = status === "paid" ? "paid" : status === "expired" ? "expired" : status === "failed" || status === "canceled" ? "failed" : "open";
+/**
+ * Mollie must land somewhere after pay. Sync is already done server-side; this page only notifies the booking tab
+ * and closes itself so the customer does not sit on a localhost "PAYMENT SUCCESSFUL" screen.
+ */
+function closeTabPage(locale: Locale, reference: string, status: string | null, fallbackHref: string): string {
+  const kind = status === "paid" ? "paid" : status === "expired" ? "expired" : status === "failed" || status === "canceled" ? "failed" : status ? "open" : "unknown";
   const nl = locale === "nl";
-  const title =
-    kind === "paid"
-      ? nl ? "BETALING GELUKT" : "PAYMENT SUCCESSFUL"
-      : kind === "expired"
-        ? nl ? "BETALING VERLOPEN" : "PAYMENT EXPIRED"
-        : kind === "failed"
-          ? nl ? "BETALING MISLUKT" : "PAYMENT FAILED"
-          : status
-            ? nl ? "BETALING OPEN" : "PAYMENT OPEN"
-            : nl ? "BETALING ONBEKEND" : "PAYMENT UNCONFIRMED";
+  const note = nl ? "U kunt terugschakelen naar uw boeking." : "You can switch back to your booking.";
   const close = nl ? "Dit tabblad sluiten" : "Close this tab";
-  const note =
-    kind === "paid"
-      ? ""
-      : kind === "expired"
-        ? nl ? "Deze betaalpoging is verlopen. U kunt dit tabblad sluiten." : "This payment attempt expired. You can close this tab."
-        : kind === "failed"
-          ? nl ? "Deze betaalpoging is mislukt. U kunt dit tabblad sluiten." : "This payment attempt failed. You can close this tab."
-          : status
-            ? nl ? "Deze betaling staat nog open. U kunt dit tabblad sluiten." : "This payment is still open. You can close this tab."
-            : nl ? "We konden deze betaling niet bevestigen. U kunt dit tabblad sluiten." : "We could not confirm this payment. You can close this tab.";
-  const tone = kind === "paid" ? "#1f8a4c" : kind === "expired" ? "#b7791f" : kind === "failed" ? "#b42318" : "#8d96bb";
-  const mark = kind === "paid"
-    ? `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`
-    : kind === "open"
-      ? `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8" stroke="#fff" stroke-width="2"/><path d="M12 8v5l3 2" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>`
-      : `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>`;
-  return `<!DOCTYPE html><html lang="${locale}"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title><style>
-    body{margin:0;min-height:100vh;display:grid;place-items:center;background:#06133f;color:#f6f1e7;font-family:Georgia,"Times New Roman",serif}
-    main{width:min(420px,calc(100% - 48px));box-sizing:border-box;margin:24px;padding:40px 32px;text-align:center;background:#0c1d55;border:1px solid rgba(255,255,255,.14);border-radius:24px}
-    .mark{width:64px;height:64px;margin:0 auto 20px;display:grid;place-items:center;border-radius:50%;background:${tone}}
-    h1{margin:0 0 14px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:18px;font-weight:600;letter-spacing:.16em}
-    .ref{margin:0;font-family:ui-sans-serif,system-ui,sans-serif;font-size:13px;font-weight:600;letter-spacing:.18em}
-    .note{margin:14px 0 0;font-family:ui-sans-serif,system-ui,sans-serif;font-size:14px;font-weight:400;letter-spacing:0;line-height:1.45;color:#d7deef}
-    button{margin-top:28px;border:0;border-radius:999px;padding:12px 22px;background:#f6f1e7;color:#10224f;font:600 12px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.16em;text-transform:uppercase;cursor:pointer}
-  </style></head><body><main><div class="mark">${mark}</div><h1>${escapeHtml(title)}</h1><p class="ref">${escapeHtml(reference)}</p>${note ? `<p class="note">${escapeHtml(note)}</p>` : ""}<button type="button" onclick="window.close()">${escapeHtml(close)}</button></main><script>
+  const payload = JSON.stringify({ ref: reference, status: kind === "unknown" ? null : kind }).replace(/</g, "\\u003c");
+  const fallback = JSON.stringify(fallbackHref).replace(/</g, "\\u003c");
+  return `<!DOCTYPE html><html lang="${locale}"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>…</title><style>
+    body{margin:0;min-height:100vh;background:#06133f;color:#d7deef;font:14px/1.45 ui-sans-serif,system-ui,sans-serif}
+    main{display:none;place-items:center;min-height:100vh;padding:24px;text-align:center}
+    main.show{display:grid}
+    button{margin-top:20px;border:0;border-radius:999px;padding:12px 22px;background:#f6f1e7;color:#10224f;font:600 12px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.16em;text-transform:uppercase;cursor:pointer}
+  </style></head><body><main id="fallback"><p>${escapeHtml(note)}</p><button type="button" onclick="window.close()">${escapeHtml(close)}</button></main><script>
     (function () {
-      var payload = ${JSON.stringify({ ref: reference, status: kind }).replace(/</g, "\\u003c")};
+      var payload = ${payload};
+      var fallback = ${fallback};
       try { localStorage.setItem("ee-payment", JSON.stringify(Object.assign({ at: Date.now() }, payload))); } catch (e) {}
       try { var channel = new BroadcastChannel("ee-payment"); channel.postMessage(payload); channel.close(); } catch (e) {}
+      try { window.close(); } catch (e) {}
+      // New payment tabs close; same-tab / blocked close goes straight to the booking (no success interstitial).
+      setTimeout(function () {
+        if (window.closed) return;
+        try { window.location.replace(fallback); } catch (e) {
+          var el = document.getElementById("fallback");
+          if (el) el.className = "show";
+        }
+      }, 50);
     })();
   </script></body></html>`;
 }

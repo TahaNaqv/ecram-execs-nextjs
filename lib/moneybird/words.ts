@@ -50,7 +50,7 @@ export const INVOICE_MAIL: Record<Locale, InvoiceMail> = {
     dueDate: "Due date",
     outstanding: "Outstanding amount",
     view: "View invoice",
-    vatSplit: (net, rate, vat, total) => `${net} excl. VAT + ${rate}% VAT ${vat} = ${total}`,
+    vatSplit: (net, rate, vat, total) => `${net} excl. VAT / ${rate}% VAT: ${vat} / Total: ${total}`,
   },
   nl: {
     subject: (number) => `Factuur ${number}`,
@@ -63,7 +63,8 @@ export const INVOICE_MAIL: Record<Locale, InvoiceMail> = {
     dueDate: "Vervaldatum",
     outstanding: "Openstaand bedrag",
     view: "Bekijk factuur",
-    vatSplit: (net, rate, vat, total) => `${net} excl. btw + ${rate}% btw ${vat} = ${total}`,
+    // English VAT line for separately invoiced charges (QA: English-only money copy)
+    vatSplit: (net, rate, vat, total) => `${net} excl. VAT / ${rate}% VAT: ${vat} / Total: ${total}`,
   },
 };
 

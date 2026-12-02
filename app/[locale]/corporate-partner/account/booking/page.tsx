@@ -212,6 +212,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
               locale={locale}
               label={interpolate(payment.first ? g.paySecure : g.payNow, { amount: payment.dueLabel })}
               pendingLabel={g.payOpening}
+              failedLabel={g.payFailed}
               consent={payment.first ? consentText(g, payment) : undefined}
               className={`${submitClass} max-w-[320px]`}
             />

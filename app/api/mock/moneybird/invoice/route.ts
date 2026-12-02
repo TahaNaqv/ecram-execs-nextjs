@@ -216,16 +216,26 @@ export async function GET(request: NextRequest) {
     }
 
     // 5. Build Moneybird live view replica data
+    // Full invoice total (never unpaid remaining): line + Total use this; Total due uses unpaid when set.
+    // Prefer the booking's full price for the main invoice — older mock sends stored a hardcoded €178.63.
+    const estimateCents =
+      effectiveBooking.priceEstimate && typeof (effectiveBooking.priceEstimate as { total?: unknown }).total === "number"
+        ? Math.round(Number((effectiveBooking.priceEstimate as { total: number }).total))
+        : 0;
     const quotedCents = effectiveBooking.quotedAmount ? Math.round(Number(effectiveBooking.quotedAmount) * 100) : 0;
-    const unpaid = invoice?.unpaidCents;
-    const stored = invoice?.totalCents;
-    const totalCents =
-      (typeof unpaid === "number" && unpaid > 0 ? unpaid : 0) ||
-      (typeof stored === "number" && stored > 0 ? stored : 0) ||
-      (quotedCents > 0 ? quotedCents : 0) ||
-      17863;
+    const bookingCents = quotedCents || estimateCents;
+    const stored = typeof invoice?.totalCents === "number" && invoice.totalCents > 0 ? invoice.totalCents : 0;
+    const refKey = `${invoice?.reference ?? ""} ${invoice?.number ?? ""} ${effectiveBooking.reference ?? ""}`;
+    const partialInvoice = /-(FEE|CP\d+)\b/i.test(refKey);
+    const invoiceTotalCents = partialInvoice && stored > 0 ? stored : bookingCents || stored || 0;
+    const unpaidRaw = typeof invoice?.unpaidCents === "number" && invoice.unpaidCents >= 0 ? invoice.unpaidCents : null;
+    // If unpaid was the old mock demo total but the booking is larger, treat the full amount as still due
+    const unpaid =
+      unpaidRaw != null && !(unpaidRaw === stored && bookingCents > stored && !partialInvoice) ? unpaidRaw : invoiceTotalCents;
+    const dueCents = Math.min(Math.max(0, unpaid), invoiceTotalCents);
     const invoiceNumber = (invoice?.number || effectiveBooking.reference || "2026-0019").trim();
-    const totalFormatted = formatEuro((totalCents / 100).toFixed(2));
+    const totalFormatted = formatEuro((invoiceTotalCents / 100).toFixed(2));
+    const dueFormatted = formatEuro((dueCents / 100).toFixed(2));
     const clientName = effectiveBooking.name || "Valued Client";
     const clientEmail = effectiveBooking.email || "guest@example.com";
     const reference = effectiveBooking.reference;
@@ -250,7 +260,7 @@ export async function GET(request: NextRequest) {
           amount: "Bedrag",
           total: "Totaal",
           totalDue: "Totaal te betalen",
-          terms: `We verzoeken u vriendelijk het bovenstaande bedrag van ${totalFormatted} voor de vervaldatum te voldoen op onze bankrekening onder vermelding van de omschrijving ${invoiceNumber}. Voor vragen kunt u contact opnemen per e-mail.`,
+          terms: `We verzoeken u vriendelijk het bovenstaande bedrag van ${dueFormatted} voor de vervaldatum te voldoen op onze bankrekening onder vermelding van de omschrijving ${invoiceNumber}. Voor vragen kunt u contact opnemen per e-mail.`,
         }
       : {
           allInvoices: "All invoices",
@@ -269,7 +279,7 @@ export async function GET(request: NextRequest) {
           amount: "Amount",
           total: "Total",
           totalDue: "Total due",
-          terms: `We kindly request you to pay the amount of ${totalFormatted} before the due date to our bank account stating reference ${invoiceNumber}. For questions, please contact us by email.`,
+          terms: `We kindly request you to pay the amount of ${dueFormatted} before the due date to our bank account stating reference ${invoiceNumber}. For questions, please contact us by email.`,
         };
 
     const html = `<!DOCTYPE html>
@@ -637,7 +647,7 @@ export async function GET(request: NextRequest) {
 
         <div class="totals-box">
           <div class="total-row"><span>${labels.total}:</span> <span>${totalFormatted}</span></div>
-          <div class="total-row grand"><span>${labels.totalDue}:</span> <span>${totalFormatted}</span></div>
+          <div class="total-row grand"><span>${labels.totalDue}:</span> <span>${dueFormatted}</span></div>
         </div>
 
         <div class="terms-text">

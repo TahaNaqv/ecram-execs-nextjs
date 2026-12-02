@@ -71,23 +71,17 @@ async function listedRows(): Promise<CatalogRow[]> {
 /**
  * Models shown but not yet bookable, with when they are expected ("Q2 2027"), the client 27 Nov 2026: the booking form shows
  * them greyed out and the server refuses them. The team switches a model between "coming soon" and bookable on the
- * vehicles page (app_settings "coming_soon"). Persisted settings are the source of truth; announced UPCOMING models stay locked.
+ * vehicles page (app_settings "coming_soon"). Persisted settings are the source of truth for fleet and upcoming models.
  */
 export type ComingSoon = Record<string, string>;
 export const COMING_SOON_KEY = "coming_soon";
 export const MAX_EXPECTED_LENGTH = 40;
 
-/** Until the team first saves the switch, the `expected` printed in lib/fleet/vehicles.ts applies (the VLE 300). */
-export const PRINTED_COMING_SOON: ComingSoon = Object.fromEntries(FLEET.flatMap((vehicle) => (vehicle.expected ? [[vehicle.key, vehicle.expected]] : [])));
-
-/** Announced upcoming models always stay not bookable until moved into FLEET. */
-function withUpcomingLocked(stored: ComingSoon): ComingSoon {
-  const soon: ComingSoon = { ...stored };
-  for (const vehicle of UPCOMING) {
-    soon[vehicle.key] = stored[vehicle.key] ?? vehicle.expected;
-  }
-  return soon;
-}
+/** Until the team first saves the switch, printed `expected` values apply (fleet + announced upcoming). */
+export const PRINTED_COMING_SOON: ComingSoon = Object.fromEntries([
+  ...FLEET.flatMap((vehicle) => (vehicle.expected ? [[vehicle.key, vehicle.expected] as const] : [])),
+  ...UPCOMING.map((vehicle) => [vehicle.key, vehicle.expected] as const),
+]);
 
 /** Printed models (fleet + upcoming), each with a short wording; anything else stored is ignored. */
 export function cleanComingSoon(value: unknown): ComingSoon {
@@ -105,12 +99,12 @@ export function cleanComingSoon(value: unknown): ComingSoon {
 /** Models shown on the Coming Soon admin card: bookable printed fleet plus announced upcoming cars. */
 export function catalogSoonModels(soon: ComingSoon): { key: string; name: string; expected: string | null; bookable: boolean }[] {
   return [
-    ...FLEET.map((vehicle) => ({ key: vehicle.key, name: vehicle.name, expected: soon[vehicle.key] ?? null, bookable: true })),
+    ...FLEET.map((vehicle) => ({ key: vehicle.key, name: vehicle.name, expected: soon[vehicle.key] ?? null, bookable: !(vehicle.key in soon) })),
     ...UPCOMING.map((vehicle) => ({
       key: vehicle.key,
       name: vehicle.name,
-      expected: soon[vehicle.key] ?? vehicle.expected,
-      bookable: false,
+      expected: soon[vehicle.key] ?? null,
+      bookable: !(vehicle.key in soon),
     })),
   ];
 }
@@ -124,14 +118,14 @@ async function readComingSoon(): Promise<ComingSoon> {
   return row ? cleanComingSoon(row.value) : PRINTED_COMING_SOON;
 }
 
-/** The models not bookable yet. Driven by app_settings; announced UPCOMING models stay locked. */
+/** The models not bookable yet. Driven by app_settings (fleet + announced upcoming). */
 export async function comingSoon(): Promise<ComingSoon> {
   try {
-    return withUpcomingLocked(await readComingSoon());
+    return await readComingSoon();
   } catch (error) {
     console.error("[fleet] coming-soon models could not be read", error);
     // On a read failure the printed default holds: an error never opens a car for booking
-    return withUpcomingLocked(PRINTED_COMING_SOON);
+    return PRINTED_COMING_SOON;
   }
 }
 

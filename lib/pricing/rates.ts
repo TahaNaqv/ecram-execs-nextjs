@@ -400,9 +400,8 @@ export const lineDay = (leg: PriceLeg, line: PriceLine): { day: DayKind; hours: 
 export const legSpansDays = (leg: PriceLeg) => new Set((Array.isArray(leg?.lines) ? leg.lines : []).map((l) => lineDay(leg, l).day)).size > 1;
 
 /**
- * Dutch euros for every amount a person reads: `€ 316,61`.
- * The same helper is used on the website, in emails, on receipts and in the admin panel,
- * so a figure never changes shape between those surfaces.
+ * Dutch euros for site-wide amounts a person reads: `€ 316,61`.
+ * Close-protection / VAT customer surfaces use {@link formatCurrencyEn} instead (English `€500.00`).
  */
 export function formatCurrency(amount: number): string {
   const value = Number(amount);
@@ -415,8 +414,25 @@ export function formatCurrency(amount: number): string {
   }).format(rounded);
 }
 
+/** English euros for CP / VAT customer copy: `€500.00`. */
+export function formatCurrencyEn(amount: number): string {
+  const value = Number(amount);
+  const rounded = Number.isFinite(value) ? Number(value.toFixed(2)) : 0;
+  return new Intl.NumberFormat("en-IE", {
+    style: "currency",
+    currency: "EUR",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(rounded);
+}
+
 /** Cents as Dutch euros. `locale` stays so existing callers compile; the figure itself is always nl-NL / EUR. */
 export function formatCents(cents: number, locale: string): string {
   void locale;
   return formatCurrency(cents / 100);
+}
+
+/** Cents as English euros (`€500.00`) for close-protection / VAT breakdowns. */
+export function formatCentsEn(cents: number): string {
+  return formatCurrencyEn(cents / 100);
 }

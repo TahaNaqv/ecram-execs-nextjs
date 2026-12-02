@@ -292,6 +292,8 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
   };
   const paymentStatusBadge = (r: QuoteRequest) => {
     const standing = paymentStandingFor(r);
+    // Fully PAID is not a second green pill next to Confirmed — progress/detail show Paid. Keep PARTIAL / fee badges.
+    if (standing.status === "PAID") return null;
     return <PaymentStatusBadge status={standing.status} title={standing.title} label={standing.label} />;
   };
   const messageBell = (id: string) => {
@@ -479,7 +481,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                           <p className="truncate text-xs text-zinc-500">{r.email}</p>
                         </div>
                         <span className="flex flex-col items-end gap-1">
-                          <StatusBadge status={r.status} />
+                          <StatusBadge status={r.status} fullyPaid={paymentStandingFor(r).status === "PAID"} />
                           <UrgentBadge request={r} />
                           {paymentStatusBadge(r)}
                         </span>
@@ -620,7 +622,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                       </td>
                       <td className="px-3 py-3.5">
                         <span className="flex flex-col items-start gap-1">
-                          <StatusBadge status={r.status} />
+                          <StatusBadge status={r.status} fullyPaid={paymentStandingFor(r).status === "PAID"} />
                           <UrgentBadge request={r} />
                           {paymentStatusBadge(r)}
                           {invoices.get(r.id) && (

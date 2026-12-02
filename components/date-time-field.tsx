@@ -415,8 +415,8 @@ export function DateTimeField({
         autoComplete="off"
         value={text}
         placeholder={copy.placeholder}
-        aria-invalid={invalid || selectedTooSoon || undefined}
-        aria-describedby={[describedBy, calendarError ? leadErrorId : ""].filter(Boolean).join(" ") || undefined}
+        aria-invalid={invalid || (open && selectedTooSoon) || undefined}
+        aria-describedby={[describedBy, open && calendarError ? leadErrorId : ""].filter(Boolean).join(" ") || undefined}
         aria-haspopup={allowTyping ? undefined : "dialog"}
         aria-expanded={allowTyping ? undefined : open}
         aria-controls={!allowTyping && open ? dialogId : undefined}
@@ -599,11 +599,12 @@ export function DateTimeField({
               {copy.today}
             </button>
           </div>
-          {calendarError && (
+          {/* Lead-time warning stays inside the popover only — never under the WHEN field (layout must not shift). */}
+          {calendarError ? (
             <p id={leadErrorId} role="alert" className={`m-0 mt-2 text-[12px] leading-snug ${admin ? "text-[#b42318]" : "text-[#ffb4ab]"}`}>
               {calendarError}
             </p>
-          )}
+          ) : null}
           <button
             type="button"
             disabled={selectedTooSoon || !day || !timeChosen.current}
@@ -624,11 +625,6 @@ export function DateTimeField({
         document.body,
       )}
     </div>
-    {selectedTooSoon && !open && (
-      <p id={leadErrorId} role="alert" className={`m-0 mt-1.5 text-[12px] leading-snug ${admin ? "text-[#b42318]" : tone === "dark" ? "text-[#ffb4ab]" : "text-[#b42318]"}`}>
-        {calendarError}
-      </p>
-    )}
     </div>
   );
 }

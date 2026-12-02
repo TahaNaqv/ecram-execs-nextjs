@@ -13,30 +13,23 @@ import { FLEET, UPCOMING } from "@/lib/fleet/vehicles";
 
 /**
  * Which models the booking form shows as "coming soon" instead of bookable (the client, 27 Nov 2026: the VLE 300 until
- * Q2 2027). Each model has a "soon:<key>" tick and an "expected:<key>" text. Upcoming announcements (E-Class Electric)
- * stay announced-only: they are never bookable from this form. The website and the concierge follow at once.
+ * Q2 2027). Each model has a "soon:<key>" flag and an "expected:<key>" text — fleet cars and announced upcoming models
+ * use the same toggle. The website and the concierge follow at once.
  */
 export async function saveComingSoon(formData: FormData): Promise<{ ok: true } | { error: string }> {
   const admin = await requireArea("/admin/vehicles");
   const t = (await adminDictionary()).admin.vehicles;
   const chosen: Record<string, string> = {};
 
-  for (const vehicle of FLEET) {
+  for (const vehicle of [...FLEET, ...UPCOMING]) {
     if (formData.get(`soon:${vehicle.key}`) !== "on") continue;
     const expected = String(formData.get(`expected:${vehicle.key}`) ?? "").trim();
     if (!expected) return { error: interpolate(t.soonNeedsDate, { car: vehicle.name }) };
     if (expected.length > MAX_EXPECTED_LENGTH) return { error: interpolate(t.soonTooLong, { max: MAX_EXPECTED_LENGTH }) };
     chosen[vehicle.key] = expected;
   }
-  if (Object.keys(chosen).length === FLEET.length) return { error: t.soonAllOff };
-
-  // Announced models always stay on the fleet page with an expected window (never bookable until moved into FLEET).
-  for (const vehicle of UPCOMING) {
-    const expected = String(formData.get(`expected:${vehicle.key}`) ?? "").trim() || vehicle.expected;
-    if (!expected) return { error: interpolate(t.soonNeedsDate, { car: vehicle.name }) };
-    if (expected.length > MAX_EXPECTED_LENGTH) return { error: interpolate(t.soonTooLong, { max: MAX_EXPECTED_LENGTH }) };
-    chosen[vehicle.key] = expected;
-  }
+  // At least one printed fleet model must stay bookable.
+  if (FLEET.every((vehicle) => vehicle.key in chosen)) return { error: t.soonAllOff };
 
   const value = cleanComingSoon(chosen);
   await db

@@ -49,7 +49,9 @@ const schemaFor = z.object({
   // The country code is chosen beside the number; a number typed with its own "+44 …" is taken as it is
   phone: z.string().trim().regex(/^\+\d{1,4} ?[0-9 ()\-.]{5,20}$/, PHONE_MESSAGE),
   // Paid is never chosen by hand: payment shows through the payment status, from what was actually received
-  status: z.enum(REQUEST_STATUSES).refine((v) => v !== "paid", "Choose another status."),
+  status: z
+    .enum(REQUEST_STATUSES)
+    .refine((v) => v !== "paid" && v !== "quoted" && v !== "cancelled", "Choose New, In discussion, Confirmed, or Completed."),
   // The language of the booking's emails; a partner's own language wins
   locale: z.enum(LOCALES).catch("en"),
   quotedAmount: z

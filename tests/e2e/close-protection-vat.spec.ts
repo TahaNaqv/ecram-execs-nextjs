@@ -48,8 +48,8 @@ test("close protection typed excl. VAT gets 21% added, and the customer sees bot
   await page.goto(`/admin/requests/${booking.id}`);
 
   await page.getByLabel("Amount (€, excl. VAT)").fill("500");
-  // Before adding: what the customer will see
-  await expect(page.getByText("+ 21% VAT € 105,00 = € 605,00 incl. VAT, as the customer sees it")).toBeVisible();
+  // Before adding: what the customer will see (English euro formatting)
+  await expect(page.getByText("+ 21% VAT €500.00 = €605.00 incl. VAT, as the customer sees it")).toBeVisible();
   if (!PORT) await page.getByLabel("Email the customer about it").uncheck();
   await page.getByRole("button", { name: "Add close protection" }).click();
 
@@ -61,22 +61,22 @@ test("close protection typed excl. VAT gets 21% added, and the customer sees bot
     })
     .toEqual({ amount_cents: 60500, vat_basis_points: 2100, billing: "balance", total: "1605.00" });
 
-  await expect(page.getByText("Close protection · € 500,00 excl. VAT")).toBeVisible();
-  await expect(page.getByText("+ 21% VAT € 105,00 = € 605,00 incl. VAT", { exact: true })).toBeVisible();
+  await expect(page.getByText("Close protection · €500.00 excl. VAT")).toBeVisible();
+  await expect(page.getByText("+ 21% VAT €105.00 = €605.00 incl. VAT", { exact: true })).toBeVisible();
 
-  // The customer's booking page: the amount excl. VAT, the 21% VAT under it, then the total
+  // The customer's booking page: English excl. / VAT / total, then included-in-price
   await page.goto(`/en/booking?ref=${booking.reference}&k=${guestKey(booking.id)}`);
   const fact = page.locator("dd").filter({ hasText: "excl. VAT" });
-  await expect(fact).toHaveText("€ 500,00 excl. VAT\n21% VAT: € 105,00\nTotal: € 605,00\nIncluded in the price above", { useInnerText: true });
+  await expect(fact).toHaveText("€500.00 excl. VAT / 21% VAT: €105.00 / Total: €605.00\nIncluded in the price above", { useInnerText: true });
 
   if (PORT) {
     await expect.poll(() => received.filter((m) => m.to.includes(email)).length, { timeout: 20_000 }).toBe(1);
     const [mail] = received.filter((m) => m.to.includes(email));
     expect(mail.subject).toContain(booking.reference);
     const text = mail.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-    expect(text).toContain("Close protection, excl. VAT € 500,00");
-    expect(text).toContain("VAT 21% € 105,00");
-    expect(text).toContain("Total incl. VAT € 605,00");
+    expect(text).toContain("Close protection, excl. VAT €500.00");
+    expect(text).toContain("VAT 21% €105.00");
+    expect(text).toContain("Total incl. VAT €605.00");
   }
   await db.end();
 });

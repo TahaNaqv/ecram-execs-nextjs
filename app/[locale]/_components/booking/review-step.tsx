@@ -552,42 +552,35 @@ export function ReviewStep({
 
   const [agreed, setAgreed] = useState(false);
   const [payStatus, setPayStatus] = useState("open");
-  const [checking, setChecking] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const paid = payStatus === "paid";
   const checkoutUrl = sentPayment && checkoutHref(sentPayment.checkoutUrl) ? sentPayment.checkoutUrl : null;
   const reference = sentPayment?.reference?.trim() ?? "";
   const referenceOk = /^EE-[A-Z0-9]{6}$/i.test(reference);
 
-  const lookUpPayment = useRef<() => void>(() => {});
-  lookUpPayment.current = () => {
-    const key = sentPayment?.guestKey;
-    if (!key || !referenceOk) {
-      setPayError(t.payLiveRetry);
-      return;
-    }
-    setChecking(true);
-    const params = new URLSearchParams({ ref: reference, k: key, sync: "1" });
-    fetch(`/api/booking/state?${params}`, { cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data: { payment?: string | null } | null) => {
-        if (!data) {
-          setPayError(t.payLiveRetry);
-          return;
-        }
-        setPayError(null);
-        setPayStatus(typeof data.payment === "string" && data.payment ? data.payment : "open");
-      })
-      .catch(() => setPayError(t.payLiveRetry))
-      .finally(() => setChecking(false));
-  };
-
   useEffect(() => {
     if (!sentPayment?.guestKey || !referenceOk || paid) return;
-    lookUpPayment.current();
-    const timer = window.setInterval(() => lookUpPayment.current(), 4000);
-    return () => window.clearInterval(timer);
-  }, [sentPayment?.guestKey, referenceOk, paid]);
+    let stopped = false;
+    const ask = () => {
+      const params = new URLSearchParams({ ref: reference, k: sentPayment.guestKey!, sync: "1" });
+      fetch(`/api/booking/state?${params}`, { cache: "no-store" })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data: { payment?: string | null } | null) => {
+          if (stopped || !data) return;
+          setPayError(null);
+          setPayStatus(typeof data.payment === "string" && data.payment ? data.payment : "open");
+        })
+        .catch(() => {
+          if (!stopped) setPayError(t.payLiveRetry);
+        });
+    };
+    ask();
+    const timer = window.setInterval(ask, 4000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [sentPayment?.guestKey, sentPayment, reference, referenceOk, paid, t.payLiveRetry]);
   const [mustAgree, setMustAgree] = useState(false);
 
   const routed = trip.mode === "oneway" && trip.from.text.trim() && trip.to.text.trim();
@@ -1318,16 +1311,6 @@ export function ReviewStep({
                 ) : (
                   <button type="button" disabled className="inline-flex h-11 flex-1 cursor-not-allowed items-center justify-center rounded-lg border-0 bg-ink-950 px-5 text-[13px] font-semibold tracking-wide text-white opacity-60 sm:flex-none">
                     {t.payLiveNow}
-                  </button>
-                )}
-                {!paid && (
-                  <button
-                    type="button"
-                    disabled={checking}
-                    onClick={() => lookUpPayment.current()}
-                    className="inline-flex h-11 cursor-pointer items-center justify-center rounded-lg border border-solid border-ink-225 bg-white px-4 text-[13px] font-semibold tracking-wide text-ink-950 hover:border-ink-950 disabled:cursor-progress disabled:opacity-70"
-                  >
-                    {checking ? t.payLiveChecking : t.payLiveCheck}
                   </button>
                 )}
                 </>

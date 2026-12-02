@@ -15,7 +15,7 @@ import { isUrgent } from "@/lib/quotes/urgency";
 import { guestUrl } from "@/lib/quotes/guest-link";
 import { stopsWithWaits } from "@/lib/quotes/stops";
 import { siteConfig } from "@/lib/site-config";
-import { bookingTotalEuros, formatCents, formatCurrency, lineDay, priceNet, type Price } from "@/lib/pricing/rates";
+import { bookingTotalEuros, formatCents, formatCurrency, formatCurrencyEn, lineDay, priceNet, type Price } from "@/lib/pricing/rates";
 import { extrasLine, type ExtraNames } from "@/lib/pricing/extras";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { templateOverride, type TemplateKey } from "@/lib/admin/templates";
@@ -707,18 +707,19 @@ export async function emailCloseProtection(
   balanceOn: string | null,
 ) {
   if (!q.email) return false;
-  const { email: t } = await getDictionary(spokenLocale(q.locale));
+  // English VAT labels and euro figures for the confirmation breakdown (QA: English-only money copy)
+  const { email: t } = await getDictionary("en");
   // The amount the team typed excl. VAT, with the VAT under it and the total (the client, 29 Nov 2026)
   const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
   const cell = "padding:2px 0;font-family:Arial,sans-serif;font-size:14px";
   const amounts = `
       <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 16px">
-        <tr><td style="${cell};padding-right:24px">${esc(t.cpNet)}</td><td style="${cell};text-align:right">${esc(formatCurrency(netCents / 100))}</td></tr>
-        <tr><td style="${cell};padding-right:24px">${esc(interpolate(t.cpVat, { rate: String(charge.vatBasisPoints / 100) }))}</td><td style="${cell};text-align:right">${esc(formatCurrency(vatCents / 100))}</td></tr>
-        <tr><td style="${cell};padding-right:24px;border-top:1px solid #d4d4d8;font-weight:bold">${esc(t.cpTotal)}</td><td style="${cell};text-align:right;border-top:1px solid #d4d4d8;font-weight:bold">${esc(formatCurrency(charge.amountCents / 100))}</td></tr>
+        <tr><td style="${cell};padding-right:24px">${esc(t.cpNet)}</td><td style="${cell};text-align:right">${esc(formatCurrencyEn(netCents / 100))}</td></tr>
+        <tr><td style="${cell};padding-right:24px">${esc(interpolate(t.cpVat, { rate: String(charge.vatBasisPoints / 100) }))}</td><td style="${cell};text-align:right">${esc(formatCurrencyEn(vatCents / 100))}</td></tr>
+        <tr><td style="${cell};padding-right:24px;border-top:1px solid #d4d4d8;font-weight:bold">${esc(t.cpTotal)}</td><td style="${cell};text-align:right;border-top:1px solid #d4d4d8;font-weight:bold">${esc(formatCurrencyEn(charge.amountCents / 100))}</td></tr>
       </table>`;
   const date = balanceOn
-    ? new Intl.DateTimeFormat(q.locale === "nl" ? "nl-NL" : "en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${balanceOn}T12:00:00Z`))
+    ? new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${balanceOn}T12:00:00Z`))
     : null;
   const how = charge.billing === "separate" ? t.cpSeparate : date ? interpolate(t.cpBalanceOn, { date }) : t.cpBalance;
   const link = customerLink(q);

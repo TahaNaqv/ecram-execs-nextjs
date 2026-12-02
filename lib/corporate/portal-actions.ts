@@ -46,6 +46,8 @@ const FIELDS = [
   "collection", "destination", "pickupAt", "service", "durationHours", "passengers", "luggage", "handLuggage", "flightNumber",
   "pickupPlaceId", "destinationPlaceId", "phoneCountry", "phone", "passengerName", "passengerPhoneCountry", "passengerPhone",
   "vehicle", "vehicles", "extras", "notes", "locale", "entity", "entityKvk",
+  // Same ticks as the public booking form (lib/quotes/actions.ts): close protection + newsletter consent
+  "closeProtection", "marketingConsent",
 ] as const;
 
 /** A new booking request from inside the portal: the partner's own details, the usual trip fields. */
@@ -108,6 +110,8 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
     if (priceEstimate) priceEstimate.purpose = String(formData.get("tripPurpose") ?? "") === "private" ? "private" : "business";
     const request = await createQuoteRequest({
       ...parsed.data,
+      marketingConsent: Boolean(parsed.data.marketingConsent),
+      closeProtection: Boolean(parsed.data.closeProtection),
       ...(fleet.vehicle ? { vehicle: fleet.vehicle } : {}),
       ...route,
       priceEstimate,
@@ -137,13 +141,30 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   } catch (err) {
     console.error(`[portal] ${created.reference} automatic confirmation failed`, err);
   }
-  const payUrl = await payAtBooking(created, { consent: consentFromForm(formData, created), ipHash: createdIp, locale, who: "partner" });
+  const payUrl = await payAtBooking(created, { consent: consentFromForm(formData, created), ipHash: createdIp, locale, who: "partner", stay: true });
   // Announced once the payment at booking is in (lib/mollie/schedule.ts), or now when there is none to make or no checkout
   // was opened (the partner pays on the booking's page then), and not again once paid
   if (!created.paymentPlan || !payUrl) {
     const request = created;
     if (request.paymentPlan) await markAnnounced(request.id);
-    after(() => Promise.all([notifyNewQuote(request), confirmToClient(request)]));
+    after(() => {
+      const tasks: Promise<unknown>[] = [notifyNewQuote(request), confirmToClient(request)];
+      if (request.marketingConsent) {
+        tasks.push(
+          import("@/lib/marketing/contacts")
+            .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
+            .catch((err) => console.error(`[newsletter] ${request.reference} portal opt-in not recorded`, err)),
+        );
+      }
+      return Promise.all(tasks);
+    });
+  } else if (created.marketingConsent) {
+    const request = created;
+    after(() =>
+      import("@/lib/marketing/contacts")
+        .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
+        .catch((err) => console.error(`[newsletter] ${request.reference} portal opt-in not recorded`, err)),
+    );
   }
   // A thrown redirect from this action reaches the error screen, while the booking is already saved.
   // The browser opens Mollie's page (the payment at booking), or the booking page, from the returned address instead.

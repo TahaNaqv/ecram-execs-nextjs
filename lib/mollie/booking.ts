@@ -42,7 +42,7 @@ export async function confirmIfAutomatic(request: QuoteRequest, mail = true): Pr
   return request;
 }
 
-/** Where Mollie sends the customer back to: the return route, which asks Mollie and then opens the booking's page. */
+/** Where Mollie sends the customer after paying (required by Mollie). With `stay`, the payment tab closes itself after syncing. */
 export async function returnUrlFor(request: Pick<QuoteRequest, "id" | "reference">, locale: Locale, who: "guest" | "partner", stay = false): Promise<string | null> {
   const origin = await publicOrigin();
   if (!origin) return null;
@@ -50,8 +50,8 @@ export async function returnUrlFor(request: Pick<QuoteRequest, "id" | "reference
     who === "partner"
       ? new URLSearchParams({ for: "partner", ref: request.reference, locale })
       : new URLSearchParams({ ref: request.reference, k: guestKey(request.id), locale });
-  // The website review tab stays where it is. Mollie's own tab must not be sent back over it.
-  if (stay && who === "guest") params.set("stay", "1");
+  // Payment opened in its own tab: close that tab after sync; the booking tab updates when the visitor switches back
+  if (stay) params.set("stay", "1");
   return `${origin}/api/mollie/return?${params}`;
 }
 

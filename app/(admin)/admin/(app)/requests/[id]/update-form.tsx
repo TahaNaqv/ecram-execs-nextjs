@@ -1,19 +1,15 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState } from "react";
-import { ACTIVE_STATUSES, type RequestStatus } from "@/lib/quotes/constants";
+import { ACTIVE_STATUSES, LIFECYCLE_STATUSES, type RequestStatus } from "@/lib/quotes/constants";
 import { publishBookingStatus } from "../../../_components/booking-status";
 import { updateRequest, type UpdateState } from "../../../actions";
 import { AlertIcon, CheckIcon, ChevronDownIcon } from "../../../_components/icons";
 import { btn, field, fieldLabel } from "../../../_components/ui";
 import { useActionNotice } from "../../../_components/action-feedback";
 
-/**
- * Statuses an admin may pick by hand. "Awaiting payment" (quoted) stays: it is how a bespoke quote goes to a partner, who
- * accepts it in their account. Paid is never picked: payment shows through the payment status, from what was received.
- */
-const MANUAL_STATUSES = ["new", "contacted", "quoted", "confirmed", "completed"] as const;
-const PAYMENT_FLOW_STATUSES = new Set<string>(["paid"]);
+/** Legacy rows may still be quoted/paid/cancelled — keep that value visible so save does not wipe it. */
+const LEGACY_ONLY = new Set<string>(["quoted", "paid", "cancelled"]);
 
 type Props = {
   id: string;
@@ -49,13 +45,10 @@ export function UpdateForm({ id, status, quotedAmount, priced = false, internalN
     if ((ACTIVE_STATUSES as readonly string[]).includes(chosen)) publishBookingStatus(id, chosen as RequestStatus);
   }, [state, id, chosen, status]);
 
-  // Manual picks only. If the booking is already paid / awaiting payment / cancelled, keep that value visible (disabled) so save does not wipe it.
+  // Lifecycle picks only. Legacy quoted/paid/cancelled stay visible when that is the current status.
   const statusOptions = ACTIVE_STATUSES.filter((s) => {
-    if ((s as string) === "payment") return false;
-    if ((MANUAL_STATUSES as readonly string[]).includes(s)) return true;
-    if (s === "cancelled" && s === status) return true;
-    if (PAYMENT_FLOW_STATUSES.has(s) && s === status) return true;
-    return false;
+    if ((LIFECYCLE_STATUSES as readonly string[]).includes(s)) return true;
+    return LEGACY_ONLY.has(s) && s === status;
   });
   const selectValue = statusOptions.some((s) => s === chosen) ? chosen : statusOptions[0] ?? "new";
 

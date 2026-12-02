@@ -132,6 +132,10 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   if (status === "paid" && before.status !== "paid") {
     return { error: MANUAL_PAID_BLOCKED };
   }
+  // "Awaiting payment" (quoted) is no longer a manual lifecycle step — payment shows via the PAID badge.
+  if (status === "quoted" && before.status !== "quoted") {
+    return { error: "Choose New, In discussion, Confirmed, or Completed. Payment is tracked separately." };
+  }
   if ((status as string) === "payment") {
     return { error: "Unknown status." };
   }

@@ -3,13 +3,27 @@ export const REQUEST_STATUSES = ["new", "contacted", "quoted", "confirmed", "pai
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 
 /**
- * Statuses the dashboard offers, in the order the team moves a booking.
- * Confirmation comes before paid: new → in discussion → confirmed → quoted → paid → completed.
- * Cancelled leaves the sequence. "paid" is kept for the database type but not used: payment shows through paymentStatus
- * (2 Dec 2026), so a paid ride stays confirmed for dispatch, invoicing and the customer's page.
+ * Lifecycle the Status menu and progress bar use: New → In discussion → Confirmed → Completed.
+ * `quoted` / `paid` remain on the database enum for older rows, but are not offered as manual picks —
+ * money shows through paymentStatus / the PAID badge (2 Dec 2026).
  */
+export const LIFECYCLE_STATUSES = ["new", "contacted", "confirmed", "completed"] as const;
+export type LifecycleStatus = (typeof LIFECYCLE_STATUSES)[number];
+
+/** Dashboard order including legacy and cancelled (for filters / type coverage). Prefer {@link LIFECYCLE_STATUSES} for menus. */
 export const ACTIVE_STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
 export type ActiveStatus = (typeof ACTIVE_STATUSES)[number];
+
+/**
+ * Badge label for the header / list: reflects money when fully paid, otherwise the lifecycle status.
+ * `quoted` → In discussion (Awaiting payment removed from the menu). Completed / cancelled stay as-is.
+ */
+export function lifecycleBadgeStatus(status: RequestStatus, fullyPaid = false): RequestStatus {
+  if (status === "completed" || status === "cancelled") return status;
+  if (fullyPaid || status === "paid") return "paid";
+  if (status === "quoted") return "contacted";
+  return status;
+}
 
 /** Statuses in which a website visitor can still write about their booking on its private page. */
 export const GUEST_MESSAGEABLE: readonly RequestStatus[] = ["new", "contacted", "quoted", "confirmed", "paid"];

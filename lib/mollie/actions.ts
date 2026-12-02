@@ -35,6 +35,8 @@ async function go(requestId: string, returnUrl: string, formData: FormData): Pro
   if (result.status === "redirect") return { checkout: result.url };
   if (result.status === "in_progress") return { notice: t.payInProgress };
   if (result.status === "nothing_due") return { notice: t.payNothingDue };
+  if (result.status === "off") return { error: t.payFailed };
+  if (result.status === "failed") return { error: result.error || t.payFailed };
   return { error: t.payFailed };
 }
 
@@ -48,7 +50,8 @@ export async function payBooking(_prev: PayState, formData: FormData): Promise<P
   const origin = await publicOrigin();
   if (!origin) return { error: t.payFailed };
   const locale = localeOf(formData);
-  const back = new URLSearchParams({ ref: booking.reference, k: String(formData.get("k")), locale });
+  // stay=1: after Mollie redirects here (required), close the payment tab — visitor switches back to the booking tab
+  const back = new URLSearchParams({ ref: booking.reference, k: String(formData.get("k")), locale, stay: "1" });
   return go(booking.id, `${origin}/api/mollie/return?${back}`, formData);
 }
 
@@ -66,6 +69,6 @@ export async function payPartnerBooking(_prev: PayState, formData: FormData): Pr
   const origin = await publicOrigin();
   if (!origin) return { error: t.payFailed };
   const locale = localeOf(formData);
-  const back = new URLSearchParams({ for: "partner", ref: reference, locale });
+  const back = new URLSearchParams({ for: "partner", ref: reference, locale, stay: "1" });
   return go(booking.id, `${origin}/api/mollie/return?${back}`, formData);
 }

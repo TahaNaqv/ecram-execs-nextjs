@@ -7,11 +7,10 @@ import { Suspense } from "react";
 import { formatPickup, formatStamp } from "@/lib/corporate/format";
 import { browserMapKey, routeMapLinks } from "@/lib/fleet/map";
 import { convoyTitle, vehicleByKey } from "@/lib/fleet/vehicles";
-import { currentLocale, getDict } from "@/lib/i18n/get-dictionary";
+import { currentLocale, getDict, getDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath } from "@/lib/i18n/pathnames";
-import { extraName } from "@/lib/pricing/extras";
-import { bookingTotalEuros, formatCents } from "@/lib/pricing/rates";
+import { bookingTotalEuros, formatCents, formatCentsEn } from "@/lib/pricing/rates";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { getGuestBooking, guestMessages } from "@/lib/quotes/guest";
 import { customerInvoices, payable } from "@/lib/moneybird/customer";
@@ -24,7 +23,6 @@ import { balanceDueOn } from "@/lib/payments/schedule";
 import { GUEST_MESSAGEABLE } from "@/lib/quotes/constants";
 import { labelledRoute } from "@/lib/quotes/route-labels";
 import { stopsWithWaits } from "@/lib/quotes/stops";
-import type { RideReceipt } from "../_components/booking/booking-flow";
 import { GuestBookingView } from "../_components/booking/guest-booking";
 import { LanguageSwitcher } from "../_components/language-switcher";
 import { SiteFooter } from "../_components/sections";
@@ -39,8 +37,10 @@ export async function generateMetadata(): Promise<Metadata> {
 async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "searchParams">) {
   await connection();
   const { ref, k, pay } = await searchParams;
-  const [locale, d] = await Promise.all([currentLocale(), getDict()]);
+  const [locale, d, en] = await Promise.all([currentLocale(), getDict(), getDictionary("en")]);
   const t = d.guestBooking;
+  // Close-protection fare copy stays English (QA: English-only VAT labels, no nl-NL money wording)
+  const cp = en.guestBooking;
   const booking = await getGuestBooking(ref, k);
   if (!booking) {
     return (
@@ -68,16 +68,16 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
   // Close protection added after booking: shown with how it is paid; a card payment's guest agrees to the card paying it
   const activeCharges = charges.filter((charge) => charge.status === "active");
   const balanceOn = balanceDueOn(booking.paymentPlan, booking.pickupAt);
-  // Close protection is typed excl. VAT (the client, 29 Nov 2026): shown as that amount with the 21% VAT under it
+  // Close protection is typed excl. VAT (the client, 29 Nov 2026): English euro breakdown for the customer
   const vatLines = (charge: (typeof activeCharges)[number]) => {
     const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
-    return { net: formatCents(netCents, locale), vat: formatCents(vatCents, locale), rate: String(charge.vatBasisPoints / 100), total: formatCents(charge.amountCents, locale) };
+    return { net: formatCentsEn(netCents), vat: formatCentsEn(vatCents), rate: String(charge.vatBasisPoints / 100), total: formatCentsEn(charge.amountCents) };
   };
   const accept = chargesToAccept(booking, activeCharges).map((charge) => ({
     id: charge.id,
-    text: interpolate(balanceOn ? t.cpAcceptTextOn : t.cpAcceptText, {
-      amount: interpolate(t.cpAmountShort, vatLines(charge)),
-      date: balanceOn ? new Intl.DateTimeFormat(locale === "nl" ? "nl-NL" : "en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${balanceOn}T12:00:00Z`)) : "",
+    text: interpolate(balanceOn ? cp.cpAcceptTextOn : cp.cpAcceptText, {
+      amount: interpolate(cp.cpAmountShort, vatLines(charge)),
+      date: balanceOn ? new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${balanceOn}T12:00:00Z`)) : "",
     }),
   }));
   const latest = invoices.find((inv) => inv.kind === "invoice") ?? null;
@@ -103,29 +103,6 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
     : booking.priceEstimate
       ? `${booking.priceEstimate.exact ? "" : `${d.booking.priceFromWord} `}${formatCents(booking.priceEstimate.total, locale)}`
       : null;
-  const hourly = booking.service === "hourly";
-  const party = [
-    booking.passengers == null ? "" : booking.passengers === 1 ? d.booking.passengerOne : interpolate(d.booking.passengerMany, { count: booking.passengers }),
-    booking.luggage == null || booking.luggage === 0 ? "" : booking.luggage === 1 ? d.booking.largeOne : interpolate(d.booking.largeMany, { count: booking.luggage }),
-    booking.handLuggage == null || booking.handLuggage === 0 ? "" : booking.handLuggage === 1 ? d.booking.smallOne : interpolate(d.booking.smallMany, { count: booking.handLuggage }),
-  ].filter(Boolean).join(", ");
-  const savedReceipt: RideReceipt = {
-    passengerName: booking.name,
-    passengerEmail: booking.email,
-    passengerPhone: booking.phone,
-    leadPassenger: booking.passengerName
-      ? [booking.passengerName, booking.passengerPhone].filter(Boolean).join(" · ")
-      : d.booking.reviewSameAsBooker,
-    pickup: booking.collection ?? "",
-    dropoff: booking.destination ?? (hourly && booking.durationHours ? interpolate(d.booking.asDirected, { hours: booking.durationHours }) : ""),
-    when: booking.pickupAt ? formatPickup(booking.pickupAt, locale) : "",
-    hourly,
-    stops: intermediates.map((s) => s.place),
-    price: booking.priceEstimate,
-    extraNames: (booking.extras ?? []).map((pick) => extraName(d.addOns, pick)),
-    vehicle: cars ?? "",
-    passengers: party,
-  };
   const routeLine = await savedRouteLine(
     booking,
     {
@@ -145,8 +122,8 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
     { label: t.labelCars, value: cars ?? "" },
     { label: t.labelPrice, value: price ?? "" },
     ...activeCharges.map((charge) => ({
-      label: t.cpLabel,
-      value: `${interpolate(t.cpBreakdown, vatLines(charge))}\n${charge.billing === "balance" ? t.cpInTotal : t.cpSeparate}`,
+      label: cp.cpLabel,
+      value: `${interpolate(cp.cpBreakdown, vatLines(charge))}\n${charge.billing === "balance" ? cp.cpInTotal : cp.cpSeparate}`,
     })),
   ].filter((f) => f.value);
 
@@ -159,13 +136,11 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
       name={booking.name.split(" ")[0]}
       facts={facts}
       map={routeMapLinks(booking, browserMapKey())}
-      price={total ? { total: Math.round(Number(total) * 100), exact: booking.priceEstimate?.exact ?? true } : null}
       messages={messages.map((m) => ({ id: m.id, by: m.by, body: m.body, at: formatStamp(m.at, locale) }))}
       lastMessageAt={messages.at(-1)?.at.toISOString() ?? null}
       open={(GUEST_MESSAGEABLE as readonly string[]).includes(booking.status)}
       copy={t}
       bookingCopy={d.booking}
-      savedReceipt={savedReceipt}
       invoice={invoice}
       chargesToAccept={accept}
       awaitingInvoice={booking.status === "confirmed" && !invoice && moneybirdConfigured()}

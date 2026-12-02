@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { pushToast } from "../../../_components/action-feedback";
-import { formatCurrency } from "@/lib/pricing/rates";
+import { formatCurrencyEn } from "@/lib/pricing/rates";
 import { CLOSE_PROTECTION_VAT_BP, withVat } from "@/lib/payments/charges";
 import { btn, field, fieldLabel } from "../../../_components/ui";
 import { addCloseProtectionAction, cancelChargeAction } from "./charge-actions";
@@ -150,7 +150,7 @@ export function CloseProtectionCharges({
         </label>
         {preview ? (
           <p className="m-0 text-xs text-zinc-700 tabular-nums" aria-live="polite">
-            + {CLOSE_PROTECTION_VAT_BP / 100}% VAT {formatCurrency(preview.vat / 100)} = <span className="font-semibold">{formatCurrency(preview.total / 100)} incl. VAT</span>, as the customer sees it
+            + {CLOSE_PROTECTION_VAT_BP / 100}% VAT {formatCurrencyEn(preview.vat / 100)} = <span className="font-semibold">{formatCurrencyEn(preview.total / 100)} incl. VAT</span>, as the customer sees it
           </p>
         ) : null}
       </div>
