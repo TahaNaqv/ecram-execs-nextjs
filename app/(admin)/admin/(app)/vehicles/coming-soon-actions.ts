@@ -38,10 +38,12 @@ export async function saveComingSoon(formData: FormData): Promise<{ ok: true } |
     .onConflictDoUpdate({ target: schema.appSettings.key, set: { value, updatedBy: admin.id, updatedAt: sql`now()` } });
   // Expired at once: the next visitor to the booking form and the fleet page sees the change
   updateTag(FLEET_CACHE_TAG);
+  revalidatePath("/[locale]/admin", "layout");
+  revalidatePath("/[locale]/book", "page");
   for (const locale of LOCALES) {
-    revalidatePath(localizedPath("/fleet", locale));
-    revalidatePath(localizedPath("/book", locale));
-    revalidatePath(localizedPath("/corporate-partner/account/new-booking", locale));
+    revalidatePath(localizedPath("/fleet", locale), "page");
+    revalidatePath(localizedPath("/book", locale), "page");
+    revalidatePath(localizedPath("/corporate-partner/account/new-booking", locale), "page");
     revalidatePath(`/${locale}`);
   }
   revalidatePath("/admin/vehicles");

@@ -7,6 +7,8 @@ import { formatEuro } from "@/lib/admin/format";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { moneybirdConfigured, moneybirdInvoiceLink } from "@/lib/moneybird/config";
+import { publicOrigin } from "@/lib/mollie/origin";
+import { isMockMoneybirdBlocked } from "@/lib/mollie/receipt";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { billingComplete, invoiceEligible, invoicesFor, isSent } from "@/lib/moneybird/sync";
@@ -53,10 +55,13 @@ export async function MoneybirdHeaderActions({ r }: { r: QuoteRequest }) {
         .where(eq(schema.corporateContacts.id, r.corporateContactId))
         .limit(1)
     : [];
+  const mockAllowed = !isMockMoneybirdBlocked((await publicOrigin()) ?? "");
   const customerUrl = live
-    ? live.url && live.url.startsWith("https://moneybird.com")
+    ? live.url && live.url.startsWith("https://")
       ? live.url
-      : `/api/mock/moneybird/invoice?id=${encodeURIComponent(live.moneybirdId || r.reference)}&view=customer`
+      : mockAllowed && (live.url?.startsWith("/api/mock/") || live.moneybirdId)
+        ? `/api/mock/moneybird/invoice?id=${encodeURIComponent(live.moneybirdId || r.reference)}&view=customer`
+        : null
     : null;
   const inMoneybird = live ? moneybirdInvoiceLink(live.moneybirdId || "") : null;
   const canRetry = connected && (!live ? confirmed : Boolean(error) && (!error?.startsWith("billing_missing") || (partner && billingComplete(partner))));
@@ -113,15 +118,18 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
     </span>
   );
 
+  const mockAllowed = !isMockMoneybirdBlocked((await publicOrigin()) ?? "");
   const links = (row: { moneybirdId: string | null; url: string | null; totalCents?: number | null; state?: string }) => {
     // Open in Moneybird actual website in a new tab
     const inMoneybird = moneybirdInvoiceLink(row.moneybirdId || "");
 
     // Customer's view opens the receipt in a new tab / website
     const customerUrl =
-      row.url && row.url.startsWith("https://moneybird.com")
+      row.url && row.url.startsWith("https://")
         ? row.url
-        : `/api/mock/moneybird/invoice?id=${encodeURIComponent(row.moneybirdId || r.reference)}&view=customer`;
+        : mockAllowed && (row.url?.startsWith("/api/mock/") || row.moneybirdId)
+          ? `/api/mock/moneybird/invoice?id=${encodeURIComponent(row.moneybirdId || r.reference)}&view=customer`
+          : null;
 
     return (
       <div className="flex flex-wrap gap-2">

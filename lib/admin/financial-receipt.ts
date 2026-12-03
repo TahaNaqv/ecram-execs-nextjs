@@ -6,6 +6,7 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { extraName, type ExtraNames } from "@/lib/pricing/extras";
 import { receiptLineItems, type ReceiptWords } from "@/lib/pricing/receipt-lines";
 import { centsOf, formatCents, formatCurrency, type Price } from "@/lib/pricing/rates";
+import { vatSplit } from "@/lib/payments/charges";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 
 export type ReceiptBooking = {
@@ -29,6 +30,7 @@ export type ReceiptBooking = {
   passengers?: number | null;
   luggage?: number | null;
   handLuggage?: number | null;
+  charges?: { description: string; amountCents: number; vatBasisPoints: number; billing?: string }[];
 };
 
 export type ReceiptCopy = {
@@ -110,17 +112,36 @@ function partyText(row: ReceiptBooking, b?: ReceiptCopy["bookingWords"]): string
 /** The same one-page confirmation the booking flow downloads, filled from the stored booking. */
 export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, locale: Locale): Uint8Array {
   const gross = grossEuros({ quotedAmount: row.quotedAmount, priceEstimate: asTotal(row.priceEstimate) });
+  const charges = (row.charges ?? []).filter((c) => c.amountCents > 0);
+  const balanceChargeEuros = charges
+    .filter((c) => c.billing !== "separate")
+    .reduce((sum, c) => sum + c.amountCents / 100, 0);
+  const separateChargeEuros = charges
+    .filter((c) => c.billing === "separate")
+    .reduce((sum, c) => sum + c.amountCents / 100, 0);
+  const baseGross = Math.max(0, Math.round((gross - balanceChargeEuros) * 100) / 100);
+  const totalWithSeparate = Math.round((gross + separateChargeEuros) * 100) / 100;
+
   const price = asPrice(row.priceEstimate);
   const journey = routeOf(row, copy.hourly, copy.stopLabel);
-  const card = price ? rateCardLines(price, gross, copy.words, copy.extras) : null;
-  const vat = vatOf(gross, row.priceEstimate);
-  const lines =
+  const card = price ? rateCardLines(price, baseGross, copy.words, copy.extras) : null;
+  const vat = vatOf(baseGross, row.priceEstimate);
+  const baseLines =
     card ??
     [
-      { label: copy.net, value: formatCurrency(Math.round((gross - vat.low - vat.high) * 100) / 100) },
+      { label: copy.net, value: formatCurrency(Math.round((baseGross - vat.low - vat.high) * 100) / 100) },
       { label: copy.vatLow, value: formatCurrency(vat.low) },
       ...(vat.high ? [{ label: copy.vatHigh, value: formatCurrency(vat.high) }] : []),
     ];
+  const chargeLines = charges.flatMap((charge) => {
+    const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
+    const pct = Math.round(charge.vatBasisPoints / 100);
+    return [
+      { label: `${charge.description} (excl. VAT)`, value: formatCents(netCents, "nl") },
+      { label: `${charge.description} (${pct}% VAT)`, value: formatCents(vatCents, "nl") },
+    ];
+  });
+  const lines = [...baseLines, ...chargeLines];
 
   return buildReceiptPdf({
     reference: row.reference,
@@ -136,7 +157,7 @@ export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, loca
     vehicle: vehicleLine(row),
     passengers: partyText(row, copy.bookingWords),
     lines,
-    total: formatCurrency(gross),
+    total: formatCurrency(totalWithSeparate),
   });
 }
 

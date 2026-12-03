@@ -1,9 +1,9 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { vehicleByKey } from "@/lib/fleet/vehicles";
+import { vehicleByKey, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import { carsToPrice } from "@/lib/pricing/booking";
-import { formatCents, hasHighRateExtras, legSpansDays, lineDay, priceBooking, VAT_RATE, vatByRate, type DayKind, type Price, type Segment } from "@/lib/pricing/rates";
+import { formatCents, hasHighRateExtras, legSpansDays, lineDay, priceBooking, VAT_RATE, vatByRate, type DayKind, type Price, type RateOverrides, type Segment } from "@/lib/pricing/rates";
 import { extraName } from "@/lib/pricing/extras";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
@@ -28,9 +28,18 @@ export function tripPrice(
   // Kept for the callers; stop waiting is billed in full (the free waiting in Settings is at the pick-up)
   _includedWaitingMinutes = 15,
   minHours = 4,
+  rateOverrides?: RateOverrides,
+  offered?: readonly OfferedVehicle[],
 ): (Price & { suggested: boolean }) | null {
   if (!trip.at) return null;
-  const { cars, suggested } = carsToPrice({ vehicles: trip.cars, vehicle: trip.vehicle, passengers: trip.pax, luggage: trip.bags });
+  const { cars, suggested } = carsToPrice({ vehicles: trip.cars, vehicle: trip.vehicle, passengers: trip.pax, luggage: trip.bags }, offered);
+  const customRates: Record<string, Partial<Record<DayKind, number>>> = {};
+  if (offered) {
+    for (const car of offered) {
+      const r = segment === "corporate" ? car.corporateRates ?? car.rates : car.rates;
+      if (r) customRates[car.key] = r;
+    }
+  }
   const hourly = trip.mode === "hourly";
   const price = priceBooking({
     segment,
@@ -44,6 +53,8 @@ export function tripPrice(
     cars,
     suggested,
     extras: trip.extras,
+    rateOverrides,
+    customRates,
   });
   return price ? { ...price, suggested } : null;
 }
@@ -57,6 +68,7 @@ export function PriceBreakdown({
   timed,
   copy: t,
   locale,
+  vehicles,
 }: {
   price: (Price & { suggested: boolean }) | null;
   /** The add-ons' names */
@@ -67,7 +79,9 @@ export function PriceBreakdown({
   timed: boolean;
   copy: BookingCopy;
   locale: Locale;
+  vehicles?: readonly OfferedVehicle[];
 }) {
+  const carName = (key: string) => vehicles?.find((v) => v.key === key)?.name ?? vehicleByKey(key)?.name ?? key;
   const euro = (cents: number) => formatCents(cents, locale);
   if (pending) return <p className="m-0 text-[14px] text-ink-500">{t.pricePending}</p>;
   if (!price) return <p className="m-0 text-[14px] text-ink-700">{t.reviewPriceNote}</p>;
@@ -113,7 +127,7 @@ export function PriceBreakdown({
             return row(
               `${leg.leg}-${line.key}-${part.day}`,
               <span className="flex flex-col">
-                <span className="text-ink-950">{`${line.count} × ${vehicleByKey(line.key)?.name ?? line.key}`}</span>
+                <span className="text-ink-950">{`${line.count} × ${carName(line.key)}`}</span>
                 <span className="text-[12px]">
                   {legSpansDays(leg) ? interpolate(t.priceLineHoursDay, { ...hours, day: dayLabel(t, part.day) }) : interpolate(t.priceLineHours, hours)}
                 </span>
@@ -126,7 +140,7 @@ export function PriceBreakdown({
             row(
               `${leg.leg}-${line.key}-km`,
               <span className="flex flex-col">
-                <span className="text-ink-950">{interpolate(t.priceKmTitle, { car: `${line.count} × ${vehicleByKey(line.key)?.name ?? line.key}` })}</span>
+                <span className="text-ink-950">{interpolate(t.priceKmTitle, { car: `${line.count} × ${carName(line.key)}` })}</span>
                 <span className="text-[12px]">{interpolate(t.priceKmLine, { extra: line.extra, rate: euro(line.rate), included: line.included, distance: leg.km!.distance })}</span>
               </span>,
               euro(line.amount),

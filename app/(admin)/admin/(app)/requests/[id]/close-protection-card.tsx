@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { pushToast } from "../../../_components/action-feedback";
 import { formatCurrencyEn } from "@/lib/pricing/rates";
@@ -44,6 +45,7 @@ export function CloseProtectionCharges({
   confirmed: boolean;
   moneybird: boolean;
 }) {
+  const router = useRouter();
   const [amount, setAmount] = useState("");
   const [description, setDescription] = useState("Close protection");
   const [notify, setNotify] = useState(true);
@@ -65,7 +67,14 @@ export function CloseProtectionCharges({
       const result = await addCloseProtectionAction(data);
       if ("error" in result) return pushToast(result.error, false);
       setAmount("");
-      pushToast(result.billing === "balance" ? "Close protection added to the booking's total." : "Close protection added. It is invoiced separately.");
+      router.refresh();
+      if (result.invoiceError) {
+        pushToast(`Close protection saved, but invoicing failed: ${result.invoiceError}`, false);
+      } else if (notify && result.emailed === false) {
+        pushToast("Close protection saved, but the customer email could not be sent.", false);
+      } else {
+        pushToast(result.billing === "balance" ? "Close protection added to the booking's total." : "Close protection added. It is invoiced separately.");
+      }
     });
   }
 
@@ -81,6 +90,7 @@ export function CloseProtectionCharges({
       }
       setCredit(null);
       setCredited(false);
+      router.refresh();
       pushToast("Close protection cancelled.");
     });
   }

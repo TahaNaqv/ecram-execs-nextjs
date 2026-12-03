@@ -28,16 +28,22 @@ const bookingLimited = (bookingId: string) => !withinLimit(`pay:booking:${bookin
 
 async function go(requestId: string, returnUrl: string, formData: FormData): Promise<PayState> {
   const t = (await dictionaryFromForm(formData)).guestBooking;
-  // The tick beside a payment at booking (it saves the card): recorded before the payment, with the total shown then
-  if (formData.get("consent") === "1") await recordConsent(requestId, (await visitor()).ipHash);
-  const result = await startPayment(requestId, returnUrl);
-  if (result.status === "needs_consent") return { error: t.payConsentNeeded };
-  if (result.status === "redirect") return { checkout: result.url };
-  if (result.status === "in_progress") return { notice: t.payInProgress };
-  if (result.status === "nothing_due") return { notice: t.payNothingDue };
-  if (result.status === "off") return { error: t.payFailed };
-  if (result.status === "failed") return { error: result.error || t.payFailed };
-  return { error: t.payFailed };
+  try {
+    // The tick beside a payment at booking (it saves the card): recorded before the payment, with the total shown then
+    if (formData.get("consent") === "1") await recordConsent(requestId, (await visitor()).ipHash);
+    const result = await startPayment(requestId, returnUrl);
+    if (result.status === "needs_consent") return { error: t.payConsentNeeded };
+    if (result.status === "redirect") return { checkout: result.url };
+    if (result.status === "in_progress") return { notice: t.payInProgress };
+    if (result.status === "nothing_due") return { notice: t.payNothingDue };
+    if (result.status === "failed" && result.error) {
+      console.error(`[mollie/actions] payment failed for ${requestId}:`, result.error);
+    }
+    return { error: t.payFailed };
+  } catch (err) {
+    console.error(`[mollie/actions] unhandled error for ${requestId}:`, err);
+    return { error: t.payFailed };
+  }
 }
 
 /** "Pay now" on a website guest's booking page: the private link's key is checked again here. */

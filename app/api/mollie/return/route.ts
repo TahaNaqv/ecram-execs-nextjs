@@ -100,15 +100,28 @@ function closeTabPage(locale: Locale, reference: string, status: string | null, 
       var fallback = ${fallback};
       try { localStorage.setItem("ee-payment", JSON.stringify(Object.assign({ at: Date.now() }, payload))); } catch (e) {}
       try { var channel = new BroadcastChannel("ee-payment"); channel.postMessage(payload); channel.close(); } catch (e) {}
+      var hasOpener = false;
+      try {
+        if (window.opener && !window.opener.closed) {
+          hasOpener = true;
+          window.opener.postMessage(Object.assign({ type: "ee-payment" }, payload), window.location.origin);
+          window.opener.focus();
+        }
+      } catch (e) {}
       try { window.close(); } catch (e) {}
-      // New payment tabs close; same-tab / blocked close goes straight to the booking (no success interstitial).
+      // New payment tabs close; if blocked while opener is alive show close prompt instead of duplicating the booking tab.
       setTimeout(function () {
         if (window.closed) return;
+        if (hasOpener) {
+          var el = document.getElementById("fallback");
+          if (el) el.className = "show";
+          return;
+        }
         try { window.location.replace(fallback); } catch (e) {
           var el = document.getElementById("fallback");
           if (el) el.className = "show";
         }
-      }, 50);
+      }, 250);
     })();
   </script></body></html>`;
 }

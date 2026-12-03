@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { PUBLIC_LOCALES } from "@/lib/i18n/config";
 import { currentLocale, getDict, type Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -139,6 +140,7 @@ function VehicleCard({ card, index, d }: { card: Card; index: number; d: Diction
 }
 
 async function FleetList() {
+  await connection();
   const d = await getDict();
   const locale = await currentLocale();
   const [offers, soon] = await Promise.all([bookableFleet(), comingSoon()]);

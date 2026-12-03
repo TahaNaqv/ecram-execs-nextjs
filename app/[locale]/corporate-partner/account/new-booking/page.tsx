@@ -1,9 +1,10 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { getBooking, latestPhone } from "@/lib/corporate/bookings";
 import { requirePartner } from "@/lib/corporate/portal";
-import { bookableFleet } from "@/lib/fleet/catalog";
+import { bookableFleet, liveRateOverrides } from "@/lib/fleet/catalog";
 import { fleetPicks, normalizeVehicleKey, VEHICLE_CHOICES, type VehicleChoice } from "@/lib/fleet/vehicles";
 import { stopsWithWaits } from "@/lib/quotes/stops";
 import { hourlyDurations } from "@/lib/quotes/constants";
@@ -43,14 +44,16 @@ function placeFromBooking(text: string | null | undefined, id: string | null | u
 
 /** A booking request, with the partner's details filled in. `?repeat=EE-…` starts from one of their own earlier bookings. */
 async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-partner/account/new-booking">, "searchParams">) {
+  await connection();
   const { repeat } = await searchParams;
   const { locale, contact } = await requirePartner("/corporate-partner/account/new-booking");
   const d = await getDict();
-  const [phone, earlier, vehicles, rules] = await Promise.all([
+  const [phone, earlier, vehicles, rules, rateOverrides] = await Promise.all([
     latestPhone(),
     typeof repeat === "string" ? getBooking(repeat) : null,
     bookableFleet(),
     bookingRules(),
+    liveRateOverrides(),
   ]);
   const leadMinutes = leadMinutesFrom(rules);
   const leadError = leadTooSoonMessage(rules, d.forms);
@@ -97,6 +100,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         fleetDict={d.fleetSection}
         vehicleAdvise={d.quoteForm.vehicleAdvise}
         vehicles={vehicles}
+        rateOverrides={rateOverrides}
         booker={{ name: contact.name, email: contact.email, companyName: contact.companyName }}
         defaultPhone={phone ?? undefined}
         payOnline={mollieConfigured()}

@@ -75,6 +75,7 @@
     "accountDeletedSubject": "Uw Ecram Execs account is verwijderd",
     "accountDeletedBody": "Uw account voor zakelijke partners van {company} is verwijderd. U kunt niet meer inloggen met dit adres. Neem contact met ons op als u dit niet verwachtte.",
     "bookingOpenLink": "Uw boeking openen",
+    "receiptOpenLink": "Betalingsbewijs bekijken",
     "enquiryIntroReply": "Onze boekingsmanager heeft gereageerd op uw boeking {reference}:",
     "enquiryReplyHere": "Antwoorden op de pagina van uw boeking:",
     "bookingSubjectQuoted": "Uw boeking bij Ecram Execs {reference} is geprijsd",
@@ -3079,7 +3080,7 @@
     "payLiveReceipt": "Bon openen",
     "payLiveBlocked": "De betaalpagina is geblokkeerd. Gebruik Nu betalen om hem te openen.",
     "payLiveMissing": "De betaalpagina is nog niet beschikbaar.",
-    "payLiveRetry": "De betalingsstatus kon niet worden gecontroleerd. Probeer het opnieuw.",
+    "payLiveRetry": "Uw betaling kon niet worden voltooid. Probeer het opnieuw of neem contact op met support.",
     "payLiveNoReceipt": "De bon is op dit scherm nog niet beschikbaar.",
     "payLiveUnpaid": "Onbetaald",
     "payLivePending": "Betaling in afwachting",
@@ -3267,11 +3268,11 @@
     "payNow": "Betaal nu {amount}",
     "payOpening": "De betaalpagina wordt geopend…",
     "payInProgress": "Uw betaling wordt verwerkt. Deze pagina werkt zichzelf bij.",
-    "payNotCompleted": "De betaling is niet gelukt. U kunt het opnieuw proberen.",
+    "payNotCompleted": "Uw betaling kon niet worden voltooid. Probeer het opnieuw of neem contact op met support.",
     "paidOn": "Betaald op {date}. Dank u wel.",
     "paidThanks": "Betaald. Dank u wel.",
     "payNothingDue": "Er staat niets meer open.",
-    "payFailed": "De betaalpagina kon niet worden geopend. Probeer het zo opnieuw.",
+    "payFailed": "Uw betaling kon niet worden voltooid. Probeer het opnieuw of neem contact op met support.",
     "payTooMany": "Te veel pogingen. Wacht een paar minuten en probeer het opnieuw.",
     "paySecure": "Betaal {amount} om uw boeking vast te leggen",
     "paySecureNote": "Uw boeking wordt vastgehouden zodra de betaling bij het boeken binnen is. Betaal hieronder per kaart.",
@@ -3289,6 +3290,7 @@
     "cpAcceptTextOn": "Aan uw boeking is persoonsbeveiliging ({amount}) toegevoegd. Gaat u ermee akkoord dat de kaart waarmee u betaalde hiervoor ook wordt belast, met het restbedrag op {date}?",
     "cpAccept": "Ja, voeg het toe aan de kaartbetaling",
     "cpAccepted": "Dank u: het wordt met het restbedrag betaald.",
-    "cpAcceptFailed": "Dat lukte niet. Herlaad de pagina en probeer het opnieuw, of stuur ons hieronder een bericht."
+    "cpAcceptFailed": "Dat lukte niet. Herlaad de pagina en probeer het opnieuw, of stuur ons hieronder een bericht.",
+    "viewMollieReceipt": "Betalingsbewijs bekijken"
   }
 }

@@ -27,6 +27,7 @@ import { QuoteResponse } from "../../../_components/portal-quote-response";
 import { PortalPage } from "../../../_components/portal-shell";
 import { PortalStatus } from "../../../_components/portal-status";
 import { ReviewRefresh } from "../../../_components/review-refresh";
+import { PartnerPaymentRefresh } from "../../../_components/partner-payment-refresh";
 import { IN_PROGRESS, openCheckoutFor, paymentView, refreshOnReturn } from "@/lib/mollie/pay";
 import { runPaymentSteps } from "@/lib/mollie/schedule";
 import { consentText } from "@/lib/mollie/consent-text";
@@ -68,7 +69,7 @@ function Pill({ children, emphasis }: { children: React.ReactNode; emphasis?: bo
 
 /** One booking, and only if it is this partner's: anyone else's reference, or one that doesn't exist, is simply not found. */
 async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-partner/account/booking">, "searchParams">) {
-  const { ref, created } = await searchParams;
+  const { ref, created, pay } = await searchParams;
   const reference = typeof ref === "string" ? ref : "";
   const { locale } = await requirePartner("/corporate-partner/account/booking", reference ? `?ref=${encodeURIComponent(reference)}` : "");
   if (!reference) redirect(localizedPath("/corporate-partner/account", locale));
@@ -193,15 +194,32 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
         (booking.status === "confirmed" || booking.status === "completed" || payment.first || payment.rest) &&
         (payment.due > 0 || payment.state !== "none") && (
         <div role="status" className="flex flex-col gap-3 border border-solid border-ink-225 bg-white px-4 py-3.5 text-ink-950">
+          <PartnerPaymentRefresh
+            reference={booking.reference}
+            status={booking.status}
+            paymentState={payment.state}
+            active={payment.state !== "paid" && payment.due > 0}
+          />
+          {pay === "blocked" && payment.due > 0 && <p className="m-0 text-[13px] text-ink-700">{d.booking.payLiveBlocked}</p>}
           {payment.first && payment.due > 0 && <p className="m-0 text-[15px]">{g.paySecureNote}</p>}
           {payment.state === "paid" && payment.due === 0 && (
-            <p className="m-0 text-[15px] font-semibold">
-              {payment.rest
-                ? interpolate(g.payRestOn, { amount: payment.rest.label, date: payment.rest.on })
-                : payment.paidOn
-                  ? interpolate(g.paidOn, { date: payment.paidOn })
-                  : g.paidThanks}
-            </p>
+            <div className="flex flex-wrap items-center gap-4">
+              <p className="m-0 text-[15px] font-semibold">
+                {payment.rest
+                  ? interpolate(g.payRestOn, { amount: payment.rest.label, date: payment.rest.on })
+                  : payment.paidOn
+                    ? interpolate(g.paidOn, { date: payment.paidOn })
+                    : g.paidThanks}
+              </p>
+              <a
+                href={`/api/mollie/receipt?ref=${encodeURIComponent(booking.reference)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
+              >
+                {g.viewMollieReceipt}
+              </a>
+            </div>
           )}
           {payment.state === "progress" && <p className="m-0 text-[15px]">{g.payInProgress}</p>}
           {payment.state === "failed" && payment.due > 0 && <p className="m-0 text-[15px]">{g.payNotCompleted}</p>}

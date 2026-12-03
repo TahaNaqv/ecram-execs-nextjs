@@ -45,8 +45,10 @@ export type OfferedVehicle = {
   images?: string[];
   seats?: number | null;
   bags?: number | null;
-  /** Public hourly rate in euro cents. Absent for a car on the printed rate card. */
+  /** Public hourly rate in euro cents (excl. 9% VAT). */
   rates?: { weekday: number; saturday: number; sunday: number } | null;
+  /** Corporate hourly rate in euro cents (excl. 9% VAT). */
+  corporateRates?: { weekday: number; saturday: number; sunday: number } | null;
   /** Shown but not bookable yet: when it is expected ("Q2 2027"), as the team set it (lib/fleet/catalog.ts comingSoon) */
   expected?: string | null;
 };

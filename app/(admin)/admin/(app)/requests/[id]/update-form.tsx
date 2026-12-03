@@ -34,6 +34,12 @@ export function UpdateForm({ id, status, quotedAmount, priced = false, internalN
     setShownFor(status);
     setChosen(status);
   }
+  const [amountInput, setAmountInput] = useState<string>(quotedAmount ?? "");
+  const [amountFor, setAmountFor] = useState<string | null>(quotedAmount);
+  if (amountFor !== quotedAmount) {
+    setAmountFor(quotedAmount);
+    setAmountInput(quotedAmount ?? "");
+  }
   const publishedSave = useRef(state);
   useEffect(() => {
     if (state.error) {
@@ -111,7 +117,8 @@ export function UpdateForm({ id, status, quotedAmount, priced = false, internalN
               inputMode="decimal"
               autoComplete="off"
               placeholder={copy.amountPlaceholder}
-              defaultValue={quotedAmount ?? ""}
+              value={amountInput}
+              onChange={(event) => setAmountInput(event.target.value)}
               aria-invalid={state.error ? true : undefined}
               aria-describedby={state.error ? "req-error" : undefined}
               className={`${field} h-10 pl-7 tabular-nums`}

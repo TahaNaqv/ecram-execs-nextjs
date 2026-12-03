@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useActionState, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DateTimeCopy } from "@/components/date-time-field";
+import type { RateOverrides } from "@/lib/pricing/rates";
 import { normalizeVehicleKey } from "@/lib/fleet/vehicles";
 import type { Locale } from "@/lib/i18n/config";
 import { submitQuote, type QuoteFormState } from "@/lib/quotes/actions";
@@ -29,23 +30,15 @@ function checkoutUrlOk(value: string | null | undefined): value is string {
   }
 }
 
-/** Open Mollie only with a real checkout URL — never about:blank. Prefer a new tab; fall back to this tab. */
-function openCheckout(url: string): "tab" | "same" | "blocked" {
+/** Open Mollie strictly in a new tab — never navigate the current booking/confirmation tab to Mollie. */
+function openCheckout(url: string): "tab" | "blocked" {
   try {
-    const opened = window.open(url, "_blank", "noopener,noreferrer");
-    if (opened) {
-      opened.opener = null;
-      return "tab";
-    }
+    const opened = window.open(url, "_blank");
+    if (opened) return "tab";
   } catch {
     // fall through
   }
-  try {
-    window.location.assign(url);
-    return "same";
-  } catch {
-    return "blocked";
-  }
+  return "blocked";
 }
 
 type Props = {
@@ -57,6 +50,7 @@ type Props = {
   fleetDict: FleetDictionary;
   vehicleAdvise: string;
   vehicles: OfferedVehicle[];
+  rateOverrides?: RateOverrides;
   bookPath: string;
   privacyHref: string;
   homeHref: string;
@@ -86,7 +80,7 @@ export function PublicBooking(props: Props) {
   return <Run key={`${search}#${round}`} search={search} onAgain={() => setRound((r) => r + 1)} {...props} />;
 }
 
-function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, privacyHref, homeHref, payOnline, leadMinutes, leadError, waitingMinutes, cancellationHours, minHours }: Props & { search: string; onAgain: () => void }) {
+function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, rateOverrides, privacyHref, homeHref, payOnline, leadMinutes, leadError, waitingMinutes, cancellationHours, minHours }: Props & { search: string; onAgain: () => void }) {
   const router = useRouter();
   const [state, action, pending] = useActionState<QuoteFormState, FormData>(submitQuote, { status: "idle" });
   const trip = useMemo(() => tripFromParams(new URLSearchParams(search)), [search]);
@@ -141,8 +135,6 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
         return;
       }
       const opened = openCheckout(payUrl);
-      // Same-tab fallback already left /book for Mollie — do not race a router.push on top of it.
-      if (opened === "same") return;
       if (href) router.push(opened === "tab" ? href : `${href}${href.includes("?") ? "&" : "?"}pay=blocked`);
     } else if (href) {
       router.push(href);
@@ -171,6 +163,7 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
       fleetDict={fleetDict}
       vehicleAdvise={vehicleAdvise}
       vehicles={vehicles.filter((v) => !unavailable.has(normalizeVehicleKey(v.key) ?? v.key))}
+      rateOverrides={rateOverrides}
       initialTrip={trip}
       initialStep={initialStep}
       sealedHref={sentReference || null}

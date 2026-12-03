@@ -1,6 +1,6 @@
 import { hourlyDurations, type Service } from "@/lib/quotes/constants";
 import { MAX_STOPS, asWait } from "@/lib/quotes/stops";
-import { bagCapacity, carsTowTrailer, FLEET, LARGEST_CAR_SEATS, MAX_CARS, normalizeVehicleKey, vehicleByKey, VEHICLE_CHOICES } from "@/lib/fleet/vehicles";
+import { bagCapacity, carsTowTrailer, FLEET, LARGEST_CAR_SEATS, MAX_CARS, normalizeVehicleKey, vehicleByKey, VEHICLE_CHOICES, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import { curatedKind } from "@/lib/places/curated";
 import { isAirportKind, PLACE_KINDS, type PlaceKind } from "@/lib/places/types";
 import { cleanExtras, type ExtraPick, TRAILER_KEY } from "@/lib/pricing/extras";
@@ -138,16 +138,24 @@ export function capacityProblem(vehicleKey: string | null | undefined, pax: numb
 }
 
 /** Whether the chosen cars together seat the party and take its large suitcases. No cars (we choose) is no problem. */
-export function carsCapacityProblem(cars: readonly { key: string; count: number }[], pax: number, bags: number | null): { passengers: boolean; luggage: boolean } {
+export function carsCapacityProblem(
+  cars: readonly { key: string; count: number }[],
+  pax: number,
+  bags: number | null,
+  offered?: readonly OfferedVehicle[],
+): { passengers: boolean; luggage: boolean } {
   let seats = 0;
   let boots = 0;
   let any = false;
   for (const pick of cars) {
     const car = vehicleByKey(pick.key);
-    if (!car || !Number.isInteger(pick.count) || pick.count < 1) continue;
+    const live = offered?.find((o) => o.key === pick.key || (normalizeVehicleKey(o.key) && normalizeVehicleKey(o.key) === normalizeVehicleKey(pick.key)));
+    const seatCap = live?.seats ?? car?.specs?.passengers ?? 0;
+    const bagCap = live?.bags ?? (car ? bagCapacity(car) : 0);
+    if ((!car && !live) || !Number.isInteger(pick.count) || pick.count < 1) continue;
     any = true;
-    seats += (car.specs?.passengers ?? 0) * pick.count;
-    boots += bagCapacity(car) * pick.count;
+    seats += seatCap * pick.count;
+    boots += bagCap * pick.count;
   }
   if (!any) return { passengers: false, luggage: false };
   return { passengers: pax > seats, luggage: bags != null && bags > boots };

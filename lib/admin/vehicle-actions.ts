@@ -1,12 +1,10 @@
 "use server";
 
 import { db } from "@/lib/db";
-import { quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
+import { appSettings, quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { heldKeys } from "@/lib/fleet/held";
-import { UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
-
-const REGISTERABLE_MODEL_KEYS = new Set<string>([...VEHICLE_KEYS, ...UPCOMING.map((car) => car.key)]);
+import { normalizeVehicleKey, UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
@@ -14,20 +12,27 @@ import { FLEET_CACHE_TAG } from "@/lib/fleet/catalog";
 import { removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
 import { LOCALES } from "@/lib/i18n/config";
 import { localizedPath } from "@/lib/i18n/pathnames";
+import {
+  applyOverallRateAdjustment,
+  RATE_OVERRIDES_KEY,
+  setRateOverrides,
+  type DayKind,
+  type RateOverrides,
+  type Segment,
+} from "@/lib/pricing/rates";
 
-/**
- * Refresh the admin list now, and the public fleet in the background.
- * Revalidating the locale layout made the next public visit rebuild every cached page under it.
- * That render outlasted the proxy and came back as a 502; the following refresh then succeeded.
- */
+const REGISTERABLE_MODEL_KEYS = new Set<string>([...VEHICLE_KEYS, ...UPCOMING.map((car) => car.key)]);
+
 function publishFleetChange() {
+  revalidatePath("/[locale]/admin", "layout");
+  revalidatePath("/[locale]/book", "page");
   revalidatePath("/admin/vehicles");
   revalidatePath("/admin");
   revalidateTag(FLEET_CACHE_TAG, "max");
   for (const locale of LOCALES) {
-    revalidatePath(localizedPath("/fleet", locale));
-    revalidatePath(localizedPath("/book", locale));
-    revalidatePath(localizedPath("/corporate-partner/account/new-booking", locale));
+    revalidatePath(localizedPath("/fleet", locale), "page");
+    revalidatePath(localizedPath("/book", locale), "page");
+    revalidatePath(localizedPath("/corporate-partner/account/new-booking", locale), "page");
   }
 }
 
@@ -38,7 +43,6 @@ function optionalText(formData: FormData, key: string): string | null {
   return trimmed || null;
 }
 
-/** Accepts an `<input type="date">` value and rejects anything that is not a real calendar day. */
 function optionalIsoDate(formData: FormData, key: string): string | null {
   const value = optionalText(formData, key);
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -66,7 +70,6 @@ function optionalInt(formData: FormData, key: string, min: number, max: number):
   return value;
 }
 
-/** Euros typed in the form, stored as cents. A blank field is left unset. */
 function optionalCents(formData: FormData, key: string): number | null {
   const raw = optionalText(formData, key)?.replace(",", ".");
   if (!raw) return null;
@@ -75,7 +78,6 @@ function optionalCents(formData: FormData, key: string): number | null {
   return Math.round(euros * 100);
 }
 
-/** Bookings that hold `from` (their car, or one of their cars) hold `to` instead. */
 async function rekeyBookings(tx: Pick<typeof db, "execute">, from: string, to: string) {
   await tx.execute(sql`update quote_requests set vehicle = ${to} where vehicle = ${from}`);
   await tx.execute(sql`
@@ -90,8 +92,59 @@ function imageFiles(formData: FormData): File[] {
   return formData.getAll("images").filter((value): value is File => value instanceof File);
 }
 
+async function readStoredRateOverrides(): Promise<RateOverrides> {
+  const [row] = await db
+    .select({ value: appSettings.value })
+    .from(appSettings)
+    .where(eq(appSettings.key, RATE_OVERRIDES_KEY))
+    .limit(1);
+  if (!row?.value || typeof row.value !== "object") return {};
+  return structuredClone(row.value as RateOverrides);
+}
+
+async function writeStoredRateOverrides(adminId: string, overrides: RateOverrides): Promise<void> {
+  await db
+    .insert(appSettings)
+    .values({ key: RATE_OVERRIDES_KEY, value: overrides, updatedBy: adminId })
+    .onConflictDoUpdate({
+      target: appSettings.key,
+      set: { value: overrides, updatedBy: adminId, updatedAt: sql`now()` },
+    });
+  setRateOverrides(overrides);
+}
+
+function applyVehicleRatePatch(
+  overrides: RateOverrides,
+  vehicleKey: string,
+  segment: Segment,
+  patch: Partial<Record<DayKind, number | null>>,
+): void {
+  const existingSeg = { ...(overrides[vehicleKey]?.[segment] ?? {}) };
+  for (const day of ["weekday", "saturday", "sunday"] as const) {
+    if (!(day in patch)) continue;
+    const val = patch[day];
+    if (val == null) {
+      delete existingSeg[day];
+    } else {
+      existingSeg[day] = val;
+    }
+  }
+  const nextSeg = Object.keys(existingSeg).length > 0 ? existingSeg : undefined;
+  const nextVehicle: Partial<Record<Segment, Partial<Record<DayKind, number>>>> = {
+    ...(overrides[vehicleKey] ?? {}),
+  };
+  if (nextSeg) nextVehicle[segment] = nextSeg;
+  else delete nextVehicle[segment];
+
+  if (Object.keys(nextVehicle).length > 0) {
+    overrides[vehicleKey] = nextVehicle;
+  } else {
+    delete overrides[vehicleKey];
+  }
+}
+
 export async function addVehicle(formData: FormData): Promise<{ ok: boolean; error?: string }> {
-  await requireArea("/admin/vehicles");
+  const admin = await requireArea("/admin/vehicles");
 
   const name = optionalText(formData, "name");
   const existingId = optionalText(formData, "id");
@@ -102,7 +155,10 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const rateWeekday = optionalCents(formData, "rateWeekday");
   const rateSaturday = optionalCents(formData, "rateSaturday");
   const rateSunday = optionalCents(formData, "rateSunday");
-  // A car registered as one of the printed models counts as one more of that model; "" is a car typed in by hand
+  const corpRateWeekday = optionalCents(formData, "corpRateWeekday");
+  const corpRateSaturday = optionalCents(formData, "corpRateSaturday");
+  const corpRateSunday = optionalCents(formData, "corpRateSunday");
+
   const modelText = optionalText(formData, "modelKey");
   const modelKey = modelText && REGISTERABLE_MODEL_KEYS.has(modelText) ? modelText : null;
   if (modelText && !modelKey) return { ok: false, error: "model" };
@@ -111,11 +167,26 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   if (optionalText(formData, "seats") && seats == null) return { ok: false, error: "seats" };
   if (optionalText(formData, "luggage") && luggage == null) return { ok: false, error: "luggage" };
   if (optionalText(formData, "rateWeekday") && rateWeekday == null) return { ok: false, error: "rate" };
+  if (optionalText(formData, "rateSaturday") && rateSaturday == null) return { ok: false, error: "rate" };
+  if (optionalText(formData, "rateSunday") && rateSunday == null) return { ok: false, error: "rate" };
+  if (optionalText(formData, "corpRateWeekday") && corpRateWeekday == null) return { ok: false, error: "rate" };
+  if (optionalText(formData, "corpRateSaturday") && corpRateSaturday == null) return { ok: false, error: "rate" };
+  if (optionalText(formData, "corpRateSunday") && corpRateSunday == null) return { ok: false, error: "rate" };
 
-  // APK and insurance run until a day still to come. An expired date already on the car may stay while other details change.
   const today = amsterdamToday();
   const before = existingId
-    ? (await db.select({ apkExpiry: vehicles.apkExpiry, insuranceExpiry: vehicles.insuranceExpiry }).from(vehicles).where(eq(vehicles.id, existingId)).limit(1))[0]
+    ? (
+        await db
+          .select({
+            apkExpiry: vehicles.apkExpiry,
+            insuranceExpiry: vehicles.insuranceExpiry,
+            listed: vehicles.listed,
+            images: vehicles.images,
+          })
+          .from(vehicles)
+          .where(eq(vehicles.id, existingId))
+          .limit(1)
+      )[0]
     : undefined;
   const apk = optionalIsoDate(formData, "apkExpiry");
   const insurance = optionalIsoDate(formData, "insuranceExpiry");
@@ -134,6 +205,20 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const saved = await saveFleetImages(id, files);
   if (!saved.ok) return { ok: false, error: saved.error };
 
+  const hasAnyOverrideOrSpec =
+    saved.urls.length > 0 ||
+    (before?.images?.length ?? 0) > 0 ||
+    Boolean(before?.listed) ||
+    seats != null ||
+    luggage != null ||
+    rateWeekday != null ||
+    rateSaturday != null ||
+    rateSunday != null ||
+    corpRateWeekday != null ||
+    corpRateSaturday != null ||
+    corpRateSunday != null ||
+    modelKey != null;
+
   const catalog = {
     name,
     licensePlate: optionalText(formData, "licensePlate"),
@@ -145,9 +230,9 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     luggage,
     ...(evRangeKm != null ? { evRangeKm } : {}),
     rateWeekday,
-    rateSaturday: rateSaturday || rateWeekday,
-    rateSunday: rateSunday || rateWeekday,
-    listed: existingId ? saved.urls.length > 0 || seats != null || luggage != null || rateWeekday != null : false,
+    rateSaturday,
+    rateSunday,
+    listed: existingId ? hasAnyOverrideOrSpec : modelKey != null || rateWeekday != null,
     updatedAt: new Date(),
     ...(saved.urls.length > 0 ? { images: saved.urls } : {}),
   };
@@ -156,19 +241,82 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     if (existingId) {
       await db.transaction(async (tx) => {
         await tx.update(vehicles).set(catalog).where(eq(vehicles.id, existingId));
-        // A car that was its own (its id as the bookings' car key) now counts as a model: its bookings follow it, or they
-        // would hold a car no longer counted under that key (lib/fleet/availability.ts)
         if (modelKey && modelKey !== existingId) await rekeyBookings(tx, existingId, modelKey);
       });
     } else {
-      // A car of its own starts switched off until the team has checked it. Another unit of a model the fleet already runs
-      // starts on, so it counts in that model's live tally (and its booking capacity) at once (the client, 27 Nov 2026);
-      // the team switches it off if it is not on the road yet.
       await db.insert(vehicles).values({ id, status: modelKey ? "available" : "unavailable", ...catalog });
     }
+
+    const rateTargetKey = normalizeVehicleKey(modelKey ?? id) ?? id;
+    const overrides = await readStoredRateOverrides();
+    applyVehicleRatePatch(overrides, rateTargetKey, "public", {
+      weekday: rateWeekday,
+      saturday: rateSaturday,
+      sunday: rateSunday,
+    });
+    applyVehicleRatePatch(overrides, rateTargetKey, "corporate", {
+      weekday: corpRateWeekday,
+      saturday: corpRateSaturday,
+      sunday: corpRateSunday,
+    });
+    await writeStoredRateOverrides(admin.id, overrides);
   } catch (error) {
     console.error("Error saving vehicle:", error);
     if (!existingId) await removeFleetImages(id);
+    return { ok: false, error: "save" };
+  }
+
+  publishFleetChange();
+  return { ok: true };
+}
+
+export async function adjustOverallPricing(formData: FormData): Promise<{ ok: boolean; error?: string }> {
+  const admin = await requireArea("/admin/vehicles");
+
+  const rawSegment = optionalText(formData, "segment");
+  const segment: Segment | "all" =
+    rawSegment === "corporate" || rawSegment === "public" || rawSegment === "all" ? rawSegment : "all";
+  const mode: "percent" | "euro" = optionalText(formData, "mode") === "euro" ? "euro" : "percent";
+  const rawDelta = optionalText(formData, "delta")?.replace(",", ".");
+  const delta = rawDelta ? Number(rawDelta) : NaN;
+  if (!Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 500) {
+    return { ok: false, error: "delta" };
+  }
+
+  const rawDays = formData.getAll("days").filter((v): v is string => typeof v === "string");
+  const days = rawDays.filter((d): d is DayKind => d === "weekday" || d === "saturday" || d === "sunday");
+
+  try {
+    const current = await readStoredRateOverrides();
+    const updated = applyOverallRateAdjustment(current, {
+      segment,
+      mode,
+      delta,
+      days: days.length > 0 ? days : undefined,
+    });
+    await writeStoredRateOverrides(admin.id, updated);
+
+    if (segment === "public" || segment === "all") {
+      const allCars = await db.select({ id: vehicles.id, modelKey: vehicles.modelKey }).from(vehicles);
+      for (const car of allCars) {
+        const key = normalizeVehicleKey(car.modelKey ?? car.id);
+        if (!key || !updated[key]?.public) continue;
+        const wk = updated[key]!.public!.weekday ?? null;
+        const sat = updated[key]!.public!.saturday ?? wk;
+        const sun = updated[key]!.public!.sunday ?? wk;
+        await db
+          .update(vehicles)
+          .set({
+            ...(wk != null ? { rateWeekday: wk } : {}),
+            ...(sat != null ? { rateSaturday: sat } : {}),
+            ...(sun != null ? { rateSunday: sun } : {}),
+            updatedAt: new Date(),
+          })
+          .where(eq(vehicles.id, car.id));
+      }
+    }
+  } catch (error) {
+    console.error("Error adjusting overall pricing:", error);
     return { ok: false, error: "save" };
   }
 
@@ -255,12 +403,9 @@ export async function deleteVehicle(formData: FormData) {
 
   publishFleetChange();
 }
+
 const SERVICE_TYPES = ["apk", "battery", "tyres", "detail"] as const;
 
-/**
- * Books a service day for one car. New bookings cannot take the car that day (lib/fleet/availability.ts); bookings of the
- * same model already made for that day are counted in the answer, so the team can check the day schedule.
- */
 export async function scheduleVehicleService(formData: FormData): Promise<{ ok: boolean; error?: string; bookingsThatDay?: number }> {
   const admin = await requireArea("/admin/vehicles");
   const vehicleId = optionalText(formData, "vehicleId");

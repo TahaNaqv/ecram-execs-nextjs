@@ -3,7 +3,7 @@ import { bookingRules, DEFAULT_BOOKING_RULES, minHoursFrom } from "@/lib/admin/b
 import { cachedDriveEstimate } from "@/lib/fleet/estimate";
 import { carsToPrice } from "./booking";
 import { cleanExtras } from "./extras";
-import { customRates } from "@/lib/fleet/catalog";
+import { bookableFleet, customRates, liveRateOverrides } from "@/lib/fleet/catalog";
 import { priceBooking, type Price, type Segment } from "./rates";
 
 const clean = (s: string) => s.trim().replace(/\s+/g, " ");
@@ -36,11 +36,13 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
   try {
     const hourly = b.service === "hourly" && Boolean(b.durationHours);
     const stops = (b.destinations ?? []).map(clean).filter(Boolean);
-    const [found, rates, rules] = await Promise.all([
+    const [found, rates, rateOverrides, offered, rules] = await Promise.all([
       !hourly && b.collection && b.destination
         ? cachedDriveEstimate(clean(b.collection), clean(b.destination), stops).catch(() => null)
         : Promise.resolve(null),
       customRates(),
+      liveRateOverrides(),
+      bookableFleet().catch(() => undefined),
       bookingRules().catch(() => null),
     ]);
     // Each stop's wait, as the form sent them with the stops (blank stops are dropped with their waits).
@@ -49,7 +51,7 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
     const stopWaits = hourly ? 0 : (b.destinationWaits ?? []).slice(0, stops.length).reduce((sum, w) => sum + (Number.isFinite(w) && w > 0 ? w : 0), 0);
     const settings = rules ?? DEFAULT_BOOKING_RULES;
     const waitMinutes = stopWaits;
-    const { cars, suggested } = carsToPrice(b);
+    const { cars, suggested } = carsToPrice(b, offered);
     return priceBooking({
       segment,
       pickupAt: b.pickupAt,
@@ -63,6 +65,7 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
       suggested,
       extras: cleanExtras(b.extras),
       customRates: rates,
+      rateOverrides,
     });
   } catch (err) {
     console.error("[pricing] could not price a booking", err);

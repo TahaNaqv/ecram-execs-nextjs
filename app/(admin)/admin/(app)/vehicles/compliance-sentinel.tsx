@@ -12,19 +12,55 @@ import type { Locale } from "@/lib/i18n/config";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
-import { customerHourly, formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
+import { customerHourly, defaultRateCard, formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
 import { MODEL_TEMPLATES, modelTemplate, type ModelTemplate } from "@/lib/fleet/templates";
 import { FLEET, UPCOMING, vehicleModel } from "@/lib/fleet/vehicles";
 import { catalogTallyModels, modelTally, tallyKey } from "@/lib/fleet/tally";
 import { pushToast } from "../../_components/action-feedback";
 
 type VehicleCopy = Dictionary["admin"]["vehicles"];
+type PricingTier = "all" | "public" | "corporate";
+
+type EditableVehicleRow = VehicleRow;
+
+type ExistingPhotoSlot = {
+  url: string;
+  replacementFile?: File;
+  replacementPreview?: string;
+};
+
+type NewPhotoItem = {
+  id: string;
+  file: File;
+  previewUrl: string;
+};
+
+const MAX_PHOTOS = 8;
+const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
+const ALLOWED_PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+function pdfRatePlaceholders(template: ModelTemplate | null | undefined) {
+  const key = template?.key ?? "hongqi_e_hs9";
+  const fmt = (cents: number | null) => (cents == null ? "" : (cents / 100).toFixed(2));
+  const fallbackKey = defaultRateCard(key, "public", "weekday") != null ? key : "hongqi_e_hs9";
+  return {
+    public: {
+      weekday: template?.rates.public.weekday != null ? fmt(template.rates.public.weekday) : fmt(defaultRateCard(fallbackKey, "public", "weekday")),
+      saturday: template?.rates.public.saturday != null ? fmt(template.rates.public.saturday) : fmt(defaultRateCard(fallbackKey, "public", "saturday")),
+      sunday: template?.rates.public.sunday != null ? fmt(template.rates.public.sunday) : fmt(defaultRateCard(fallbackKey, "public", "sunday")),
+    },
+    corporate: {
+      weekday: template?.rates.corporate.weekday != null ? fmt(template.rates.corporate.weekday) : fmt(defaultRateCard(fallbackKey, "corporate", "weekday")),
+      saturday: template?.rates.corporate.saturday != null ? fmt(template.rates.corporate.saturday) : fmt(defaultRateCard(fallbackKey, "corporate", "saturday")),
+      sunday: template?.rates.corporate.sunday != null ? fmt(template.rates.corporate.sunday) : fmt(defaultRateCard(fallbackKey, "corporate", "sunday")),
+    },
+  };
+}
 
 const CATALOG_PREFIX = "catalog:";
 const isCatalogPlaceholder = (id: string) => id.startsWith(CATALOG_PREFIX);
 
-/** Catalog models with no register unit yet — shown in the table so Coming soon / Bookable cards always have a matching row. */
-function catalogPlaceholders(registered: readonly VehicleRow[]): VehicleRow[] {
+function catalogPlaceholders(registered: readonly VehicleRow[]): EditableVehicleRow[] {
   const present = new Set(
     registered.map((row) => tallyKey(row)).filter((key) => !key.startsWith("car:")),
   );
@@ -51,6 +87,9 @@ function catalogPlaceholders(registered: readonly VehicleRow[]): VehicleRow[] {
       rateWeekday: null,
       rateSaturday: null,
       rateSunday: null,
+      corpRateWeekday: null,
+      corpRateSaturday: null,
+      corpRateSunday: null,
       modelKey: model.key,
       updatedAt: epoch,
     }));
@@ -78,20 +117,166 @@ function PhotographField({
   existing: string[];
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [names, setNames] = useState<string[]>([]);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+  const [replacingIndex, setReplacingIndex] = useState<number | null>(null);
+  const [keptExisting, setKeptExisting] = useState<ExistingPhotoSlot[]>(() =>
+    existing.slice(0, MAX_PHOTOS).map((url) => ({ url })),
+  );
+  const [newItems, setNewItems] = useState<NewPhotoItem[]>([]);
+  const [brokenUrls, setBrokenUrls] = useState<Set<string>>(() => new Set());
+  const [photoNotice, setPhotoNotice] = useState<string | null>(null);
   const [over, setOver] = useState(false);
 
-  const take = (list: FileList | null) => {
-    const files = Array.from(list ?? []).filter((file) => file.size > 0).slice(0, 8);
+  useEffect(() => {
+    setKeptExisting(existing.slice(0, MAX_PHOTOS).map((url) => ({ url })));
+    setNewItems((prev) => {
+      prev.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      return [];
+    });
+    setBrokenUrls(new Set());
+    setPhotoNotice(null);
+  }, [existing]);
+
+  const newItemsRef = useRef<NewPhotoItem[]>([]);
+  newItemsRef.current = newItems;
+  const keptExistingRef = useRef<ExistingPhotoSlot[]>([]);
+  keptExistingRef.current = keptExisting;
+
+  useEffect(() => {
+    return () => {
+      newItemsRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      keptExistingRef.current.forEach((slot) => {
+        if (slot.replacementPreview) URL.revokeObjectURL(slot.replacementPreview);
+      });
+    };
+  }, []);
+
+  useEffect(() => {
     const transfer = new DataTransfer();
-    for (const file of files) transfer.items.add(file);
-    if (inputRef.current) inputRef.current.files = transfer.files;
-    setNames(files.map((file) => file.name));
+    for (const slot of keptExisting) {
+      if (slot.replacementFile) transfer.items.add(slot.replacementFile);
+    }
+    for (const item of newItems) {
+      transfer.items.add(item.file);
+    }
+    if (inputRef.current) {
+      inputRef.current.files = transfer.files;
+    }
+  }, [keptExisting, newItems]);
+
+  const validateAndFilterFiles = (list: FileList | File[] | null, slotsAvailable: number) => {
+    const rawFiles = Array.from(list ?? []).filter((file) => file.size > 0);
+    const valid: File[] = [];
+    let rejectedType = false;
+    let rejectedSize = false;
+
+    for (const file of rawFiles) {
+      if (!ALLOWED_PHOTO_TYPES.has(file.type)) {
+        rejectedType = true;
+        continue;
+      }
+      if (file.size > MAX_PHOTO_BYTES) {
+        rejectedSize = true;
+        continue;
+      }
+      valid.push(file);
+    }
+
+    const capped = valid.slice(0, Math.max(0, slotsAvailable));
+    const truncatedByCount = valid.length > capped.length;
+
+    if (rejectedType) {
+      setPhotoNotice("Only JPEG, PNG, and WebP images are supported.");
+    } else if (rejectedSize) {
+      setPhotoNotice("Each photograph must be 4 MB or smaller.");
+    } else if (truncatedByCount) {
+      setPhotoNotice(`Maximum of ${MAX_PHOTOS} photographs allowed per vehicle.`);
+    } else {
+      setPhotoNotice(null);
+    }
+
+    return capped;
   };
+
+  const addMultipleFiles = (list: FileList | null) => {
+    const currentTotal = keptExisting.length + newItems.length;
+    const slotsLeft = MAX_PHOTOS - currentTotal;
+    if (slotsLeft <= 0) {
+      setPhotoNotice(`Maximum of ${MAX_PHOTOS} photographs allowed. Remove one first to add another.`);
+      return;
+    }
+
+    const accepted = validateAndFilterFiles(list, slotsLeft);
+    if (accepted.length === 0) return;
+
+    const additions: NewPhotoItem[] = accepted.map((file, idx) => ({
+      id: `${Date.now()}-${idx}-${file.name}-${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }));
+
+    setNewItems((prev) => [...prev, ...additions]);
+  };
+
+  const handleReplaceFile = (fileList: FileList | null) => {
+    const idx = replacingIndex;
+    setReplacingIndex(null);
+    if (idx == null || idx < 0 || idx >= keptExisting.length) return;
+
+    const [replacement] = validateAndFilterFiles(fileList, 1);
+    if (!replacement) return;
+
+    setKeptExisting((prev) =>
+      prev.map((slot, i) => {
+        if (i !== idx) return slot;
+        if (slot.replacementPreview) URL.revokeObjectURL(slot.replacementPreview);
+        return {
+          ...slot,
+          replacementFile: replacement,
+          replacementPreview: URL.createObjectURL(replacement),
+        };
+      }),
+    );
+  };
+
+  const removeExistingAt = (index: number) => {
+    setKeptExisting((prev) => {
+      const target = prev[index];
+      if (target?.replacementPreview) URL.revokeObjectURL(target.replacementPreview);
+      return prev.filter((_, i) => i !== index);
+    });
+    setPhotoNotice(null);
+  };
+
+  const removeNewAt = (id: string) => {
+    setNewItems((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+    setPhotoNotice(null);
+  };
+
+  const totalCount = keptExisting.length + newItems.length;
 
   return (
     <div className="min-w-0">
-      <span className={labelClass}>{label}</span>
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="text-[13px] font-medium leading-5 text-zinc-700">{label}</span>
+        <span className="text-[11px] font-medium tabular-nums text-zinc-500">
+          {totalCount}/{MAX_PHOTOS}
+        </span>
+      </div>
+
+      {keptExisting.map((slot, index) => (
+        <div key={`${slot.url}-${index}`}>
+          <input type="hidden" name="existingImages" value={slot.url} />
+          {slot.replacementFile ? (
+            <input type="hidden" name="replacedImageUrls" value={slot.url} />
+          ) : null}
+        </div>
+      ))}
+
       <div
         onDragOver={(event) => {
           event.preventDefault();
@@ -101,9 +286,11 @@ function PhotographField({
         onDrop={(event) => {
           event.preventDefault();
           setOver(false);
-          take(event.dataTransfer.files);
+          addMultipleFiles(event.dataTransfer.files);
         }}
-        className={`rounded-xl border border-dashed px-4 py-4 transition ${over ? "border-zinc-950 bg-zinc-100" : "border-zinc-300 bg-zinc-50"}`}
+        className={`rounded-xl border border-dashed px-4 py-4 transition ${
+          over ? "border-zinc-950 bg-zinc-100" : "border-zinc-300 bg-zinc-50"
+        }`}
       >
         <input
           ref={inputRef}
@@ -113,9 +300,27 @@ function PhotographField({
           accept="image/jpeg,image/png,image/webp"
           multiple
           className="sr-only"
-          onChange={(event) => take(event.target.files)}
+          onChange={(event) => {
+            addMultipleFiles(event.target.files);
+            event.currentTarget.value = "";
+          }}
         />
-        <button type="button" onClick={() => inputRef.current?.click()} className="flex w-full cursor-pointer items-center gap-3 text-left">
+        <input
+          ref={replaceInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="sr-only"
+          onChange={(event) => {
+            handleReplaceFile(event.target.files);
+            event.currentTarget.value = "";
+          }}
+        />
+
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          className="flex w-full cursor-pointer items-center gap-3 text-left"
+        >
           <span className="grid size-10 shrink-0 place-items-center rounded-full bg-white text-zinc-700 shadow-sm ring-1 ring-zinc-200">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
               <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z" />
@@ -124,16 +329,97 @@ function PhotographField({
           </span>
           <span className="min-w-0">
             <span className="block text-sm font-semibold text-zinc-950">{choose}</span>
-            <span className="mt-0.5 block text-[12px] leading-5 text-zinc-500">{names.length > 0 ? names.join(", ") : drop}</span>
+            <span className="mt-0.5 block truncate text-[12px] leading-5 text-zinc-500">
+              {newItems.length > 0
+                ? `${newItems.length} new file${newItems.length > 1 ? "s" : ""} ready: ${newItems.map((n) => n.file.name).join(", ")}`
+                : drop}
+            </span>
           </span>
         </button>
       </div>
+
       <p className="m-0 mt-2 text-[12px] leading-5 text-zinc-500">{hint}</p>
-      {existing.length > 0 && (
-        <div className="mt-3 flex gap-2 overflow-x-auto">
-          {existing.map((src) => (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img key={src} src={src} alt="" className="h-16 w-24 shrink-0 rounded-xl object-cover ring-1 ring-zinc-200" />
+      {photoNotice ? <p className="m-0 mt-1 text-[12px] font-medium text-amber-700">{photoNotice}</p> : null}
+
+      {(keptExisting.length > 0 || newItems.length > 0) && (
+        <div className="mt-3 flex gap-2.5 overflow-x-auto pb-1">
+          {keptExisting.map((slot, index) => {
+            const activeSrc = slot.replacementPreview ?? slot.url;
+            const isBroken = !slot.replacementPreview && brokenUrls.has(slot.url);
+            return (
+              <div
+                key={`${slot.url}-${index}`}
+                className="group relative h-20 w-28 shrink-0 overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100"
+              >
+                {isBroken ? (
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-1.5 text-center text-[10px] font-medium text-zinc-500">
+                    <span>Missing photo</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReplacingIndex(index);
+                        replaceInputRef.current?.click();
+                      }}
+                      className="cursor-pointer rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-zinc-700"
+                    >
+                      Replace
+                    </button>
+                  </div>
+                ) : (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={activeSrc}
+                    alt=""
+                    className="h-full w-full object-cover"
+                    onError={() => {
+                      setBrokenUrls((prev) => new Set(prev).add(slot.url));
+                    }}
+                  />
+                )}
+
+                <div className="absolute inset-x-1 bottom-1 flex items-center justify-between gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplacingIndex(index);
+                      replaceInputRef.current?.click();
+                    }}
+                    className="cursor-pointer rounded-md bg-zinc-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-2xs hover:bg-zinc-950"
+                  >
+                    Replace
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Remove photograph"
+                    onClick={() => removeExistingAt(index)}
+                    className="grid size-5 cursor-pointer place-items-center rounded-full bg-rose-600 text-white shadow-xs hover:bg-rose-500"
+                  >
+                    <XIcon size={12} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+
+          {newItems.map((item) => (
+            <div
+              key={item.id}
+              className="group relative h-20 w-28 shrink-0 overflow-hidden rounded-xl border border-emerald-300 bg-zinc-100"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={item.previewUrl} alt={item.file.name} className="h-full w-full object-cover" />
+              <span className="absolute top-1 left-1 rounded bg-emerald-700/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                New
+              </span>
+              <button
+                type="button"
+                aria-label={`Remove ${item.file.name}`}
+                onClick={() => removeNewAt(item.id)}
+                className="absolute top-1 right-1 grid size-5 cursor-pointer place-items-center rounded-full bg-rose-600 text-white shadow-xs hover:bg-rose-500"
+              >
+                <XIcon size={12} />
+              </button>
+            </div>
           ))}
         </div>
       )}
@@ -163,39 +449,57 @@ function VehiclePhoto({ name, src, className, fit = "cover" }: { name: string; s
 }
 
 function rateFigure(cents: number | null, weekday: number | null, weekend: boolean, copy: VehicleCopy) {
-  if (!weekend) return weekday == null ? "—" : `${formatCents(weekday, "nl")}${copy.ratePerHour}`;
-  if (weekday == null) return "—";
-  if (cents == null || cents === 0 || cents === weekday) return copy.rateFallback;
-  return `${formatCents(cents, "nl")}${copy.ratePerHour}`;
+  const resolved = cents ?? (weekend ? weekday : null);
+  return resolved == null ? "—" : `${formatCents(resolved, "nl")}${copy.ratePerHour}`;
 }
 
-/** The key the rate card knows a car by: its registered model, else its own id. */
 const rateKey = (car: { id: string; modelKey: string | null }) => car.modelKey ?? car.id;
 
-/** Fills the register form from a model: name, specs and rates (VAT-inclusive euros), all still editable before saving. */
 function fillFromModel(form: HTMLFormElement | null, template: ModelTemplate) {
   if (!form) return;
-  const set = (name: string, value: number | string | null) => {
+  const pdf = pdfRatePlaceholders(template);
+  const setValueAndPlaceholder = (name: string, val: number | string | null, placeholder?: string) => {
     const input = form.elements.namedItem(name);
-    if (input instanceof HTMLInputElement) input.value = value == null ? "" : String(value);
+    if (input instanceof HTMLInputElement) {
+      input.value = val == null ? "" : String(val);
+      if (placeholder) input.placeholder = placeholder;
+    }
   };
   const euros = (cents: number | null) => (cents == null ? "" : (cents / 100).toFixed(2));
-  set("name", template.name);
-  set("seats", template.seats);
-  set("luggage", template.luggage);
-  set("evRangeKm", template.rangeKm);
-  set("rateWeekday", euros(template.rates.public.weekday));
-  set("rateSaturday", euros(template.rates.public.saturday));
-  set("rateSunday", euros(template.rates.public.sunday));
+  setValueAndPlaceholder("name", template.name, template.name);
+  setValueAndPlaceholder("seats", template.seats, String(template.seats));
+  setValueAndPlaceholder("luggage", template.luggage, String(template.luggage));
+  setValueAndPlaceholder("evRangeKm", template.rangeKm, String(template.rangeKm));
+  setValueAndPlaceholder("rateWeekday", euros(template.rates.public.weekday), pdf.public.weekday);
+  setValueAndPlaceholder("rateSaturday", euros(template.rates.public.saturday), pdf.public.saturday);
+  setValueAndPlaceholder("rateSunday", euros(template.rates.public.sunday), pdf.public.sunday);
+  setValueAndPlaceholder("corpRateWeekday", euros(template.rates.corporate.weekday), pdf.corporate.weekday);
+  setValueAndPlaceholder("corpRateSaturday", euros(template.rates.corporate.saturday), pdf.corporate.saturday);
+  setValueAndPlaceholder("corpRateSunday", euros(template.rates.corporate.sunday), pdf.corporate.sunday);
 }
 
-function ModelField({ initial, formRef, copy }: { initial: string; formRef: React.RefObject<HTMLFormElement | null>; copy: VehicleCopy }) {
+function ModelField({
+  initial,
+  isNew,
+  formRef,
+  onModelChange,
+  copy,
+}: {
+  initial: string;
+  isNew: boolean;
+  formRef: React.RefObject<HTMLFormElement | null>;
+  onModelChange: (nextModel: string) => void;
+  copy: VehicleCopy;
+}) {
   const [model, setModel] = useState(initial);
   useEffect(() => {
     setModel(initial);
-    const template = modelTemplate(initial);
-    if (template) fillFromModel(formRef.current, template);
-  }, [initial, formRef]);
+    onModelChange(initial);
+    if (isNew) {
+      const template = modelTemplate(initial);
+      if (template) fillFromModel(formRef.current, template);
+    }
+  }, [initial, isNew, formRef, onModelChange]);
   const chosen = modelTemplate(model);
   return (
     <div className="min-w-0">
@@ -206,6 +510,7 @@ function ModelField({ initial, formRef, copy }: { initial: string; formRef: Reac
         value={model}
         onChange={(value) => {
           setModel(value);
+          onModelChange(value);
           const template = modelTemplate(value);
           if (template) fillFromModel(formRef.current, template);
         }}
@@ -216,14 +521,27 @@ function ModelField({ initial, formRef, copy }: { initial: string; formRef: Reac
   );
 }
 
-function shownRate(id: string, day: DayKind, stored: number | null): number | null {
-  return customerHourly(id, "public", day) ?? stored;
+function publicRateCents(id: string, day: DayKind, stored: number | null): number | null {
+  return stored ?? customerHourly(id, "public", day) ?? defaultRateCard(id, "public", day);
 }
 
-function corporateRate(id: string, day: DayKind, copy: VehicleCopy) {
-  const cents = customerHourly(id, "corporate", day);
+function corporateRateCents(id: string, day: DayKind, stored?: number | null): number | null {
+  return stored ?? customerHourly(id, "corporate", day) ?? defaultRateCard(id, "corporate", day);
+}
+
+function corporateRateLabel(id: string, day: DayKind, copy: VehicleCopy, stored?: number | null) {
+  const cents = corporateRateCents(id, day, stored);
   if (cents == null) return null;
   return interpolate(copy.rateCorporate, { price: formatCents(cents, "nl") });
+}
+
+function parseEuroToCents(raw: FormDataEntryValue | null): number | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(",", ".");
+  if (!cleaned) return null;
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return Math.round(parsed * 100);
 }
 
 function AvailabilitySwitch({ on, onClick, onLabel, offLabel }: { on: boolean; onClick: () => void; onLabel: string; offLabel: string }) {
@@ -241,12 +559,14 @@ function AvailabilitySwitch({ on, onClick, onLabel, offLabel }: { on: boolean; o
 
 function ShowcaseStage({
   vehicle,
+  pricingTier,
   copy,
   usage,
   comingSoon,
   onToggle,
 }: {
-  vehicle: VehicleRow;
+  vehicle: EditableVehicleRow;
+  pricingTier: PricingTier;
   copy: VehicleCopy;
   usage: FleetUsage | undefined;
   comingSoon?: boolean;
@@ -255,6 +575,12 @@ function ShowcaseStage({
   const [index, setIndex] = useState(0);
   const photos = vehicle.images.length > 0 ? vehicle.images : [null];
   const current = photos[Math.min(index, photos.length - 1)];
+  const key = rateKey(vehicle);
+  const activeRate =
+    pricingTier === "corporate"
+      ? (corporateRateCents(key, "weekday", vehicle.corpRateWeekday) ?? publicRateCents(key, "weekday", vehicle.rateWeekday))
+      : publicRateCents(key, "weekday", vehicle.rateWeekday);
+
   return (
     <div className="flex h-[36rem] min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white">
       <div className="flex h-64 shrink-0 items-center justify-center bg-zinc-100 px-4">
@@ -275,7 +601,7 @@ function ShowcaseStage({
       <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-zinc-100 px-4 py-3">
         <span className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs font-semibold text-zinc-900">{copy.labelSeats} {vehicle.seats ?? "—"}</span>
         <span className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs font-semibold text-zinc-900">{copy.labelLuggage} {vehicle.luggage ?? "—"}</span>
-        <span className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs font-semibold text-zinc-900">{rateFigure(shownRate(rateKey(vehicle), "weekday", vehicle.rateWeekday), shownRate(rateKey(vehicle), "weekday", vehicle.rateWeekday), false, copy)}</span>
+        <span className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs font-semibold text-zinc-900">{rateFigure(activeRate, activeRate, false, copy)}</span>
         <Link href="/admin/requests/schedule" className="rounded-full bg-zinc-950 px-3 py-1 text-xs font-semibold text-white">{copy.calendarLink}</Link>
         <span className="inline-flex items-center rounded-full border border-zinc-200 bg-white px-2 py-1">
           {comingSoon ? (
@@ -321,10 +647,9 @@ export function FleetComplianceSentinel({
   locale,
   dateCopy,
 }: {
-  vehicles: VehicleRow[];
+  vehicles: EditableVehicleRow[];
   services: VehicleServiceRow[];
   usage: Record<string, FleetUsage>;
-  /** Model keys marked coming soon in app_settings — never counted or labelled as Available. */
   comingSoonKeys?: string[];
   copy: VehicleCopy;
   locale: Locale;
@@ -339,7 +664,7 @@ export function FleetComplianceSentinel({
     return Boolean(key && soon.has(key));
   };
   const router = useRouter();
-  const [vehicleList, setVehicleList] = useState<VehicleRow[]>(vehicles);
+  const [vehicleList, setVehicleList] = useState<EditableVehicleRow[]>(vehicles);
   const [vehicleSource, setVehicleSource] = useState(vehicles);
   if (vehicleSource !== vehicles) {
     setVehicleSource(vehicles);
@@ -347,9 +672,10 @@ export function FleetComplianceSentinel({
   }
   const displayList = [...vehicleList, ...catalogPlaceholders(vehicleList)];
   const [view, setView] = useState<"table" | "showcase" | "apk">("table");
+  const [pricingTier, setPricingTier] = useState<PricingTier>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [editor, setEditor] = useState<VehicleRow | null>(null);
+  const [editor, setEditor] = useState<EditableVehicleRow | null>(null);
   const [draftModelKey, setDraftModelKey] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -379,7 +705,6 @@ export function FleetComplianceSentinel({
   const [serviceDate, setServiceDate] = useState("");
   const tally = modelTally(vehicleList, soon);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
-  // A filter on a model whose last unit was removed falls back to the whole fleet
   const filter = modelFilter && tally.some((entry) => entry.key === modelFilter) ? modelFilter : null;
   const shown = filter ? displayList.filter((vehicle) => tallyKey(vehicle) === filter) : displayList;
   const selected = shown.find((vehicle) => vehicle.id === selectedId) ?? shown[0] ?? null;
@@ -399,6 +724,7 @@ export function FleetComplianceSentinel({
       await toggleVehicleStatus(formData);
       pushToast("Availability toggled!");
       refreshOnce(router);
+      router.refresh();
     });
   };
 
@@ -418,6 +744,7 @@ export function FleetComplianceSentinel({
       await deleteVehicle(formData);
       pushToast("Vehicle removed!");
       refreshOnce(router);
+      router.refresh();
     });
   };
 
@@ -430,7 +757,7 @@ export function FleetComplianceSentinel({
     return () => window.removeEventListener("keydown", onKey);
   }, [pendingDelete]);
 
-  const openEditor = (veh: VehicleRow | null, modelKey = "") => {
+  const openEditor = (veh: EditableVehicleRow | null, modelKey = "") => {
     const draft =
       veh && !isCatalogPlaceholder(veh.id)
         ? vehicleModel(veh) ?? veh.modelKey ?? ""
@@ -461,6 +788,53 @@ export function FleetComplianceSentinel({
     setTimeout(() => setReportStatus(null), 3000);
   };
 
+  const renderDayRates = (veh: EditableVehicleRow, day: DayKind, stored: number | null, className: string) => {
+    const key = rateKey(veh);
+    const storedCorp =
+      day === "weekday" ? veh.corpRateWeekday : day === "saturday" ? veh.corpRateSaturday : veh.corpRateSunday;
+    const pubCents = publicRateCents(key, day, stored);
+    const corpCents = corporateRateCents(key, day, storedCorp);
+    const pubWeekdayCents = publicRateCents(key, "weekday", veh.rateWeekday);
+    const corpWeekdayCents = corporateRateCents(key, "weekday", veh.corpRateWeekday);
+
+    if (pricingTier === "corporate") {
+      return (
+        <td className={className}>
+          <span className="block">
+            {corpCents != null
+              ? rateFigure(corpCents, corpWeekdayCents, day !== "weekday", copy)
+              : rateFigure(pubCents, pubWeekdayCents, day !== "weekday", copy)}
+          </span>
+          <span className="mt-0.5 block text-[10px] font-medium text-zinc-500">
+            {corpCents != null ? "Corporate" : "Public fallback"}
+          </span>
+        </td>
+      );
+    }
+
+    if (pricingTier === "public") {
+      return (
+        <td className={className}>
+          <span className="block">{rateFigure(pubCents, pubWeekdayCents, day !== "weekday", copy)}</span>
+        </td>
+      );
+    }
+
+    return (
+      <td className={className}>
+        <span className="block">{rateFigure(pubCents, pubWeekdayCents, day !== "weekday", copy)}</span>
+        {corporateRateLabel(key, day, copy, storedCorp) ? (
+          <span className="mt-1 block text-[11px] font-normal text-zinc-500">{corporateRateLabel(key, day, copy, storedCorp)}</span>
+        ) : null}
+      </td>
+    );
+  };
+
+  const activeTemplate = editor
+    ? modelTemplate(vehicleModel(editor) ?? editor.modelKey ?? "")
+    : modelTemplate(draftModelKey);
+  const pdfRates = pdfRatePlaceholders(activeTemplate);
+
   return (
     <div className="space-y-6 relative w-full">
       {reportStatus && (
@@ -471,22 +845,43 @@ export function FleetComplianceSentinel({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex gap-1 rounded-lg bg-zinc-200/60 p-1 text-xs">
-          {([
-            ["table", copy.viewTable],
-            ["showcase", copy.viewShowcase],
-            ["apk", copy.tabReminders],
-          ] as const).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setView(id)}
-              className={`cursor-pointer rounded-md px-3 py-1.5 font-semibold transition ${view === id ? "bg-white text-zinc-950 shadow-xs" : "text-zinc-600"}`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex gap-1 rounded-lg bg-zinc-200/60 p-1 text-xs">
+            {([
+              ["table", copy.viewTable],
+              ["showcase", copy.viewShowcase],
+              ["apk", copy.tabReminders],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setView(id)}
+                className={`cursor-pointer rounded-md px-3 py-1.5 font-semibold transition ${view === id ? "bg-white text-zinc-950 shadow-xs" : "text-zinc-600"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div role="group" aria-label="Pricing filter" className="flex gap-1 rounded-lg bg-zinc-200/60 p-1 text-xs">
+            {([
+              ["all", "All rates"],
+              ["public", "Standard pricing"],
+              ["corporate", "Corporate pricing"],
+            ] as const).map(([tier, label]) => (
+              <button
+                key={tier}
+                type="button"
+                aria-pressed={pricingTier === tier}
+                onClick={() => setPricingTier(tier)}
+                className={`cursor-pointer rounded-md px-3 py-1.5 font-semibold transition ${pricingTier === tier ? "bg-white text-zinc-950 shadow-xs" : "text-zinc-600"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
+
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => openEditor(null)} className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800">
             <PlusIcon size={14} />
@@ -589,6 +984,7 @@ export function FleetComplianceSentinel({
               <ShowcaseStage
                 key={selected.id}
                 vehicle={selected}
+                pricingTier={pricingTier}
                 copy={copy}
                 usage={usage[selected.id]}
                 comingSoon={modelComingSoon(selected)}
@@ -632,18 +1028,9 @@ export function FleetComplianceSentinel({
                           <span className={veh.batterySoC < 25 ? "font-bold text-rose-600" : "text-zinc-900"}>{veh.batterySoC}%</span>
                         </td>
                         <td className="px-3 py-3.5 font-mono text-zinc-700">{`${veh.evRangeKm} km`}</td>
-                        <td className="px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-900">
-                          <span className="block">{rateFigure(shownRate(rateKey(veh), "weekday", veh.rateWeekday), shownRate(rateKey(veh), "weekday", veh.rateWeekday), false, copy)}</span>
-                          {corporateRate(rateKey(veh), "weekday", copy) ? <span className="mt-1 block text-[11px] font-normal text-zinc-500">{corporateRate(rateKey(veh), "weekday", copy)}</span> : null}
-                        </td>
-                        <td className="px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700">
-                          <span className="block">{rateFigure(shownRate(rateKey(veh), "saturday", veh.rateSaturday), shownRate(rateKey(veh), "weekday", veh.rateWeekday), true, copy)}</span>
-                          {corporateRate(rateKey(veh), "saturday", copy) ? <span className="mt-1 block text-[11px] font-normal text-zinc-500">{corporateRate(rateKey(veh), "saturday", copy)}</span> : null}
-                        </td>
-                        <td className="px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700">
-                          <span className="block">{rateFigure(shownRate(rateKey(veh), "sunday", veh.rateSunday), shownRate(rateKey(veh), "weekday", veh.rateWeekday), true, copy)}</span>
-                          {corporateRate(rateKey(veh), "sunday", copy) ? <span className="mt-1 block text-[11px] font-normal text-zinc-500">{corporateRate(rateKey(veh), "sunday", copy)}</span> : null}
-                        </td>
+                        {renderDayRates(veh, "weekday", veh.rateWeekday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-900")}
+                        {renderDayRates(veh, "saturday", veh.rateSaturday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700")}
+                        {renderDayRates(veh, "sunday", veh.rateSunday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700")}
                         <td className="px-4 py-3.5 text-center">
                           {isCatalogPlaceholder(veh.id) ? (
                             <span
@@ -784,6 +1171,7 @@ export function FleetComplianceSentinel({
                               const done = await cancelVehicleService(data);
                               pushToast(done.ok ? copy.serviceCancelled : copy.formError, done.ok);
                               refreshOnce(router);
+                              router.refresh();
                             });
                           }}
                         >
@@ -798,7 +1186,7 @@ export function FleetComplianceSentinel({
           )}
       </div>
 
-      {/* Add Vehicle Modal */}
+      {/* Add / Edit Vehicle Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4">
           <div className="relative box-border max-h-[min(92svh,44rem)] w-full min-w-0 max-w-lg overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl">
@@ -815,13 +1203,59 @@ export function FleetComplianceSentinel({
               onSubmit={(e) => {
                 e.preventDefault();
                 const data = new FormData(e.currentTarget);
+                const submittedId = editor?.id;
                 startTransition(async () => {
                   const result = await addVehicle(data);
                   if (result.ok) {
+                    const nextName = String(data.get("name") ?? editor?.name ?? "");
+                    const nextPlate = String(data.get("licensePlate") ?? "").trim() || null;
+                    const nextColor = String(data.get("color") ?? "").trim() || null;
+                    const nextApk = String(data.get("apkExpiry") ?? "").trim() || null;
+                    const nextIns = String(data.get("insuranceExpiry") ?? "").trim() || null;
+                    const nextSeats = String(data.get("seats") ?? "").trim() ? Number(data.get("seats")) : null;
+                    const nextLuggage = String(data.get("luggage") ?? "").trim() ? Number(data.get("luggage")) : null;
+                    const nextRange = String(data.get("evRangeKm") ?? "").trim() ? Number(data.get("evRangeKm")) : editor?.evRangeKm ?? 0;
+                    const nextWeekday = parseEuroToCents(data.get("rateWeekday"));
+                    const nextSaturday = parseEuroToCents(data.get("rateSaturday"));
+                    const nextSunday = parseEuroToCents(data.get("rateSunday"));
+                    const nextCorpWeekday = parseEuroToCents(data.get("corpRateWeekday"));
+                    const nextCorpSaturday = parseEuroToCents(data.get("corpRateSaturday"));
+                    const nextCorpSunday = parseEuroToCents(data.get("corpRateSunday"));
+                    const keptUrls = data.getAll("existingImages").map((v) => String(v));
+
+                    if (submittedId) {
+                      setVehicleList((prev) =>
+                        prev.map((row) =>
+                          row.id === submittedId
+                            ? {
+                                ...row,
+                                name: nextName,
+                                licensePlate: nextPlate,
+                                color: nextColor,
+                                apkExpiry: nextApk,
+                                insuranceExpiry: nextIns,
+                                seats: nextSeats,
+                                luggage: nextLuggage,
+                                evRangeKm: nextRange,
+                                rateWeekday: nextWeekday,
+                                rateSaturday: nextSaturday,
+                                rateSunday: nextSunday,
+                                corpRateWeekday: nextCorpWeekday,
+                                corpRateSaturday: nextCorpSaturday,
+                                corpRateSunday: nextCorpSunday,
+                                images: keptUrls,
+                                modelKey: String(data.get("modelKey") ?? row.modelKey ?? "") || row.modelKey,
+                              }
+                            : row,
+                        ),
+                      );
+                    }
+
                     setFormError(null);
                     setIsAddModalOpen(false);
                     pushToast(editor ? "Changes saved!" : "Vehicle saved!");
                     refreshOnce(router);
+                    router.refresh();
                   } else {
                     const message = result.error === "type" ? copy.imageType
                       : result.error === "too-large" ? copy.imageSize
@@ -839,7 +1273,13 @@ export function FleetComplianceSentinel({
               className="min-w-0 space-y-4"
             >
               {editor ? <input type="hidden" name="id" value={editor.id} /> : null}
-              <ModelField initial={editor ? (vehicleModel(editor) ?? editor.modelKey ?? "") : draftModelKey} formRef={formRef} copy={copy} />
+              <ModelField
+                initial={editor ? (vehicleModel(editor) ?? editor.modelKey ?? "") : draftModelKey}
+                isNew={!editor}
+                formRef={formRef}
+                onModelChange={setDraftModelKey}
+                copy={copy}
+              />
               <div>
                 <label className={labelClass} htmlFor="vehicle-name">{copy.labelModel}</label>
                 <input
@@ -847,7 +1287,7 @@ export function FleetComplianceSentinel({
                   type="text"
                   name="name"
                   required
-                  placeholder={copy.modelPlaceholder}
+                  placeholder={activeTemplate?.name ?? copy.modelPlaceholder}
                   defaultValue={editor?.name ?? ""}
                   className={fieldClass}
                 />
@@ -892,36 +1332,125 @@ export function FleetComplianceSentinel({
               <div className="grid min-w-0 grid-cols-1 items-end gap-4 sm:grid-cols-3">
                 <div className="min-w-0">
                   <label className={labelClass} htmlFor="vehicle-seats">{copy.labelSeats}</label>
-                  <input id="vehicle-seats" name="seats" type="number" min={1} max={16} defaultValue={editor?.seats ?? ""} className={fieldClass} />
+                  <input
+                    id="vehicle-seats"
+                    name="seats"
+                    type="number"
+                    min={1}
+                    max={16}
+                    placeholder={activeTemplate ? String(activeTemplate.seats) : "7"}
+                    defaultValue={editor?.seats ?? ""}
+                    className={fieldClass}
+                  />
                 </div>
                 <div className="min-w-0">
                   <label className={labelClass} htmlFor="vehicle-luggage">{copy.labelLuggage}</label>
-                  <input id="vehicle-luggage" name="luggage" type="number" min={0} max={30} defaultValue={editor?.luggage ?? ""} className={fieldClass} />
+                  <input
+                    id="vehicle-luggage"
+                    name="luggage"
+                    type="number"
+                    min={0}
+                    max={30}
+                    placeholder={activeTemplate ? String(activeTemplate.luggage) : "6"}
+                    defaultValue={editor?.luggage ?? ""}
+                    className={fieldClass}
+                  />
                 </div>
                 <div className="min-w-0">
                   <label className={labelClass} htmlFor="vehicle-range">{copy.labelRange}</label>
-                  <input id="vehicle-range" name="evRangeKm" type="number" min={0} max={2000} defaultValue={editor?.evRangeKm ?? ""} className={fieldClass} />
+                  <input
+                    id="vehicle-range"
+                    name="evRangeKm"
+                    type="number"
+                    min={0}
+                    max={2000}
+                    placeholder={activeTemplate ? String(activeTemplate.rangeKm) : "450"}
+                    defaultValue={editor?.evRangeKm ?? ""}
+                    className={fieldClass}
+                  />
                 </div>
               </div>
-              <div className="grid min-w-0 grid-cols-1 items-start gap-4 sm:grid-cols-3">
-                <div className="min-w-0">
-                  <label className={labelClass} htmlFor="vehicle-rate-weekday">{copy.labelRateWeekday}</label>
-                  <input id="vehicle-rate-weekday" name="rateWeekday" inputMode="decimal" placeholder="165.00" defaultValue={editor && shownRate(rateKey(editor), "weekday", editor.rateWeekday) != null ? shownRate(rateKey(editor), "weekday", editor.rateWeekday)! / 100 : ""} className={fieldClass} />
-                  {editor && corporateRate(rateKey(editor), "weekday", copy) ? <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{corporateRate(rateKey(editor), "weekday", copy)}</p> : null}
-                </div>
-                <div className="min-w-0">
-                  <label className={labelClass} htmlFor="vehicle-rate-saturday">{copy.labelRateSaturday}</label>
-                  <input id="vehicle-rate-saturday" name="rateSaturday" inputMode="decimal" placeholder="185.00" defaultValue={editor ? (shownRate(rateKey(editor), "saturday", editor.rateSaturday) == null ? "" : shownRate(rateKey(editor), "saturday", editor.rateSaturday)! / 100) : ""} className={fieldClass} />
-                  {editor && corporateRate(rateKey(editor), "saturday", copy) ? <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{corporateRate(rateKey(editor), "saturday", copy)}</p> : null}
-                  <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{copy.rateHint}</p>
-                </div>
-                <div className="min-w-0">
-                  <label className={labelClass} htmlFor="vehicle-rate-sunday">{copy.labelRateSunday}</label>
-                  <input id="vehicle-rate-sunday" name="rateSunday" inputMode="decimal" placeholder="195.00" defaultValue={editor ? (shownRate(rateKey(editor), "sunday", editor.rateSunday) == null ? "" : shownRate(rateKey(editor), "sunday", editor.rateSunday)! / 100) : ""} className={fieldClass} />
-                  {editor && corporateRate(rateKey(editor), "sunday", copy) ? <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{corporateRate(rateKey(editor), "sunday", copy)}</p> : null}
-                  <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{copy.rateHint}</p>
+
+              <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/60 p-3.5">
+                <p className="m-0 text-xs font-semibold text-zinc-900">Standard rates (€/hr)</p>
+                <div className="grid min-w-0 grid-cols-1 items-start gap-4 sm:grid-cols-3">
+                  <div className="min-w-0">
+                    <label className={labelClass} htmlFor="vehicle-rate-weekday">{copy.labelRateWeekday}</label>
+                    <input
+                      id="vehicle-rate-weekday"
+                      name="rateWeekday"
+                      inputMode="decimal"
+                      placeholder={pdfRates.public.weekday}
+                      defaultValue={editor?.rateWeekday != null ? (editor.rateWeekday / 100).toFixed(2) : ""}
+                      className={fieldClass}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className={labelClass} htmlFor="vehicle-rate-saturday">{copy.labelRateSaturday}</label>
+                    <input
+                      id="vehicle-rate-saturday"
+                      name="rateSaturday"
+                      inputMode="decimal"
+                      placeholder={pdfRates.public.saturday}
+                      defaultValue={editor?.rateSaturday != null ? (editor.rateSaturday / 100).toFixed(2) : ""}
+                      className={fieldClass}
+                    />
+                    <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{copy.rateHint}</p>
+                  </div>
+                  <div className="min-w-0">
+                    <label className={labelClass} htmlFor="vehicle-rate-sunday">{copy.labelRateSunday}</label>
+                    <input
+                      id="vehicle-rate-sunday"
+                      name="rateSunday"
+                      inputMode="decimal"
+                      placeholder={pdfRates.public.sunday}
+                      defaultValue={editor?.rateSunday != null ? (editor.rateSunday / 100).toFixed(2) : ""}
+                      className={fieldClass}
+                    />
+                    <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{copy.rateHint}</p>
+                  </div>
                 </div>
               </div>
+
+              <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/60 p-3.5">
+                <p className="m-0 text-xs font-semibold text-zinc-900">Corporate rates (€/hr)</p>
+                <div className="grid min-w-0 grid-cols-1 items-start gap-4 sm:grid-cols-3">
+                  <div className="min-w-0">
+                    <label className={labelClass} htmlFor="vehicle-corp-rate-weekday">{copy.labelRateWeekday}</label>
+                    <input
+                      id="vehicle-corp-rate-weekday"
+                      name="corpRateWeekday"
+                      inputMode="decimal"
+                      placeholder={pdfRates.corporate.weekday}
+                      defaultValue={editor?.corpRateWeekday != null ? (editor.corpRateWeekday / 100).toFixed(2) : ""}
+                      className={fieldClass}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className={labelClass} htmlFor="vehicle-corp-rate-saturday">{copy.labelRateSaturday}</label>
+                    <input
+                      id="vehicle-corp-rate-saturday"
+                      name="corpRateSaturday"
+                      inputMode="decimal"
+                      placeholder={pdfRates.corporate.saturday}
+                      defaultValue={editor?.corpRateSaturday != null ? (editor.corpRateSaturday / 100).toFixed(2) : ""}
+                      className={fieldClass}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className={labelClass} htmlFor="vehicle-corp-rate-sunday">{copy.labelRateSunday}</label>
+                    <input
+                      id="vehicle-corp-rate-sunday"
+                      name="corpRateSunday"
+                      inputMode="decimal"
+                      placeholder={pdfRates.corporate.sunday}
+                      defaultValue={editor?.corpRateSunday != null ? (editor.corpRateSunday / 100).toFixed(2) : ""}
+                      className={fieldClass}
+                    />
+                  </div>
+                </div>
+              </div>
+
               <PhotographField
                 label={copy.labelImages}
                 hint={copy.imagesHint}
@@ -1019,6 +1548,7 @@ export function FleetComplianceSentinel({
                       pushToast(result.bookingsThatDay ? interpolate(copy.serviceBookingsThatDay, { count: result.bookingsThatDay }) : copy.serviceSaved, !result.bookingsThatDay);
                       setView("apk");
                       refreshOnce(router);
+                      router.refresh();
                     });
                   }}
                   className="bg-black hover:bg-zinc-800 text-white font-semibold px-5 py-2 rounded-xl cursor-pointer disabled:opacity-50"

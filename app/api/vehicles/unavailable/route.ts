@@ -16,5 +16,5 @@ export async function GET() {
   } catch (error) {
     console.error("Failed to read vehicle availability:", error);
   }
-  return NextResponse.json({ unavailable }, { headers: { "Cache-Control": "private, max-age=30" } });
+  return NextResponse.json({ unavailable }, { headers: { "Cache-Control": "private, no-cache, no-store, must-revalidate" } });
 }

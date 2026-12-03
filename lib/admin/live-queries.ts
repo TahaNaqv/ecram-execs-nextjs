@@ -2,10 +2,10 @@ import "server-only";
 import { and, asc, count, desc, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { cache } from "react";
 import { bookingEuros } from "@/lib/admin/queries";
-import { bookingTotalEuros } from "@/lib/pricing/rates";
+import { bookingTotalEuros, RATE_OVERRIDES_KEY, type RateOverrides } from "@/lib/pricing/rates";
 import { requireAdmin } from "@/lib/auth/session";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
-import { vehicleByKey } from "@/lib/fleet/vehicles";
+import { normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
 import { db, schema } from "@/lib/db";
 
 const { vehicles: v, quoteRequests: q, drivers: d, requestEvents: ev, adminUsers, corporateContacts: c } = schema;
@@ -225,6 +225,9 @@ export type VehicleRow = {
   rateWeekday: number | null;
   rateSaturday: number | null;
   rateSunday: number | null;
+  corpRateWeekday?: number | null;
+  corpRateSaturday?: number | null;
+  corpRateSunday?: number | null;
   /** The printed model it was registered as (lib/fleet/vehicles.ts), or null for a car typed in by hand */
   modelKey: string | null;
   updatedAt: Date;
@@ -243,37 +246,61 @@ function asCalendarDate(value: string | Date | null): string | null {
 
 export const getAllVehicles = cache(async (): Promise<VehicleRow[]> => {
   await requireAdmin();
-  const rows = await db
-    .select({
-      id: v.id,
-      name: v.name,
-      vin: v.vin,
-      licensePlate: v.licensePlate,
-      color: v.color,
-      evRangeKm: v.evRangeKm,
-      batterySoC: v.batterySoC,
-      status: v.status,
-      apkExpiry: v.apkExpiry,
-      insuranceExpiry: v.insuranceExpiry,
-      iltPermitStatus: v.iltPermitStatus,
-      images: v.images,
-      seats: v.seats,
-      luggage: v.luggage,
-      rateWeekday: v.rateWeekday,
-      rateSaturday: v.rateSaturday,
-      rateSunday: v.rateSunday,
-      modelKey: v.modelKey,
-      updatedAt: v.updatedAt,
-    })
-    .from(v)
-    .orderBy(asc(v.name));
+  const [rows, settingRows] = await Promise.all([
+    db
+      .select({
+        id: v.id,
+        name: v.name,
+        vin: v.vin,
+        licensePlate: v.licensePlate,
+        color: v.color,
+        evRangeKm: v.evRangeKm,
+        batterySoC: v.batterySoC,
+        status: v.status,
+        apkExpiry: v.apkExpiry,
+        insuranceExpiry: v.insuranceExpiry,
+        iltPermitStatus: v.iltPermitStatus,
+        images: v.images,
+        seats: v.seats,
+        luggage: v.luggage,
+        rateWeekday: v.rateWeekday,
+        rateSaturday: v.rateSaturday,
+        rateSunday: v.rateSunday,
+        modelKey: v.modelKey,
+        updatedAt: v.updatedAt,
+      })
+      .from(v)
+      .orderBy(asc(v.name)),
+    db
+      .select({ value: schema.appSettings.value })
+      .from(schema.appSettings)
+      .where(eq(schema.appSettings.key, RATE_OVERRIDES_KEY))
+      .limit(1)
+      .catch(() => [] as { value: unknown }[]),
+  ]);
 
-  return rows.map((row) => ({
-    ...row,
-    images: row.images ?? [],
-    apkExpiry: asCalendarDate(row.apkExpiry),
-    insuranceExpiry: asCalendarDate(row.insuranceExpiry),
-  }));
+  const overrides =
+    settingRows[0]?.value && typeof settingRows[0].value === "object"
+      ? (settingRows[0].value as RateOverrides)
+      : {};
+
+  return rows.map((row) => {
+    const ovKey = normalizeVehicleKey(row.modelKey ?? row.id) ?? row.id;
+    const pubOv = overrides[ovKey]?.public;
+    const corpOv = overrides[ovKey]?.corporate;
+    return {
+      ...row,
+      images: row.images ?? [],
+      apkExpiry: asCalendarDate(row.apkExpiry),
+      insuranceExpiry: asCalendarDate(row.insuranceExpiry),
+      rateWeekday: row.rateWeekday ?? pubOv?.weekday ?? null,
+      rateSaturday: row.rateSaturday ?? pubOv?.saturday ?? null,
+      rateSunday: row.rateSunday ?? pubOv?.sunday ?? null,
+      corpRateWeekday: corpOv?.weekday ?? null,
+      corpRateSaturday: corpOv?.saturday ?? null,
+      corpRateSunday: corpOv?.sunday ?? null,
+    };
+  });
 });
 
 export type VehicleServiceRow = { id: string; vehicleId: string; vehicleName: string; serviceType: string; serviceDate: string; notes: string | null };

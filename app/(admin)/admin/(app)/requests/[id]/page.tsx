@@ -154,7 +154,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     events: Array<{ id: string; event: string; params: Record<string, string | number | null>; createdAt: Date; by: string | null }> 
   };
   const totalCents = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
-  const [chatId, invoiceOpen, paidOnline, linked, conflict, paidSoFar, trailerGaps] = await Promise.all([
+  const [chatId, invoiceOpen, paidOnline, linked, conflict, paidSoFar, trailerGaps, cpCharges] = await Promise.all([
     chatForRequest(r.id),
     invoiceBlocksDelete(r.id),
     paymentBlocksDelete(r.id),
@@ -163,7 +163,28 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     payState(r, totalCents),
     // Trailer bookings: a linked driver without BE / Code 96 (the client, 28 Nov 2026)
     r.status === "cancelled" || r.status === "completed" ? Promise.resolve([] as string[]) : trailerLicenceGaps(r, parseInstant(r.pickupAt)),
+    chargesFor(r.id),
   ]);
+  const activeCpCharges = cpCharges.filter((c) => c.status === "active");
+  const initialCloseProtection = activeCpCharges.map((c) => {
+    const { netCents } = vatSplit(c.amountCents, c.vatBasisPoints);
+    return {
+      id: c.id,
+      description: c.description,
+      amountExclVat: netCents / 100,
+      vatRate: c.vatBasisPoints / 10_000,
+      billing: c.billing,
+      invoiceSent: Boolean(c.invoiceNumber),
+    };
+  });
+  const separateCpCents = activeCpCharges.filter((c) => c.billing === "separate").reduce((s, c) => s + c.amountCents, 0);
+  const baseTotalEuros = bookingTotalEuros(r);
+  const combinedTotalEuros =
+    baseTotalEuros != null
+      ? (Number(baseTotalEuros) + separateCpCents / 100).toFixed(2)
+      : activeCpCharges.length > 0
+        ? (activeCpCharges.reduce((s, c) => s + c.amountCents, 0) / 100).toFixed(2)
+        : null;
   const deleteBlocked = invoiceOpen || paidOnline;
   // Who protects the guests: restricted like the security notes (28 Nov 2026)
   const protectionCompanies = can(admin.role, admin.permissions, "approve")
@@ -349,13 +370,14 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           routeLine={routeLine}
           addOns={extrasLine(d.addOns, r.extras)}
           addOnNames={d.addOns}
+          initialCloseProtection={initialCloseProtection}
           bookingLink={
             r.corporateContactId
               ? `${process.env.SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", r.locale)}?ref=${encodeURIComponent(r.reference)}`
               : guestUrl(r, r.locale)
           }
         >
-          {!isBespoke(r) && <RateCardPrice price={price} finalEuros={bookingTotalEuros(r)} copy={rd} names={d.addOns} />}
+          {!isBespoke(r) && <RateCardPrice price={price} finalEuros={combinedTotalEuros} cpCharges={activeCpCharges} copy={rd} names={d.addOns} />}
           <div className="border-t border-zinc-100 px-5 py-4">
             <UpdateForm
               id={r.id}
@@ -406,7 +428,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
               <div className="mt-4 flex flex-col gap-2 border-t border-zinc-100 pt-4">
                 <p className="m-0 text-sm font-medium text-zinc-950">Close protection charge</p>
                 <Suspense fallback={<Skeleton className="h-24" />}>
-                  <CloseProtectionSection requestId={r.id} pickupAt={r.pickupAt} confirmed={r.status === "confirmed" || r.status === "completed"} />
+                  <CloseProtectionSection requestId={r.id} pickupAt={r.pickupAt} confirmed={r.status === "confirmed" || r.status === "completed"} initialCharges={cpCharges} />
                 </Suspense>
               </div>
             ) : r.closeProtection ? (
@@ -552,7 +574,19 @@ const canEditCars = (r: QuoteRequest) => !isBespoke(r) && (r.status === "new" ||
 /** A stored price's add-on lines (an older or odd record may hold something else) */
 const extrasOf = (price: Price) => (Array.isArray(price.extras) ? price.extras : []).filter((e) => e && typeof e === "object");
 
-function RateCardPrice({ price, finalEuros, copy: rd, names }: { price: Price | null; finalEuros: string | null; copy: Awaited<ReturnType<typeof adminDictionary>>["admin"]["requestDetail"]; names: ExtraNames }) {
+function RateCardPrice({
+  price,
+  finalEuros,
+  cpCharges = [],
+  copy: rd,
+  names,
+}: {
+  price: Price | null;
+  finalEuros: string | null;
+  cpCharges?: Awaited<ReturnType<typeof chargesFor>>;
+  copy: Awaited<ReturnType<typeof adminDictionary>>["admin"]["requestDetail"];
+  names: ExtraNames;
+}) {
   const euro = (cents: number) => formatEuro(cents / 100);
   const days = { weekday: rd.rateCardWeekday, saturday: rd.rateCardSaturday, sunday: rd.rateCardSunday };
   const line = (label: React.ReactNode, value: string, strong = false) => (
@@ -594,6 +628,20 @@ function RateCardPrice({ price, finalEuros, copy: rd, names }: { price: Price | 
             {line(rd.rateCardFee, euro(price.fee))}
             {vatByRate(price).high ? line(hasHighRateExtras(price) ? rd.rateCardVatHigh : rd.rateCardFeeVat, euro(vatByRate(price).high)) : null}
           </div>
+          {cpCharges.length > 0 && (
+            <div className="mt-1 border-t border-zinc-100 pt-1">
+              {cpCharges.map((charge) => {
+                const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
+                const ratePct = Math.round(charge.vatBasisPoints / 100);
+                return (
+                  <div key={charge.id}>
+                    {line(`${charge.description} (excl. VAT)`, euro(netCents))}
+                    {line(`${charge.description} (${ratePct}% VAT)`, euro(vatCents))}
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {line(rd.rateCardTotal, finalEuros != null ? formatEuro(finalEuros) : euro(price.total), true)}
         </div>
       )}
@@ -602,8 +650,18 @@ function RateCardPrice({ price, finalEuros, copy: rd, names }: { price: Price | 
 }
 
 /** The close-protection charges of one booking (lib/admin/charges.ts), for the team's panel. */
-async function CloseProtectionSection({ requestId, pickupAt, confirmed }: { requestId: string; pickupAt: string | null; confirmed: boolean }) {
-  const charges = await chargesFor(requestId);
+async function CloseProtectionSection({
+  requestId,
+  pickupAt,
+  confirmed,
+  initialCharges,
+}: {
+  requestId: string;
+  pickupAt: string | null;
+  confirmed: boolean;
+  initialCharges?: Awaited<ReturnType<typeof chargesFor>>;
+}) {
+  const charges = initialCharges ?? (await chargesFor(requestId));
   const rideSoon = !pickupAt || daysBetween(amsterdamToday(), rideDay(pickupAt)) <= BALANCE_DAYS_BEFORE;
   return (
     <CloseProtectionCharges

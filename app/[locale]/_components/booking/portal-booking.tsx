@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useActionState, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DateTimeCopy } from "@/components/date-time-field";
 import type { Locale } from "@/lib/i18n/config";
+import type { RateOverrides } from "@/lib/pricing/rates";
 import { createBooking } from "@/lib/corporate/portal-actions";
 import type { PortalState } from "@/lib/corporate/portal-state";
 import { BookingFlow, clearBookingDraft, type DetailDefaults, type OfferedVehicle } from "./booking-flow";
@@ -43,6 +44,7 @@ export function PortalBooking({
   fleetDict,
   vehicleAdvise,
   vehicles,
+  rateOverrides,
   booker,
   defaultPhone,
   initialTrip,
@@ -67,6 +69,7 @@ export function PortalBooking({
   fleetDict: FleetDictionary;
   vehicleAdvise: string;
   vehicles: OfferedVehicle[];
+  rateOverrides?: RateOverrides;
   booker: { name: string; email: string; companyName?: string | null };
   defaultPhone?: { country: string; number: string };
   initialTrip: Trip;
@@ -128,9 +131,18 @@ export function PortalBooking({
     } catch {
       // the redirect still happens; only a later return to this tab can repeat it
     }
-    // Mollie's page for the payment at booking is another site: a full navigation
-    if (/^https?:\/\//.test(href)) window.location.assign(href);
-    else router.push(href);
+    // Open Mollie in a new tab only and keep the current tab on the live booking confirmation view.
+    let target = href;
+    if (state.payUrl) {
+      let opened: Window | null = null;
+      try {
+        opened = window.open(state.payUrl, "_blank");
+      } catch {
+        opened = null;
+      }
+      if (!opened) target = `${href}${href.includes("?") ? "&" : "?"}pay=blocked`;
+    }
+    router.push(target);
   }, [state, router]);
   const sent = state.status === "sent" && !stale;
   const send = (data: FormData) => {
@@ -155,6 +167,7 @@ export function PortalBooking({
         fleetDict={fleetDict}
         vehicleAdvise={vehicleAdvise}
         vehicles={vehicles}
+        rateOverrides={rateOverrides}
         initialTrip={initialTrip}
         initialStep="journey"
         result={{

@@ -91,7 +91,6 @@ export async function moneybirdPaidCents(requestId: string): Promise<number> {
  * refresh cannot wipe the receipt Financials sums.
  */
 export async function bookingReceivedCents(requestId: string, mode?: "test" | "live"): Promise<number> {
-  // With Mollie off nothing is taken by card, so leftover test-mode rows never count as money received
   const resolved = mode ?? mollieConfig()?.mode ?? "live";
   const [mbPaid, molliePaid] = await Promise.all([moneybirdPaidCents(requestId), paidNet(requestId, resolved)]);
   return Math.max(mbPaid, molliePaid);
@@ -108,7 +107,6 @@ export async function amountDue(requestId: string): Promise<number> {
   if (!r || !payable(r.status)) return 0;
   const open = await invoiceOpenCents(requestId);
   if (open != null) {
-    // Paid online but not yet in Moneybird: already counted, or the invoice would be paid twice
     const pending = recordingOn() ? await paidNet(requestId, config.mode, { unrecordedOnly: true }) : await paidNet(requestId, config.mode);
     return Math.max(0, open - pending);
   }
@@ -127,6 +125,34 @@ function fromMollie(m: MolliePayment): Partial<Payment> {
     chargedBackCents: centsOf(m.amountChargedBack),
     paidAt: m.paidAt ? new Date(m.paidAt) : null,
   };
+}
+
+/** Records a "paid" / "balance_charged" event once per payment row so retries/restarts never duplicate history. */
+async function recordPaidEventOnce(row: Payment, method: string | null): Promise<void> {
+  if (!row.requestId) return;
+  const eventName = row.purpose === "balance" ? "balance_charged" : "paid";
+  const existing = await db
+    .select({ id: schema.requestEvents.id, params: schema.requestEvents.params })
+    .from(schema.requestEvents)
+    .where(and(eq(schema.requestEvents.requestId, row.requestId), eq(schema.requestEvents.event, eventName)));
+
+  const alreadyRecorded = existing.some((ev) => {
+    const params = ev.params as Record<string, unknown> | null;
+    return params?.paymentRowId === row.id || (row.mollieId && params?.mollieId === row.mollieId);
+  });
+
+  if (!alreadyRecorded) {
+    await db.insert(schema.requestEvents).values({
+      requestId: row.requestId,
+      event: eventName,
+      params: {
+        paymentRowId: row.id,
+        ...(row.mollieId ? { mollieId: row.mollieId } : {}),
+        amount: (row.amountCents / 100).toFixed(2),
+        ...(method ? { method } : {}),
+      },
+    });
+  }
 }
 
 /** Asks Mollie for the payment again; on a fresh "paid", logs it, tells the team and the customer, and records it in Moneybird. */
@@ -148,7 +174,6 @@ export async function refreshPayment(id: string): Promise<{ status: string } | n
       await save(row.id, { lastError: describe(err) });
       throw err;
     }
-    // Only a payment that is the one we opened is taken into account
     if (centsOf(m.amount) !== row.amountCents || (row.requestId && m.metadata?.requestId !== row.requestId) || m.mode !== row.mode) {
       await save(row.id, { lastError: "mismatch: Mollie's payment does not match this booking" });
       return { status: statusOut };
@@ -158,59 +183,81 @@ export async function refreshPayment(id: string): Promise<{ status: string } | n
     statusOut = m.status;
     await save(row.id, { ...fromMollie(m), lastError: null });
   } finally {
-    // Always drop the lease so return/status polls never wait out a multi-minute TTL
     await dropLease(id).catch(() => undefined);
   }
 
   if (!m) return { status: statusOut };
 
-  // Sync booking paymentStatus first so the customer's page unblocks even if mail/Moneybird is slow
   if (row.requestId) {
     await syncBookingPaymentStatus(row.requestId).catch((err) =>
       console.error(`[mollie] payment status for ${row.requestId} failed:`, describe(err)),
     );
   }
 
-  // Notifications and ledger work outside the lease; emails must not stall return/status checks
-  void (async () => {
-    try {
-      if (chargedBackDelta > 0 && row.requestId) {
-        await db.insert(schema.requestEvents).values({ requestId: row.requestId, event: "charged_back", params: { amount: (chargedBackDelta / 100).toFixed(2) } });
-        const r = await booking(row.requestId);
-        if (r) await notifyTeamChargeback(r, chargedBackDelta).catch(() => null);
-      }
-      if (nowPaid && row.requestId) {
-        await db.insert(schema.requestEvents).values({
-          requestId: row.requestId,
-          event: row.purpose === "balance" ? "balance_charged" : "paid",
-          params: { amount: (row.amountCents / 100).toFixed(2), method: m.method ?? undefined },
-        });
-        if (row.purpose === "upfront") {
-          await saveCard(row.requestId, m).catch((err) => console.error(`[mollie] saving the card for ${row.reference} failed:`, describe(err)));
-        }
-        const r = await booking(row.requestId);
-        if (r) {
-          const jobs: Promise<unknown>[] = [emailPaymentReceived(r, row.amountCents)];
-          if (row.purpose !== "upfront") jobs.push(notifyTeamPaid(r, row.amountCents, m.method));
-          await Promise.allSettled(jobs);
-        }
-      }
-      if (
-        row.purpose === "balance" &&
-        row.requestId &&
-        ["failed", "canceled", "expired"].includes(m.status) &&
-        !(["failed", "canceled", "expired"] as string[]).includes(row.status)
-      ) {
-        await onBalanceFailed(row.requestId, row.amountCents, m.details?.failureMessage ?? m.details?.failureReason ?? null).catch((err) =>
-          console.error(`[mollie] telling about the failed balance of ${row.reference} failed:`, describe(err)),
+  // Await post-payment work so server restarts/terminations after payment confirmation do not drop history or emails
+  try {
+    if (chargedBackDelta > 0 && row.requestId) {
+      await db.insert(schema.requestEvents).values({
+        requestId: row.requestId,
+        event: "charged_back",
+        params: { amount: (chargedBackDelta / 100).toFixed(2) },
+      });
+      const r = await booking(row.requestId);
+      if (r) await notifyTeamChargeback(r, chargedBackDelta).catch((err) => console.error("[mollie] chargeback alert failed:", describe(err)));
+    }
+
+    if (nowPaid && row.requestId) {
+      await recordPaidEventOnce(row, m.method ?? null);
+
+      if (row.purpose === "upfront") {
+        await saveCard(row.requestId, m).catch((err) =>
+          console.error(`[mollie] saving the card for ${row.reference} failed:`, describe(err)),
         );
       }
-      if (m.status === "paid" && row.requestId) await recordInBooks(row.id);
-      await refreshRefunds(row.id);
-    } catch (err) {
-      console.error(`[mollie] post-refresh work for ${row.reference} failed:`, describe(err));
+
+      const r = await booking(row.requestId);
+      if (r) {
+        const jobs: Promise<unknown>[] = [
+          emailPaymentReceived(r, row.amountCents, row.id).catch((err) => {
+            console.error(`[mollie] receipt email for ${r.reference} failed:`, describe(err));
+            throw err;
+          }),
+        ];
+        if (row.purpose !== "upfront") {
+          jobs.push(
+            notifyTeamPaid(r, row.amountCents, m.method).catch((err) => {
+              console.error(`[mollie] team paid notify for ${r.reference} failed:`, describe(err));
+              throw err;
+            }),
+          );
+        }
+        const outcomes = await Promise.allSettled(jobs);
+        const failed = outcomes.filter((o): o is PromiseRejectedResult => o.status === "rejected");
+        if (failed.length > 0) {
+          throw failed[0].reason;
+        }
+      }
     }
-  })();
+
+    if (
+      row.purpose === "balance" &&
+      row.requestId &&
+      ["failed", "canceled", "expired"].includes(m.status) &&
+      !(["failed", "canceled", "expired"] as string[]).includes(row.status)
+    ) {
+      await onBalanceFailed(row.requestId, row.amountCents, m.details?.failureMessage ?? m.details?.failureReason ?? null).catch((err) =>
+        console.error(`[mollie] telling about the failed balance of ${row.reference} failed:`, describe(err)),
+      );
+    }
+
+    if (m.status === "paid" && row.requestId) {
+      await recordInBooks(row.id);
+    }
+    await refreshRefunds(row.id);
+  } catch (err) {
+    console.error(`[mollie] post-refresh work for ${row.reference} failed:`, describe(err));
+    throw err;
+  }
 
   return { status: statusOut };
 }
@@ -254,15 +301,12 @@ async function recordInBooks(id: string): Promise<void> {
   } else if (outcome === "failed") {
     await save(row.id, { lastError: "Could not record the payment in Moneybird" });
   } else if (outcome === "no_invoice") {
-    // Invoice not sent yet (e.g. paid at booking before confirmation): flushPayments / the sweep retries.
     console.info(`[mollie] ${row.reference}: Moneybird invoice not ready yet; payment will be recorded when the invoice is sent`);
   }
 }
 
-/** What one payment at Mollie is asked for, and for whom. */
 type Ask = { purpose: "upfront" | "balance" | "pay"; first: boolean; customerId?: string | null };
 
-/** Mollie's webhook must be a public address. A localhost SITE_URL is ignored when this request is on the deployed host. */
 async function notifyOrigin(): Promise<string | null> {
   const configured = webhookOrigin();
   if (configured) return configured;
@@ -270,7 +314,6 @@ async function notifyOrigin(): Promise<string | null> {
   return origin && !isLoopbackOrigin(origin) ? origin : null;
 }
 
-/** Makes the payment at Mollie (again, with the same key, for a row whose answer was lost: Mollie answers the same). */
 async function createAtMollie(row: Payment, r: Booking, returnUrl: string, ask: Ask): Promise<MolliePayment> {
   const origin = await notifyOrigin();
   return mollie<MolliePayment>(
@@ -283,14 +326,12 @@ async function createAtMollie(row: Payment, r: Booking, returnUrl: string, ask: 
       ...(origin ? { webhookUrl: `${origin}/api/mollie/webhook` } : {}),
       metadata: { requestId: r.id },
       locale: r.locale === "nl" ? "nl_NL" : "en_GB",
-      // The first payment saves the card (a mandate) for the balance, so it is a card payment (the client, 15 Nov 2026)
       ...(ask.first && ask.customerId ? { customerId: ask.customerId, sequenceType: "first", method: "creditcard" } : {}),
     },
     row.id,
   );
 }
 
-/** The booking's customer at Mollie (made once, in the key's mode): the card saved by the first payment belongs to it. */
 async function ensureCustomer(r: Booking): Promise<string> {
   const config = mollieConfig()!;
   if (r.mollieCustomerId && r.mollieMode === config.mode) return r.mollieCustomerId;
@@ -310,15 +351,6 @@ async function ensureCustomer(r: Booking): Promise<string> {
 export type Due = { cents: number; purpose: "upfront" | "pay"; first: boolean };
 const NOTHING: Due = { cents: 0, purpose: "pay", first: false };
 
-/**
- * What the customer can pay now on the booking's page, and how:
- * - nothing is due until the booking is confirmed: the fee (six months or more, or after a person confirms a later ride) or the full amount (within 30 days, after a person confirms);
- * - a booking made before the client's rules of 15 Nov 2026 (no plan): everything still due, once it is approved;
- * - a corporate booking with 7, 14 or 30 day terms does not have its balance taken from the card;
- * - approved, plan C, or from the balance date on (a failed or capped charge, a raised price): what is still due;
- * - otherwise (approved, the balance not yet due): nothing, the card is charged by itself.
- * Throws when Moneybird cannot be asked what is open.
- */
 export async function dueNow(requestId: string): Promise<Due> {
   const config = mollieConfig();
   if (!config) return NOTHING;
@@ -339,11 +371,6 @@ export async function dueNow(requestId: string): Promise<Due> {
   return NOTHING;
 }
 
-/**
- * The customer agreed (the terms tick at booking, or on the booking's page): to the terms, the non-refundable service fee,
- * and the card being charged for the rest 30 days before the ride. The total they saw is kept: nothing above it is ever
- * charged by itself.
- */
 export async function recordConsent(requestId: string, ipHash: string | null): Promise<void> {
   const r = await booking(requestId);
   if (!r) return;
@@ -354,12 +381,6 @@ export async function recordConsent(requestId: string, ipHash: string | null): P
     .where(eq(schema.quoteRequests.id, requestId));
 }
 
-/**
- * Starts (or picks up) the booking's payment and says where to send the customer. `returnUrl` is the booking's own page,
- * which shows the result when they come back (built by the caller, which has checked who they are). A payment that saves
- * the card is only started once the customer has agreed to it (`consentedAt`). An existing open checkout URL is returned
- * immediately — no Mollie GET, Moneybird, or new payment — so the payment tab can redirect without hanging.
- */
 export async function startPayment(requestId: string, returnUrl: string): Promise<StartResult> {
   const config = mollieConfig();
   if (!config) return { status: "off" };
@@ -373,9 +394,7 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
     .where(and(eq(p.requestId, requestId), eq(p.mode, config.mode), inArray(p.status, [...IN_PROGRESS])))
     .limit(1);
   if (current) {
-    // The balance being charged to the card: it settles first (the sweep finishes it)
     if (current.purpose === "balance") return { status: "in_progress" };
-    // Fast path: reuse or re-fetch an open checkout — never wait on Moneybird / email side-effects here
     if (current.status === "open" && current.mollieId) {
       const reused = safeCheckoutUrl(current.checkoutUrl, site);
       if (reused) return { status: "redirect", url: reused };
@@ -384,7 +403,6 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
         const url = safeCheckoutUrl(m._links?.checkout?.href, site);
         await save(current.id, { ...fromMollie(m), lastError: null });
         if (m.status === "open" && url) return { status: "redirect", url };
-        // Checkout link gone (expired) while still open: cancel so a fresh Pay click can open Mollie again
         if (m.status === "open" && !url) {
           try {
             const canceled = await mollie<MolliePayment>("DELETE", `payments/${encodeURIComponent(current.mollieId)}`);
@@ -395,11 +413,9 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
         }
       } catch (err) {
         console.error(`[mollie] checkout lookup for ${r.reference} failed:`, describe(err));
-        // Mark aside so a new payment can be created below
         await save(current.id, { status: "canceled", lastError: describe(err) });
       }
     } else if (current.status === "creating" && !current.mollieId) {
-      // Made again with the same key: Mollie hands back the payment it may already have made
       const row = await lease(current.id);
       if (!row) return { status: "in_progress" };
       try {
@@ -416,20 +432,17 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
         await dropLease(row.id).catch(() => undefined);
       }
     } else if (current.status === "pending" || current.status === "authorized") {
-      // Card flow in progress — do not start a second payment
       return { status: "in_progress" };
     }
   }
 
   let due: Due;
   try {
-    // Bound Moneybird lookups so Pay never sits on "Opening the payment page…" forever
     due = await Promise.race([
       dueNow(requestId),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Payment amount lookup timed out")), 8_000)),
     ]);
   } catch (err) {
-    // Moneybird cannot be asked what is open: no payment now, rather than a wrong amount
     return { status: "failed", error: describe(err) };
   }
   if (due.cents <= 0) return { status: "nothing_due" };
@@ -448,7 +461,6 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
     const url = safeCheckoutUrl(m._links?.checkout?.href, site);
     return url ? { status: "redirect", url } : { status: "failed", error: "no checkout link" };
   } catch (err) {
-    // Nothing was made at Mollie (or it cannot be reached): the row steps aside, so the next click can try again
     const error = describe(err);
     console.error(`[mollie] payment for ${r.reference} failed:`, error);
     await save(row.id, { status: "failed", lastError: error });
@@ -460,11 +472,6 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
 
 export type ChargeResult = { status: "charged" | "pending" | "failed" | "busy" | "no_card" | "nothing"; reason?: string };
 
-/**
- * Charges the balance to the card saved at booking (a Mollie "recurring" payment: no checkout, the customer is not there).
- * Our row is made first and is Mollie's Idempotency-Key, as Mollie asks for these charges, so a retry never charges twice.
- * The result comes back like any payment (refreshPayment): paid, or failed, which tells the customer and the team once.
- */
 export async function chargeBalance(requestId: string, amount: () => Promise<number>): Promise<ChargeResult> {
   const config = mollieConfig();
   if (!config) return { status: "failed", reason: "off" };
@@ -476,23 +483,17 @@ export async function chargeBalance(requestId: string, amount: () => Promise<num
     if (r.mollieMandateId) {
       mandate = await mollie<MollieMandate>("GET", `customers/${customer}/mandates/${encodeURIComponent(r.mollieMandateId)}`);
     } else {
-      // The card was not kept when the first payment came in (Mollie could not be asked then): look it up now
       const list = await mollie<{ _embedded?: { mandates?: MollieMandate[] } }>("GET", `customers/${customer}/mandates`);
       mandate = (list._embedded?.mandates ?? []).find((x) => x.status === "valid" && x.method === "creditcard") ?? null;
       if (mandate) await db.update(schema.quoteRequests).set({ mollieMandateId: mandate.id }).where(eq(schema.quoteRequests.id, requestId));
     }
   } catch (err) {
-    // Only Mollie saying it is not there means there is no card; anything else (down, slow) is asked again next time
     if (err instanceof MollieError && (err.status === 404 || err.status === 410)) mandate = null;
     else return { status: "busy", reason: describe(err) };
   }
-  // Just saved, Mollie may still be settling the card ("pending"; minutes in test mode): asked again next time, unless it
-  // has been so for two days past the balance date
   const due = balanceDueOn(r.paymentPlan, r.pickupAt);
   if (mandate?.status === "pending" && (!due || amsterdamDay() <= addDays(due, 2))) return { status: "busy", reason: "card still pending at Mollie" };
-  // A card that is no longer usable (revoked, or the bank refused it) is not charged
   if (!mandate || mandate.status !== "valid") return { status: "no_card" };
-  // Its label (Mastercard ••9399) is only given once the card is settled: kept for the admin and the emails
   if (!r.cardLabel && mandate.details?.cardLabel) {
     const label = [mandate.details.cardLabel, mandate.details.cardNumber ? `••${mandate.details.cardNumber.slice(-4)}` : null].filter(Boolean).join(" ");
     await db.update(schema.quoteRequests).set({ cardLabel: label }).where(eq(schema.quoteRequests.id, requestId));
@@ -510,10 +511,7 @@ export async function chargeBalance(requestId: string, amount: () => Promise<num
     .values({ requestId, reference: r.reference, mode: config.mode, purpose: "balance", status: "creating", amountCents: first, claimedAt: new Date() })
     .onConflictDoNothing()
     .returning();
-  // A payment of the customer's own is under way (the Pay button): it settles first
   if (!row) return { status: "busy" };
-  // Asked again now that this row holds the one open slot: a payment of the customer's own that came in meanwhile is
-  // counted, so the card is never charged for it a second time
   let cents: number;
   try {
     cents = Math.min(first, await amount());
@@ -529,7 +527,6 @@ export async function chargeBalance(requestId: string, amount: () => Promise<num
   return postBalance({ ...row, amountCents: cents }, { ...r, mollieMandateId: mandate.id });
 }
 
-/** Sends a balance row's charge to Mollie, with the row's id as the key (again, for a row whose answer was lost). */
 async function postBalance(row: Payment, r: Booking): Promise<ChargeResult> {
   const origin = webhookOrigin();
   let m: MolliePayment;
@@ -550,16 +547,12 @@ async function postBalance(row: Payment, r: Booking): Promise<ChargeResult> {
     );
   } catch (err) {
     const reason = describe(err);
-    // Refused by Mollie (a 4xx): nothing was charged. Anything else may have reached Mollie: the row stays for the sweep
-    // to ask again with the same key, never as a second charge
     const refused = err instanceof MollieError && err.status >= 400 && err.status < 500;
-    // Too many requests: nothing was made, and it may be asked again (the slot is freed, the caller tries next time)
     if (err instanceof MollieError && err.status === 429) {
       await release(row.id, { status: "canceled", lastError: reason });
       return { status: "busy", reason };
     }
     await release(row.id, refused ? { status: "failed", lastError: reason } : { lastError: reason });
-    // Refused outright: there is no payment at Mollie to report back, so the customer and the team are told here
     if (refused) await onBalanceFailed(r.id, row.amountCents, reason).catch(() => null);
     return refused ? { status: "failed", reason } : { status: "pending", reason };
   }
@@ -569,7 +562,6 @@ async function postBalance(row: Payment, r: Booking): Promise<ChargeResult> {
   return status === "paid" ? { status: "charged" } : ["failed", "canceled", "expired"].includes(status) ? { status: "failed" } : { status: "pending" };
 }
 
-/** After confirmation: charge the saved card for the fee or the full amount. With no card yet, the booking page offers Pay. */
 export async function collectConfirmedCharge(requestId: string): Promise<void> {
   let due: Due;
   try {
@@ -584,18 +576,8 @@ export async function collectConfirmedCharge(requestId: string): Promise<void> {
   console.error(`[mollie] confirmed charge for ${requestId}: ${result.status}${result.reason ? ` (${result.reason})` : ""}`);
 }
 
-/**
- * Synchronizes quoteRequests.paymentStatus with money actually received (Mollie and/or Moneybird).
- * Sets "PAID" only when received covers the booking total (never on create; never from booking Status alone).
- * A €12.50 service fee on its own is "PARTIAL". "UNPAID" when the latest Mollie attempt failed.
- * "OPEN" (pending) when nothing is received yet — including brand-new bookings.
- *
- * Receipts come from our payment rows and Moneybird unpaid balance — never from a query-string status
- * or the booking Status dropdown (fixed 24 Nov 2026 / 30 Nov 2026).
- */
 export async function syncBookingPaymentStatus(requestId: string): Promise<string> {
   const config = mollieConfig();
-  // With Mollie off, test-mode rows left from testing never make a booking look paid
   const mode = config?.mode ?? "live";
 
   let nextStatus: "PAID" | "PARTIAL" | "OPEN" | "UNPAID" = "OPEN";
@@ -608,11 +590,9 @@ export async function syncBookingPaymentStatus(requestId: string): Promise<strin
     .limit(1);
   const total = invoiceCents({ quotedAmount: bookingRow?.quotedAmount ?? null, priceEstimate: bookingRow?.priceEstimate ?? null }) ?? 0;
 
-  // Require a positive booking total and real receipts before PAID — zero-total / no-receipt must stay OPEN.
   if (paid > 0 && total > 0 && paid >= total) {
     nextStatus = "PAID";
   } else if (paid > 0) {
-    // The service fee (or any part of the price) is in, and the balance is still unpaid or scheduled.
     nextStatus = "PARTIAL";
   } else {
     const [latest] = await db
@@ -634,14 +614,9 @@ export async function syncBookingPaymentStatus(requestId: string): Promise<strin
     .set({ paymentStatus: nextStatus })
     .where(eq(schema.quoteRequests.id, requestId));
 
-  // The booking's status is left alone: Paid shows through paymentStatus (the PAID pill, the pipeline's Paid step, the
-  // customer's payment line). Moving the status itself would take a paid ride out of dispatch, upcoming trips, the
-  // customer's page and invoicing, which all follow "confirmed" (review of 2 Dec 2026).
-
   return nextStatus;
 }
 
-/** On the customer's return (?paid=1): asks Mollie about the booking's latest unfinished payment, so the page is right at once. */
 export async function refreshOnReturn(requestId: string): Promise<void> {
   const config = mollieConfig();
   if (!config) return;
@@ -663,7 +638,6 @@ export async function refreshOnReturn(requestId: string): Promise<void> {
     });
 
   let result = await tryRefresh();
-  // Contended with webhook/sweep: wait briefly for the other holder to finish writing, then retry once
   if (result === null) {
     await new Promise((resolve) => setTimeout(resolve, 250));
     result = await tryRefresh();
@@ -671,20 +645,15 @@ export async function refreshOnReturn(requestId: string): Promise<void> {
   if (result === null) {
     console.info(`[mollie] return check for ${requestId}: payment ${latest.id} still busy; syncing from stored status`);
   }
-  // refreshPayment already syncs when it ran; always sync when busy/failed so the page is never left waiting on a lease
   if (result == null) await syncBookingPaymentStatus(requestId);
 }
 
 export type PaymentSummary = {
-  /** What can be paid now, in cents. */
   due: number;
-  /** Paying it saves the card (the upfront payment): the customer agrees first. */
   first: boolean;
-  /** The latest payment: in progress, paid, or ended without paying. Null before the first. */
   latest: { status: string; amountCents: number; paidAt: Date | null } | null;
 };
 
-/** The open Mollie page for this booking, if the customer can still pay it. Paid bookings have none. */
 export async function openCheckoutFor(requestId: string): Promise<{ url: string | null; status: string | null }> {
   const config = mollieConfig();
   if (!config) return { url: null, status: null };
@@ -695,13 +664,10 @@ export async function openCheckoutFor(requestId: string): Promise<{ url: string 
     .orderBy(desc(p.createdAt))
     .limit(1);
   if (!latest) return { url: null, status: null };
-  // Only a payment still open has a Mollie page to go back to. A failed, expired or cancelled one has none: the page then
-  // offers the Pay button, which starts a new payment (24 Nov 2026)
   const url = latest.status === "open" ? safeCheckoutUrl(latest.checkoutUrl, await publicOrigin()) : null;
   return { url, status: latest.status };
 }
 
-/** What the customer's pages show about paying. */
 export async function paymentSummary(requestId: string): Promise<PaymentSummary | null> {
   const config = mollieConfig();
   if (!config) return null;
@@ -715,7 +681,6 @@ export async function paymentSummary(requestId: string): Promise<PaymentSummary 
   return { due: due.cents, first: due.first, latest: latest ?? null };
 }
 
-/** The booking's payments and their refunds, for the admin, newest first (every mode, marked). */
 export async function paymentsFor(requestId: string): Promise<(Payment & { refunds: Refund[] })[]> {
   const rows = await db.select().from(p).where(eq(p.requestId, requestId)).orderBy(desc(p.createdAt));
   if (rows.length === 0) return [];
@@ -723,7 +688,6 @@ export async function paymentsFor(requestId: string): Promise<(Payment & { refun
   return rows.map((row) => ({ ...row, refunds: all.filter((x) => x.paymentId === row.id) }));
 }
 
-/** Money taken online and not given back: the booking cannot simply be deleted. */
 export async function paymentBlocksDelete(requestId: string): Promise<boolean> {
   const rows = await db
     .select({ amount: p.amountCents, refunded: p.refundedCents })
@@ -732,7 +696,6 @@ export async function paymentBlocksDelete(requestId: string): Promise<boolean> {
   return rows.some((row) => row.amount - row.refunded > 0);
 }
 
-/** Records every paid but unrecorded payment of the booking in Moneybird (before a credit settles the invoice). */
 export async function flushPayments(requestId: string): Promise<void> {
   const rows = await db
     .select({ id: p.id })
@@ -748,11 +711,6 @@ export type RefundResult = { status: "done" } | { status: "failed"; error: "off"
 
 const REFUND_LIVE = ["creating", "queued", "pending", "processing", "refunded"] as const;
 
-/**
- * How much of the payment can still be given back: paid, less what the customer's bank took back, less what is refunded or
- * on its way (Mollie's own refunded figure, or our refunds not failed, whichever is more, so nothing is counted twice and
- * nothing is missed while Mollie has not yet told us).
- */
 export async function refundable(paymentId: string): Promise<number> {
   const [row] = await db.select().from(p).where(eq(p.id, paymentId)).limit(1);
   if (!row || row.status !== "paid") return 0;
@@ -761,7 +719,6 @@ export async function refundable(paymentId: string): Promise<number> {
   return Math.max(0, row.amountCents - row.chargedBackCents - Math.max(row.refundedCents, given));
 }
 
-/** Sends a refund row to Mollie, with its own id as the key: sent again after a timeout, Mollie answers with the same refund. */
 async function sendRefund(refund: Refund, mollieId: string, reference: string): Promise<void> {
   try {
     const m = await mollie<MollieRefund>(
@@ -772,15 +729,12 @@ async function sendRefund(refund: Refund, mollieId: string, reference: string): 
     );
     await db.update(rf).set({ mollieRefundId: m.id, status: m.status, lastError: null, updatedAt: new Date() }).where(eq(rf.id, refund.id));
   } catch (err) {
-    // Refused by Mollie (a 4xx): it was not made. Anything else (a timeout, a 5xx) may have reached Mollie: the row stays
-    // "creating" and is sent again with the same key by the sweep, never as a second refund
     const refused = err instanceof MollieError && err.status >= 400 && err.status < 500;
     await db.update(rf).set({ ...(refused ? { status: "failed" } : {}), lastError: describe(err), updatedAt: new Date() }).where(eq(rf.id, refund.id));
     throw err;
   }
 }
 
-/** The team gives money back through Mollie, for a cancelled booking. Mollie carries it out over time (queued → refunded). */
 export async function refundPayment(paymentId: string, cents: number, adminId: string | null): Promise<RefundResult> {
   const config = mollieConfig();
   if (!config) return { status: "failed", error: "off" };
@@ -793,7 +747,6 @@ export async function refundPayment(paymentId: string, cents: number, adminId: s
   const row = await lease(found.id);
   if (!row) return { status: "failed", error: "busy" };
   try {
-    // Checked again under the lease: two clicks at once cannot both pass
     if (amount > (await refundable(paymentId))) return { status: "failed", error: "too_much" };
     const [refund] = await db.insert(rf).values({ paymentId, amountCents: amount, status: "creating", adminId }).returning();
     try {
@@ -801,7 +754,6 @@ export async function refundPayment(paymentId: string, cents: number, adminId: s
     } catch (err) {
       const [now] = await db.select({ status: rf.status }).from(rf).where(eq(rf.id, refund.id)).limit(1);
       if (now?.status === "failed") return { status: "failed", error: "mollie", detail: describe(err) };
-      // Not refused: on its way or not, the sweep finishes it with the same key
     }
     if (row.requestId) {
       await db.insert(schema.requestEvents).values({ requestId: row.requestId, adminId, event: "refunded", params: { amount: (amount / 100).toFixed(2) } });
@@ -812,11 +764,6 @@ export async function refundPayment(paymentId: string, cents: number, adminId: s
   }
 }
 
-/**
- * Follows the payment's refunds: one still being made is sent again with its key; one under way is asked of Mollie; one
- * that went through is recorded on the Moneybird credit, once, and only when the payment itself was in the books (a
- * payment taken after the booking was credited never reached an invoice, so its refund has nothing to settle there).
- */
 async function refreshRefunds(paymentId: string): Promise<void> {
   const [row] = await db.select().from(p).where(eq(p.id, paymentId)).limit(1);
   if (!row?.mollieId) return;
@@ -851,18 +798,12 @@ async function refreshRefunds(paymentId: string): Promise<void> {
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-/**
- * Run by cron every ten minutes (app/api/cron/payments): asks Mollie about payments still under way (a bank transfer takes
- * days), records paid ones in Moneybird that could not be recorded yet (no invoice, Moneybird down), follows refunds, and
- * clears a payment that was never made at Mollie. Only rows in the current key's mode.
- */
 export async function sweepPayments(limit = 40): Promise<{ refreshed: number; recorded: number; cleared: number }> {
   const config = mollieConfig();
   if (!config) return { refreshed: 0, recorded: 0, cleared: 0 };
   let refreshed = 0;
   let recorded = 0;
 
-  // A balance charge whose answer was lost (a timeout): sent again with the same key, so Mollie answers with the same charge
   const lost = await db
     .select({ id: p.id })
     .from(p)
@@ -875,14 +816,11 @@ export async function sweepPayments(limit = 40): Promise<{ refreshed: number; re
     else if (row) await release(row.id);
   }
 
-  // A row whose payment was never made at Mollie (the process stopped first) stops blocking a new one after an hour
   const cleared = await db
     .update(p)
     .set({ status: "failed", lastError: "never made at Mollie", claimedAt: null, updatedAt: new Date() })
     .where(and(eq(p.status, "creating"), isNull(p.mollieId), sql`${p.createdAt} < now() - interval '1 hour'`))
     .returning({ id: p.id, requestId: p.requestId, purpose: p.purpose, amountCents: p.amountCents });
-  // A balance charge whose answer never came back may still have been made: the team checks Mollie's dashboard (the
-  // customer is not asked to pay it again by email; their page offers it, which the team can stop)
   for (const row of cleared.filter((c) => c.purpose === "balance" && c.requestId && c.amountCents > 0)) {
     const r = await booking(row.requestId!);
     if (!r) continue;
@@ -902,7 +840,6 @@ export async function sweepPayments(limit = 40): Promise<{ refreshed: number; re
   }
 
   if (recordingOn()) {
-    // Only bookings that can still have an open invoice: a payment taken after the booking was credited never will
     const unrecorded = await db
       .select({ id: p.id })
       .from(p)
@@ -924,7 +861,6 @@ export async function sweepPayments(limit = 40): Promise<{ refreshed: number; re
     }
   }
 
-  // Payments with a refund still to finish or to record: the payment itself is asked again too (its refunded amount)
   const refunding = await db
     .selectDistinct({ id: rf.paymentId })
     .from(rf)
@@ -936,7 +872,6 @@ export async function sweepPayments(limit = 40): Promise<{ refreshed: number; re
   return { refreshed, recorded, cleared: cleared.length };
 }
 
-/** For the webhook: our row for a Mollie payment id, in the current mode. */
 export async function paymentByMollieId(mollieId: string): Promise<Payment | null> {
   const config = mollieConfig();
   if (!config) return null;
@@ -949,27 +884,19 @@ export type PaymentView = {
   dueLabel: string;
   state: "none" | "progress" | "paid" | "failed";
   paidOn: string | null;
-  /** The payment at booking (it saves the card): asked for with the consent tick, before approval too */
   first: boolean;
-  /** The customer already agreed to the terms on the booking form, so the confirmation page does not ask again. */
   agreed: boolean;
-  /** Paid at booking, the rest to come from the card: how much, and on which day (empty when it is not scheduled yet) */
   rest: { label: string; on: string } | null;
-  /** What has already been paid, when a balance is still open. */
   paidLabel: string | null;
-  /** Under six months: the team confirms the booking before any money is taken. */
   awaitingConfirmation: boolean;
 };
 
-/** The customer pages' view of paying: what is due (formatted), and how the latest payment went. Null when payments are off. */
 export async function paymentView(requestId: string, locale: "en" | "nl"): Promise<PaymentView | null> {
   const summary = await paymentSummary(requestId);
   if (!summary) return null;
   const { formatCents } = await import("@/lib/pricing/rates");
   const { formatDay } = await import("@/lib/corporate/format");
   const status = summary.latest?.status;
-  // An open payment is one the customer can still finish (or left without paying): the button stays, and opens it again.
-  // Only a payment Mollie is still working on (pending, authorised) shows "in progress".
   const state: PaymentView["state"] = !status || status === "open" || status === "creating"
     ? "none"
     : (IN_PROGRESS as readonly string[]).includes(status)
@@ -977,7 +904,6 @@ export async function paymentView(requestId: string, locale: "en" | "nl"): Promi
       : status === "paid"
         ? "paid"
         : "failed";
-  // What is still unpaid after the service fee: scheduled on the card, or left open on the partner's invoice terms.
   let rest: PaymentView["rest"] = null;
   let paidLabel: string | null = null;
   const r = await booking(requestId);
@@ -1004,7 +930,6 @@ export async function paymentView(requestId: string, locale: "en" | "nl"): Promi
   };
 }
 
-/** Cancels the booking's payments still open at Mollie (ones Mollie lets go of): the customer can no longer pay them. */
 export async function cancelOpenPayments(requestId: string): Promise<void> {
   const config = mollieConfig();
   if (!config) return;
@@ -1017,12 +942,11 @@ export async function cancelOpenPayments(requestId: string): Promise<void> {
       const m = await mollie<MolliePayment>("DELETE", `payments/${encodeURIComponent(row.mollieId!)}`);
       await save(row.id, fromMollie(m));
     } catch {
-      // Not cancelable any more (being paid): if it is paid after all, the sweep refunds it (lib/mollie/schedule.ts)
+      // Not cancelable any more
     }
   }
 }
 
-/** Stops the saved card from being charged again (a declined or cancelled booking): the mandate is revoked at Mollie. */
 export async function revokeCard(requestId: string): Promise<void> {
   const r = await booking(requestId);
   if (!r?.mollieCustomerId || !r.mollieMandateId || r.mollieMode !== mollieConfig()?.mode) return;
@@ -1030,7 +954,6 @@ export async function revokeCard(requestId: string): Promise<void> {
   await db.update(schema.quoteRequests).set({ mollieMandateId: null }).where(eq(schema.quoteRequests.id, requestId));
 }
 
-/** Removes the booking's customer at Mollie (with its saved card), when the booking itself is deleted. */
 export async function forgetCustomer(requestId: string): Promise<void> {
   const r = await booking(requestId);
   if (!r?.mollieCustomerId || r.mollieMode !== mollieConfig()?.mode) return;

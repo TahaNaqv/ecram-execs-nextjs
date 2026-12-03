@@ -1,77 +1,11 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import type { QuoteRequest } from "@/lib/db/schema";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
-
-type PricingCopy = Dictionary["admin"]["pricing"];
-type StatusCopy = Dictionary["admin"]["statuses"];
-/** Live badge statuses, including payment-flow ones the Status menu no longer offers. */
-const STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
-type StatusChoice = (typeof STATUSES)[number];
-const MANUAL_PAYMENT_TOAST = "Payment status is set automatically when the customer pays";
-
-const asStatus = (value: string): StatusChoice => ((STATUSES as readonly string[]).includes(value) ? (value as StatusChoice) : "new");
-
-function esc(value: string) {
-  return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char);
-}
-
-/** The booking's final amount: the figure stored on the row, or the rate-card total when that was never stored. Never a new sum of the lines. */
-function lockedTotal(request: QuoteRequest): number | null {
-  const euros = bookingTotalEuros(request);
-  if (euros == null) return null;
-  const amount = Number(euros);
-  return Number.isFinite(amount) ? amount : null;
-}
-
-/** The car on the booking, or the car we would recommend when the visitor asked us to choose. */
-function vehicleName(request: { passengers?: number | null; luggage?: number | null; vehicle?: string | null; vehicles?: unknown }): string {
-  const titled = convoyTitle(request);
-  if (titled) return titled;
-  const picks = fleetPicks(request.vehicles);
-  if (picks.length === 1) return vehicleByKey(picks[0].key)?.name ?? picks[0].key;
-  if (request.vehicle && request.vehicle !== "advise") return vehicleByKey(request.vehicle)?.name ?? request.vehicle;
-  const suggested = suggestVehicle(FLEET, { pax: Math.max(1, request.passengers ?? 1), bags: request.luggage ?? 0 });
-  return suggested?.name ?? "—";
-}
-
-const euros = (cents: unknown) => {
-  const amount = centsOf(cents);
-  return amount == null ? 0 : amount / 100;
-};
-
-/**
- * The stored rate-card lines, in euros: the ride, each add-on, the service fee and the VAT by rate (9% on the ride and
- * the flowers, 21% on the service fee and the other add-ons), so they add up to the stored total. Empty without a snapshot.
- */
-/** The fare's lines grouped by VAT rate, as the customer sees them (the client, 11 Nov 2026): the ride and the 9% add-ons
- * (flowers) with the 9% BTW, then the 21% add-ons and the service fee with the 21% BTW. `divider` opens the 21% group. */
-function fareRows(price: Price | null, copy: PricingCopy, names?: ExtraNames): { label: string; amount: number; divider?: boolean }[] {
-  if (!price || centsOf(price.total) == null) return [];
-  const legs = Array.isArray(price.legs) ? price.legs : [];
-  const extras = (Array.isArray(price.extras) ? price.extras : []).filter((line) => line && typeof line === "object");
-  // The hours, and the kilometres beyond the allowance (the 2027 card): both are the ride
-  const rideCents = legs.reduce(
-    (sum, leg) => sum + (Array.isArray(leg?.lines) ? leg.lines : []).reduce((n, line) => n + (centsOf(line?.amount) ?? 0), 0) + (Array.isArray(leg?.km?.lines) ? leg.km.lines : []).reduce((n, line) => n + (centsOf(line?.amount) ?? 0), 0),
-    0,
-  );
-  const vat = vatByRate({ ...price, vat: centsOf(price.vat) ?? 0, feeVat: centsOf(price.feeVat) ?? 0, extrasVat: centsOf(price.extrasVat) ?? 0 });
-  const extra = (line: (typeof extras)[number]) => ({ label: `${line.count ?? 0} × ${names ? extraName(names, line) : line.key}`, amount: euros(line.amount) });
-  const high = extras.filter((line) => line.vatRate !== VAT_RATE).map(extra);
-  const rows: { label: string; amount: number; divider?: boolean }[] = [
-    { label: copy.baseFare, amount: rideCents > 0 ? rideCents / 100 : euros(price.rides) },
-    ...extras.filter((line) => line.vatRate === VAT_RATE).map(extra),
-    { label: copy.btw9, amount: vat.low / 100 },
-    ...high.map((row, i) => (i === 0 ? { ...row, divider: true } : row)),
-    { label: copy.serviceFee, amount: euros(price.fee), ...(high.length ? {} : { divider: true }) },
-  ];
-  if (vat.high) rows.push({ label: hasHighRateExtras(price) ? copy.serviceFeeAddOnsVat : copy.serviceFeeVat, amount: vat.high / 100 });
-  return rows;
-}
 import { formatEuro, formatTimestamp, pickupParts } from "@/lib/admin/format";
 import { bookingTotalEuros, centsOf, hasHighRateExtras, VAT_RATE, vatByRate, type Price } from "@/lib/pricing/rates";
 import { extraName, type ExtraNames } from "@/lib/pricing/extras";
@@ -87,11 +21,220 @@ import {
   UsersIcon,
   BriefcaseIcon,
   MailIcon,
-  ChatIcon
+  ChatIcon,
 } from "./icons";
 
+type PricingCopy = Dictionary["admin"]["pricing"];
+type StatusCopy = Dictionary["admin"]["statuses"];
+
+/** Live badge statuses, including payment-flow ones the Status menu no longer offers. */
+const STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
+type StatusChoice = (typeof STATUSES)[number];
+const MANUAL_PAYMENT_TOAST = "Payment status is set automatically when the customer pays";
+const CLOSE_PROTECTION_VAT_RATE = 0.21;
+
+export type CloseProtectionEntry = {
+  id?: string;
+  description: string;
+  amountExclVat: number; // in euros, e.g. 450
+  vatRate?: number; // defaults to 0.21 (21%)
+  billing?: "balance" | "separate";
+  emailCustomer?: boolean;
+  invoiceSent?: boolean;
+};
+
+type FareRow = {
+  label: string;
+  amount: number;
+  divider?: boolean;
+  isCloseProtection?: boolean;
+};
+
+const asStatus = (value: string): StatusChoice =>
+  (STATUSES as readonly string[]).includes(value) ? (value as StatusChoice) : "new";
+
+const round2 = (num: number): number => Math.round((num + Number.EPSILON) * 100) / 100;
+
+function esc(value: string) {
+  return value.replace(/[&<>"']/g, (char) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char,
+  );
+}
+
+/** The car on the booking, or the car we would recommend when the visitor asked us to choose. */
+function vehicleName(request: {
+  passengers?: number | null;
+  luggage?: number | null;
+  vehicle?: string | null;
+  vehicles?: unknown;
+}): string {
+  const titled = convoyTitle(request);
+  if (titled) return titled;
+  const picks = fleetPicks(request.vehicles);
+  if (picks.length === 1) return vehicleByKey(picks[0].key)?.name ?? picks[0].key;
+  if (request.vehicle && request.vehicle !== "advise") return vehicleByKey(request.vehicle)?.name ?? request.vehicle;
+  const suggested = suggestVehicle(FLEET, { pax: Math.max(1, request.passengers ?? 1), bags: request.luggage ?? 0 });
+  return suggested?.name ?? "—";
+}
+
+const euros = (cents: unknown) => {
+  const amount = centsOf(cents);
+  return amount == null ? 0 : amount / 100;
+};
+
+/**
+ * Extract any close protection charges already stored inside priceEstimate or request metadata.
+ */
+function extractStoredCloseProtection(request: QuoteRequest): CloseProtectionEntry[] {
+  const raw = request as unknown as Record<string, unknown>;
+  const candidates = [
+    raw.closeProtection,
+    raw.close_protection,
+    (request.priceEstimate as Record<string, unknown> | null | undefined)?.closeProtection,
+    (request.priceEstimate as Record<string, unknown> | null | undefined)?.close_protection,
+  ];
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (Array.isArray(candidate)) {
+      const parsed = candidate
+        .map((item): CloseProtectionEntry | null => {
+          if (!item || typeof item !== "object") return null;
+          const obj = item as Record<string, unknown>;
+          const amt = Number(obj.amountExclVat ?? obj.amount ?? 0);
+          if (!Number.isFinite(amt) || amt <= 0) return null;
+          return {
+            id: typeof obj.id === "string" ? obj.id : undefined,
+            description: typeof obj.description === "string" && obj.description.trim() ? obj.description.trim() : "Close protection",
+            amountExclVat: round2(amt),
+            vatRate: typeof obj.vatRate === "number" ? obj.vatRate : CLOSE_PROTECTION_VAT_RATE,
+            billing: obj.billing === "balance" || obj.billing === "separate" ? obj.billing : undefined,
+            emailCustomer: Boolean(obj.emailCustomer),
+            invoiceSent: Boolean(obj.invoiceSent),
+          };
+        })
+        .filter((x): x is CloseProtectionEntry => x !== null);
+      if (parsed.length > 0) return parsed;
+    } else if (typeof candidate === "object") {
+      const obj = candidate as Record<string, unknown>;
+      const amt = Number(obj.amountExclVat ?? obj.amount ?? 0);
+      if (Number.isFinite(amt) && amt > 0) {
+        return [
+          {
+            id: typeof obj.id === "string" ? obj.id : undefined,
+            description: typeof obj.description === "string" && obj.description.trim() ? obj.description.trim() : "Close protection",
+            amountExclVat: round2(amt),
+            vatRate: typeof obj.vatRate === "number" ? obj.vatRate : CLOSE_PROTECTION_VAT_RATE,
+            emailCustomer: Boolean(obj.emailCustomer),
+            invoiceSent: Boolean(obj.invoiceSent),
+          },
+        ];
+      }
+    }
+  }
+  return [];
+}
+
+/**
+ * The fare's lines grouped by VAT rate, plus any saved Close Protection items.
+ */
+function fareRows(
+  price: Price | null,
+  copy: PricingCopy,
+  names?: ExtraNames,
+  closeProtectionItems: CloseProtectionEntry[] = [],
+): FareRow[] {
+  const baseRows: FareRow[] = [];
+  if (price && centsOf(price.total) != null) {
+    const legs = Array.isArray(price.legs) ? price.legs : [];
+    const extras = (Array.isArray(price.extras) ? price.extras : []).filter(
+      (line) => line && typeof line === "object",
+    );
+    const rideCents = legs.reduce(
+      (sum, leg) =>
+        sum +
+        (Array.isArray(leg?.lines) ? leg.lines : []).reduce((n, line) => n + (centsOf(line?.amount) ?? 0), 0) +
+        (Array.isArray(leg?.km?.lines) ? leg.km.lines : []).reduce((n, line) => n + (centsOf(line?.amount) ?? 0), 0),
+      0,
+    );
+    const vat = vatByRate({
+      ...price,
+      vat: centsOf(price.vat) ?? 0,
+      feeVat: centsOf(price.feeVat) ?? 0,
+      extrasVat: centsOf(price.extrasVat) ?? 0,
+    });
+    const extra = (line: (typeof extras)[number]) => ({
+      label: `${line.count ?? 0} × ${names ? extraName(names, line) : line.key}`,
+      amount: euros(line.amount),
+    });
+    const high = extras.filter((line) => line.vatRate !== VAT_RATE).map(extra);
+
+    baseRows.push(
+      { label: copy.baseFare, amount: rideCents > 0 ? rideCents / 100 : euros(price.rides) },
+      ...extras.filter((line) => line.vatRate === VAT_RATE).map(extra),
+      { label: copy.btw9, amount: vat.low / 100 },
+      ...high.map((row, i) => (i === 0 ? { ...row, divider: true } : row)),
+      { label: copy.serviceFee, amount: euros(price.fee), ...(high.length ? {} : { divider: true }) },
+    );
+    if (vat.high) {
+      baseRows.push({
+        label: hasHighRateExtras(price) ? copy.serviceFeeAddOnsVat : copy.serviceFeeVat,
+        amount: vat.high / 100,
+      });
+    }
+  }
+
+  if (closeProtectionItems.length > 0) {
+    closeProtectionItems.forEach((item, idx) => {
+      const rate = item.vatRate ?? CLOSE_PROTECTION_VAT_RATE;
+      const net = round2(item.amountExclVat);
+      const vatAmt = round2(net * rate);
+      const vatPct = Math.round(rate * 100);
+      baseRows.push({
+        label: `${item.description} (excl. VAT)`,
+        amount: net,
+        divider: idx === 0,
+        isCloseProtection: true,
+      });
+      baseRows.push({
+        label: `${item.description} — VAT (${vatPct}%)`,
+        amount: vatAmt,
+        isCloseProtection: true,
+      });
+    });
+  }
+
+  return baseRows;
+}
+
+/** The booking's final amount including any saved Close Protection items (net + VAT). */
+function computeGrandTotal(request: QuoteRequest, closeProtectionItems: CloseProtectionEntry[]): number | null {
+  const baseEuros = bookingTotalEuros(request);
+  const baseAmount = baseEuros != null && Number.isFinite(Number(baseEuros)) ? Number(baseEuros) : null;
+  const quotedAlreadyIncludesBalance = request.quotedAmount != null;
+
+  // "balance" charges already update quote_requests.quoted_amount in DB; add only separate/unincluded CP charges.
+  const additionalCp = closeProtectionItems
+    .filter((item) => !quotedAlreadyIncludesBalance || item.billing !== "balance")
+    .reduce((sum, item) => {
+      const rate = item.vatRate ?? CLOSE_PROTECTION_VAT_RATE;
+      const net = round2(item.amountExclVat);
+      const vatAmt = round2(net * rate);
+      return round2(sum + net + vatAmt);
+    }, 0);
+
+  if (baseAmount == null && additionalCp === 0) return null;
+  return round2((baseAmount ?? 0) + additionalCp);
+}
+
 /** The booking's route as Google's map knows it (see lib/fleet/map.ts), with the words around it */
-export type RouteMapProps = { embed: string | null; open: string; openLabel: string; noKey: string; frameTitle: string };
+export type RouteMapProps = {
+  embed: string | null;
+  open: string;
+  openLabel: string;
+  noKey: string;
+  frameTitle: string;
+};
 
 export function AutoPricingGateway({
   request,
@@ -104,56 +247,77 @@ export function AutoPricingGateway({
   addOnNames,
   activity = [],
   bookingLink,
+  initialCloseProtection,
+  onCloseProtectionSaved,
   children,
 }: {
   request: QuoteRequest;
   copy: PricingCopy;
   statuses: StatusCopy;
   routeMap?: RouteMapProps | null;
-  /** "Distance, time" and its value, already formatted for this booking. */
   routeLabel?: string;
   routeLine?: string;
-  /** The add-ons to have ready in the car, as one line ("1 × Luxury Floral Arrangement"), or nothing */
   addOns?: string | null;
-  /** The add-ons' names, for the fare lines */
   addOnNames?: ExtraNames;
-  /** Later changes on this booking: status, amount, dispatch, and the rest of the audit trail */
   activity?: { id: string; text: string; at: string; by: string | null }[];
-  /** Where the customer follows this booking: their private page, or a partner's portal page */
   bookingLink?: string;
-  /** The rate-card price and the booking controls, above Authorisation */
+  initialCloseProtection?: CloseProtectionEntry[];
+  onCloseProtectionSaved?: (items: CloseProtectionEntry[]) => void;
   children?: React.ReactNode;
 }) {
   const router = useRouter();
-  // Follow the Status menu on this page (UpdateForm publishes changes) so Notify Client saves the live choice, not the stale prop.
   const liveStatus = useBookingStatus(request.id, asStatus(request.status));
   const status = asStatus(liveStatus);
   const statusDirty = status !== asStatus(request.status);
+
   const [loading, setLoading] = useState(false);
+  const [cpSaving, setCpSaving] = useState(false);
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const toastTimer = useRef<number | null>(null);
+
+  // Close Protection form & persisted items state
+  const [cpItems, setCpItems] = useState<CloseProtectionEntry[]>(() =>
+    initialCloseProtection && initialCloseProtection.length > 0
+      ? initialCloseProtection
+      : extractStoredCloseProtection(request),
+  );
+  const [cpDescription, setCpDescription] = useState("Close protection");
+  const [cpAmountInput, setCpAmountInput] = useState("");
+  const [cpEmailCustomer, setCpEmailCustomer] = useState(true);
+
+  useEffect(() => {
+    const synced =
+      initialCloseProtection && initialCloseProtection.length > 0
+        ? initialCloseProtection
+        : extractStoredCloseProtection(request);
+    if (synced.length > 0) {
+      setCpItems(synced);
+    }
+  }, [request, initialCloseProtection]);
 
   function showNotice(message: string, ok: boolean) {
     setToast({ message, ok });
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 5000);
   }
+
   const [showAuditModal, setShowAuditModal] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
 
-  const fare = fareRows(request.priceEstimate, copy, addOnNames);
-  const grandTotal = lockedTotal(request);
+  const fare = fareRows(request.priceEstimate, copy, addOnNames, cpItems);
+  const grandTotal = computeGrandTotal(request, cpItems);
 
-  // Real data extracted from request
   const collection = request.collection ?? "—";
-  const destination = request.destination ?? (request.durationHours ? interpolate(copy.hoursAsDirected, { hours: request.durationHours }) : "—");
+  const destination =
+    request.destination ??
+    (request.durationHours ? interpolate(copy.hoursAsDirected, { hours: request.durationHours }) : "—");
   const stopWaits = Array.isArray(request.destinationWaits) ? request.destinationWaits : [];
   const stopovers = (Array.isArray(request.destinations) ? request.destinations : [])
     .map((place, index) => ({ place: place.trim(), wait: stopWaits[index] ?? 0 }))
     .filter((stop) => stop.place);
   const pickup = typeof request.pickupAt === "string" && request.pickupAt ? pickupParts(request.pickupAt) : null;
 
-  // Saves the Status menu choice via authorise, then emails when that status has a letter. Paid is webhook-only.
+  // Saves the Status menu choice via authorise, then emails when that status has a letter.
   async function handleSend() {
     if (status === "paid") {
       showNotice(MANUAL_PAYMENT_TOAST, false);
@@ -178,9 +342,11 @@ export function AutoPricingGateway({
         data = {};
       }
 
-      // Refused (e.g. the car is already booked at that time): nothing was saved, so the status stays as it was
       if (!res.ok) {
-        showNotice(typeof data.error === "string" ? data.error : "Could not notify the client. The booking was not changed.", false);
+        showNotice(
+          typeof data.error === "string" ? data.error : "Could not notify the client. The booking was not changed.",
+          false,
+        );
         return;
       }
 
@@ -192,7 +358,10 @@ export function AutoPricingGateway({
       if (data.emailed === true) {
         showNotice(status === "cancelled" ? "Cancellation email dispatched." : "The client was notified.", true);
       } else if (data.emailed === false || data.warning) {
-        showNotice(typeof data.warning === "string" ? data.warning : "Status saved, but the client email could not be sent.", false);
+        showNotice(
+          typeof data.warning === "string" ? data.warning : "Status saved, but the client email could not be sent.",
+          false,
+        );
       } else {
         showNotice("Status saved.", true);
       }
@@ -296,7 +465,9 @@ export function AutoPricingGateway({
 
   function handleWhatsappLink() {
     const waNumber = request.phone.replace(/[^\d]/g, "");
-    const text = encodeURIComponent(`Dear ${request.name}, your Ecram Execs booking (${request.reference}) of ${formatEuro(grandTotal)} is ready.${bookingLink ? ` Your booking: ${bookingLink}` : ""}`);
+    const text = encodeURIComponent(
+      `Dear ${request.name}, your Ecram Execs booking (${request.reference}) of ${formatEuro(grandTotal)} is ready.${bookingLink ? ` Your booking: ${bookingLink}` : ""}`,
+    );
     if (waNumber.length >= 8) {
       window.open(`https://wa.me/${waNumber}?text=${text}`, "_blank");
     } else {
@@ -321,12 +492,13 @@ export function AutoPricingGateway({
       {showAuditModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4">
           <div className="bg-white border border-zinc-200 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
-            
             <h3 className="text-base font-semibold text-zinc-950 mb-1 flex items-center gap-2">
               <ShieldIcon size={18} className="text-emerald-600" />
               {copy.auditTitle}
             </h3>
-            <p className="text-xs text-zinc-500 mb-4">{copy.reference} <span className="font-mono font-medium text-zinc-800">{request.reference}</span></p>
+            <p className="text-xs text-zinc-500 mb-4">
+              {copy.reference} <span className="font-mono font-medium text-zinc-800">{request.reference}</span>
+            </p>
 
             <div className="space-y-3 text-xs divide-y divide-zinc-100 max-h-[28rem] overflow-y-auto pr-1">
               <div className="pt-2 flex justify-between">
@@ -345,7 +517,10 @@ export function AutoPricingGateway({
                 </div>
                 <div className="mt-3 space-y-1.5">
                   {fare.map((row, index) => (
-                    <div key={`${row.label}-${index}`} className={`flex justify-between gap-4 text-zinc-600 ${row.divider ? "mt-2 border-t border-zinc-200 pt-2" : ""}`}>
+                    <div
+                      key={`${row.label}-${index}`}
+                      className={`flex justify-between gap-4 text-zinc-600 ${row.divider ? "mt-2 border-t border-zinc-200 pt-2" : ""}`}
+                    >
                       <span className="min-w-0">{row.label}</span>
                       <span className="shrink-0 font-mono">{formatEuro(row.amount)}</span>
                     </div>
@@ -375,7 +550,10 @@ export function AutoPricingGateway({
             </div>
 
             <div className="mt-6 pt-4 border-t border-zinc-100 flex justify-end">
-              <button onClick={() => setShowAuditModal(false)} className="bg-zinc-900 hover:bg-zinc-800 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer">
+              <button
+                onClick={() => setShowAuditModal(false)}
+                className="bg-zinc-900 hover:bg-zinc-800 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
+              >
                 {copy.closeAudit}
               </button>
             </div>
@@ -423,9 +601,7 @@ export function AutoPricingGateway({
                     <p className="mt-1 font-semibold text-zinc-950">
                       {collection} → {destination}
                     </p>
-                    <p className="text-zinc-700">
-                      {[pickup?.date, pickup?.time].filter(Boolean).join(" · ") || "—"}
-                    </p>
+                    <p className="text-zinc-700">{[pickup?.date, pickup?.time].filter(Boolean).join(" · ") || "—"}</p>
                     <p className="text-zinc-700">
                       {convoyTitle(request) ?? (request.vehicle ? (vehicleByKey(request.vehicle)?.name ?? request.vehicle) : "—")}
                       {request.passengers != null ? ` · ${request.passengers}` : ""}
@@ -436,8 +612,11 @@ export function AutoPricingGateway({
                 </div>
 
                 <div className="mt-6 text-sm">
-                  {fare.map((row) => (
-                    <div key={row.label} className={`flex justify-between gap-6 border-b border-zinc-200 py-2.5 ${row.divider ? "border-t border-t-zinc-400" : ""}`}>
+                  {fare.map((row, index) => (
+                    <div
+                      key={`${row.label}-${index}`}
+                      className={`flex justify-between gap-6 border-b border-zinc-200 py-2.5 ${row.divider ? "border-t border-t-zinc-400" : ""}`}
+                    >
                       <span className="text-zinc-800">{row.label}</span>
                       <span className="font-mono font-semibold text-zinc-950">{formatEuro(row.amount)}</span>
                     </div>
@@ -479,6 +658,7 @@ export function AutoPricingGateway({
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {children}
           </div>
+
           {/* Authorisation & Dispatch — same box as the rate card */}
           <div className={children ? "shrink-0 border-t border-zinc-100 px-5 py-5" : "shrink-0 px-5 py-5"}>
             <h3 className="text-sm font-semibold text-zinc-900 uppercase tracking-wider mb-2.5">{copy.authTitle}</h3>
@@ -499,9 +679,9 @@ export function AutoPricingGateway({
                 onClick={handleSend}
                 className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs shadow-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
-                 {loading ? copy.saving : statusDirty ? `Save · ${statuses[status]}` : copy.notifyClient}
+                {loading ? copy.saving : statusDirty ? `Save · ${statuses[status]}` : copy.notifyClient}
               </button>
-              
+
               <button
                 type="button"
                 onClick={() => setShowAuditModal(true)}
@@ -537,7 +717,6 @@ export function AutoPricingGateway({
               </div>
             </div>
           </div>
-
         </div>
 
         <div className="box-border flex h-full max-h-[560px] w-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-zinc-200/80 bg-zinc-50/60 lg:max-h-none">
@@ -564,7 +743,9 @@ export function AutoPricingGateway({
                     {routeMap.openLabel}
                   </a>
                 ) : (
-                  <span className="text-xs bg-white border border-zinc-200 text-zinc-600 px-2.5 py-1 rounded font-mono">{copy.googleMap}</span>
+                  <span className="text-xs bg-white border border-zinc-200 text-zinc-600 px-2.5 py-1 rounded font-mono">
+                    {copy.googleMap}
+                  </span>
                 )}
               </div>
             </div>
@@ -580,7 +761,9 @@ export function AutoPricingGateway({
                   className="block h-56 w-full shrink-0 rounded-lg border border-zinc-200 bg-zinc-100"
                 />
               ) : (
-                <p className="rounded-lg border border-dashed border-zinc-300 bg-white px-3 py-4 text-xs text-zinc-500">{routeMap.noKey}</p>
+                <p className="rounded-lg border border-dashed border-zinc-300 bg-white px-3 py-4 text-xs text-zinc-500">
+                  {routeMap.noKey}
+                </p>
               ))}
 
             <div className="shrink-0">
@@ -629,17 +812,26 @@ export function AutoPricingGateway({
                 <p className="flex items-center gap-1 text-[10px] font-semibold uppercase text-zinc-400">
                   🧳 Luggage
                 </p>
-                <p className="mt-0.5 font-semibold text-zinc-900">{[request.luggage != null ? `${request.luggage} large` : null, request.handLuggage ? `${request.handLuggage} small` : null].filter(Boolean).join(", ") || "—"}</p>
+                <p className="mt-0.5 font-semibold text-zinc-900">
+                  {[
+                    request.luggage != null ? `${request.luggage} large` : null,
+                    request.handLuggage ? `${request.handLuggage} small` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(", ") || "—"}
+                </p>
               </div>
               <div className="col-span-2 border-t border-zinc-100 pt-2">
                 <p className="flex items-center gap-1 text-[10px] font-semibold uppercase text-zinc-400">
                   <BriefcaseIcon size={12} /> {copy.vehicle}
                 </p>
-                <p className="mt-0.5 font-semibold whitespace-normal text-zinc-900">
-                  {vehicleName(request)}
-                </p>
-                {(request.vehicleCount ?? 1) > 1 && typeof request.internalNotes === "string" && request.internalNotes.trim() ? (
-                  <p className="mt-0.5 text-xs font-medium whitespace-pre-wrap text-zinc-700">{request.internalNotes.trim()}</p>
+                <p className="mt-0.5 font-semibold whitespace-normal text-zinc-900">{vehicleName(request)}</p>
+                {(request.vehicleCount ?? 1) > 1 &&
+                typeof request.internalNotes === "string" &&
+                request.internalNotes.trim() ? (
+                  <p className="mt-0.5 text-xs font-medium whitespace-pre-wrap text-zinc-700">
+                    {request.internalNotes.trim()}
+                  </p>
                 ) : null}
               </div>
               {addOns ? (
@@ -659,7 +851,6 @@ export function AutoPricingGateway({
             </div>
           </div>
         </div>
-
       </div>
     </>
   );

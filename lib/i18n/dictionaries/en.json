@@ -75,6 +75,7 @@
     "accountDeletedSubject": "Your Ecram Execs account was deleted",
     "accountDeletedBody": "Your Corporate Partner account for {company} has been deleted. You can no longer sign in with this address. If you did not expect this, please contact us.",
     "bookingOpenLink": "Open your booking",
+    "receiptOpenLink": "View payment receipt",
     "enquiryIntroReply": "Our booking manager replied about your booking {reference}:",
     "enquiryReplyHere": "Reply on your booking's page:",
     "bookingSubjectQuoted": "Your Ecram Execs booking {reference} is priced",
@@ -3078,7 +3079,7 @@
     "payLiveReceipt": "Open receipt",
     "payLiveBlocked": "The payment page was blocked. Use Pay now to open it.",
     "payLiveMissing": "The payment page is not available yet.",
-    "payLiveRetry": "The payment status could not be checked. Try again.",
+    "payLiveRetry": "Your payment could not be completed. Please try again or contact support.",
     "payLiveNoReceipt": "The receipt is not ready on this screen.",
     "payLiveUnpaid": "Unpaid",
     "payLivePending": "Payment pending",
@@ -3266,11 +3267,11 @@
     "payNow": "Pay {amount} now",
     "payOpening": "Opening the payment page…",
     "payInProgress": "Your payment is being processed. This page updates by itself.",
-    "payNotCompleted": "The payment did not go through. You can try again.",
+    "payNotCompleted": "Your payment could not be completed. Please try again or contact support.",
     "paidOn": "Paid on {date}. Thank you.",
     "paidThanks": "Paid. Thank you.",
     "payNothingDue": "There is nothing left to pay.",
-    "payFailed": "The payment page could not be opened. Please try again in a moment.",
+    "payFailed": "Your payment could not be completed. Please try again or contact support.",
     "payTooMany": "Too many attempts. Please wait a few minutes and try again.",
     "paySecure": "Pay {amount} to secure your booking",
     "paySecureNote": "Your booking is held once the payment at booking is in. Pay by card below.",
@@ -3288,6 +3289,7 @@
     "cpAcceptTextOn": "Close protection ({amount}) has been added to your booking. Do you agree that the card you paid with is charged for it too, with the balance on {date}?",
     "cpAccept": "Yes, add it to the card payment",
     "cpAccepted": "Thank you: it is charged with the balance.",
-    "cpAcceptFailed": "That did not work. Please reload the page and try again, or reply to us below."
+    "cpAcceptFailed": "That did not work. Please reload the page and try again, or reply to us below.",
+    "viewMollieReceipt": "View payment receipt"
   }
 }

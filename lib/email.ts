@@ -20,6 +20,7 @@ import { extrasLine, type ExtraNames } from "@/lib/pricing/extras";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { templateOverride, type TemplateKey } from "@/lib/admin/templates";
 import { mollieConfigured } from "@/lib/mollie/config";
+import { receiptVerificationCode } from "@/lib/mollie/receipt";
 import { vatSplit } from "@/lib/payments/charges";
 import { leadNotice } from "@/lib/payments/schedule";
 
@@ -633,7 +634,7 @@ export async function notifyTeamChargeback(q: QuoteRequest, cents: number) {
 }
 
 /** Thanks the customer for their online payment, with the amount and a link to their booking. Mollie sends no receipt of its own. */
-export async function emailPaymentReceived(q: QuoteRequest, cents: number) {
+export async function emailPaymentReceived(q: QuoteRequest, cents: number, paymentId?: string) {
   const email = q.email?.trim();
   const name = q.name?.trim();
   const reference = q.reference?.trim();
@@ -667,6 +668,10 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number) {
     .limit(1)
     .catch(() => [] as { url: string | null; paymentUrl: string | null }[]);
   const receipt = invoice?.url || invoice?.paymentUrl || link;
+  const receiptCode = paymentId ? receiptVerificationCode(q.id, paymentId) : null;
+  const mollieReceiptUrl = paymentId
+    ? new URL(`/api/mollie/receipt?id=${encodeURIComponent(paymentId)}`, link!).toString()
+    : null;
   const values = {
     reference: reference!,
     name: name!,
@@ -684,6 +689,7 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number) {
     vehicle ? `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Vehicle</td><td>${esc(vehicle)}</td></tr>` : "",
     `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Reference</td><td>${esc(reference)}</td></tr>`,
     `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Amount</td><td>${esc(amount)}</td></tr>`,
+    receiptCode ? `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Receipt verification code</td><td><strong style="letter-spacing:2px">${esc(receiptCode)}</strong></td></tr>` : "",
   ].join("");
   const html = `
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
@@ -692,6 +698,7 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number) {
       <p>${esc(intro)}</p>
       <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 16px;font-family:Arial,sans-serif;font-size:14px">${details}</table>
       <p><a href="${esc(receipt)}">${esc(t.bookingOpenLink)}</a></p>
+      ${mollieReceiptUrl ? `<p><a href="${esc(mollieReceiptUrl)}">${esc(t.receiptOpenLink ?? "View payment receipt")}</a></p>` : ""}
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
   return send("quote", reference!, "payment received", { from: mailFrom(), to: [email!], subject, html });
@@ -1279,5 +1286,35 @@ export async function sendIntroducerCommission(input: { to: string; subject: str
     cc: input.cc,
     subject: input.subject,
     html: `<p>${esc(input.body).replaceAll("\n", "<br>")}</p><p>${esc(input.fromName)}<br>Ecram Execs</p>`,
+  });
+}
+
+/** Sends a 6-digit verification code so the customer can unlock their Mollie payment receipt or invoice. */
+export async function emailAccessVerificationCode(input: {
+  to: string;
+  name: string;
+  reference: string;
+  code: string;
+  kind: "receipt" | "invoice";
+}) {
+  const email = input.to.trim();
+  if (!email) return false;
+  const firstName = input.name.trim().split(" ")[0] || "Guest";
+  const label = input.kind === "receipt" ? "payment receipt" : "invoice";
+  const subject = `Verification code for ${input.reference} ${label}`;
+  const html = `
+    <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
+      <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">ECRAM EXECS</p>
+      <p>Dear ${esc(firstName)},</p>
+      <p>Use the 6-digit verification code below to view your ${esc(label)} for booking <strong>${esc(input.reference)}</strong>:</p>
+      <p style="font-family:monospace;font-size:24px;font-weight:bold;letter-spacing:4px;margin:16px 0">${esc(input.code)}</p>
+      <p style="color:#71717a;font-size:13px">If you did not request this code, you can ignore this email.</p>
+      <p>Kind regards,<br>Ecram Execs</p>
+    </div>`;
+  return send("quote", input.reference, `${label} access code`, {
+    from: mailFrom(),
+    to: [email],
+    subject,
+    html,
   });
 }

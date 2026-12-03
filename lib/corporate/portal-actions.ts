@@ -167,8 +167,12 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
     );
   }
   // A thrown redirect from this action reaches the error screen, while the booking is already saved.
-  // The browser opens Mollie's page (the payment at booking), or the booking page, from the returned address instead.
-  return { status: "sent", href: payUrl ?? `${localizedPath("/corporate-partner/account/booking", locale)}?ref=${encodeURIComponent(created.reference)}&created=1` };
+  // The browser opens Mollie's page in a new tab (if paying at booking) and keeps this tab on the booking status page.
+  return {
+    status: "sent",
+    href: `${localizedPath("/corporate-partner/account/booking", locale)}?ref=${encodeURIComponent(created.reference)}&created=1`,
+    ...(payUrl ? { payUrl } : {}),
+  };
 }
 
 /**

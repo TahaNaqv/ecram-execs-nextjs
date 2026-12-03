@@ -1,14 +1,13 @@
 import "server-only";
-import { cacheLife, cacheTag } from "next/cache";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { bagCapacity, FLEET, normalizeVehicleKey, UPCOMING, VEHICLE_KEYS, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
-import type { DayKind } from "@/lib/pricing/rates";
+import { hourlyRate, RATE_OVERRIDES_KEY, type DayKind, type RateOverrides } from "@/lib/pricing/rates";
 
 /** Printed website models the admin can mark coming soon (bookable fleet + announced upcoming). */
 export const CATALOG_SOON_KEYS = [...VEHICLE_KEYS, ...UPCOMING.map((car) => car.key)] as const;
 
-/** Tagged so an admin edit can refresh the public fleet without rebuilding the site. */
+/** Retained tag identifier for invalidation compatibility. */
 export const FLEET_CACHE_TAG = "fleet";
 
 export type { OfferedVehicle };
@@ -26,21 +25,22 @@ type CatalogRow = {
   rateWeekday: number | null;
   rateSaturday: number | null;
   rateSunday: number | null;
+  listed: boolean;
+  updatedAt: Date;
 };
 
 function ratesOf(row: Pick<CatalogRow, "rateWeekday" | "rateSaturday" | "rateSunday">): OfferedVehicle["rates"] {
-  if (row.rateWeekday == null) return null;
+  if (row.rateWeekday == null && row.rateSaturday == null && row.rateSunday == null) return null;
+  const weekday = row.rateWeekday ?? row.rateSaturday ?? row.rateSunday ?? 0;
   return {
-    weekday: row.rateWeekday,
-    saturday: row.rateSaturday ?? row.rateWeekday,
-    sunday: row.rateSunday ?? row.rateWeekday,
+    weekday,
+    saturday: row.rateSaturday ?? weekday,
+    sunday: row.rateSunday ?? weekday,
   };
 }
 
-async function readListedRows(): Promise<CatalogRow[]> {
-  "use cache";
-  cacheTag(FLEET_CACHE_TAG);
-  cacheLife("hours");
+/** Live uncached query so edits made in Fleet Overview reflect immediately in user booking & pricing flows. */
+async function readAllVehicleCatalogRows(): Promise<CatalogRow[]> {
   return db
     .select({
       id: schema.vehicles.id,
@@ -53,18 +53,62 @@ async function readListedRows(): Promise<CatalogRow[]> {
       rateWeekday: schema.vehicles.rateWeekday,
       rateSaturday: schema.vehicles.rateSaturday,
       rateSunday: schema.vehicles.rateSunday,
+      listed: schema.vehicles.listed,
+      updatedAt: schema.vehicles.updatedAt,
     })
     .from(schema.vehicles)
-    .where(eq(schema.vehicles.listed, true));
+    .orderBy(desc(schema.vehicles.updatedAt));
 }
 
-/** Listed cars for the public booking flow. A failed read is not cached, and the printed fleet still renders. */
 async function listedRows(): Promise<CatalogRow[]> {
   try {
-    return await readListedRows();
+    const rows = await readAllVehicleCatalogRows();
+    return rows.filter((row) => row.listed || Boolean(vehicleModel(row)));
   } catch (error) {
     console.error("[fleet] listed vehicles could not be read", error);
     return [];
+  }
+}
+
+export async function liveRateOverrides(): Promise<RateOverrides> {
+  try {
+    const [settingRows, rows] = await Promise.all([
+      db
+        .select({ value: schema.appSettings.value })
+        .from(schema.appSettings)
+        .where(eq(schema.appSettings.key, RATE_OVERRIDES_KEY))
+        .limit(1)
+        .catch(() => [] as { value: unknown }[]),
+      readAllVehicleCatalogRows().catch(() => [] as CatalogRow[]),
+    ]);
+
+    const overrides: RateOverrides =
+      settingRows[0]?.value && typeof settingRows[0].value === "object"
+        ? structuredClone(settingRows[0].value as RateOverrides)
+        : {};
+
+    // Overlay live public rates saved directly on vehicle rows (preferring available rows first, ordered newest updated first)
+    const sorted = [...rows].sort((a, b) => Number(b.status === "available") - Number(a.status === "available"));
+    const seen = new Set<string>();
+    for (const row of sorted) {
+      if (!row.listed && !vehicleModel(row)) continue;
+      const key = vehicleModel(row) ?? row.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const pubPatch: Partial<Record<DayKind, number>> = { ...(overrides[key]?.public ?? {}) };
+      if (row.rateWeekday != null) pubPatch.weekday = row.rateWeekday;
+      if (row.rateSaturday != null) pubPatch.saturday = row.rateSaturday;
+      if (row.rateSunday != null) pubPatch.sunday = row.rateSunday;
+      if (Object.keys(pubPatch).length > 0) {
+        overrides[key] = { ...(overrides[key] ?? {}), public: pubPatch };
+      }
+    }
+
+    return overrides;
+  } catch (error) {
+    console.error("[fleet] rate overrides could not be read", error);
+    return {};
   }
 }
 
@@ -110,9 +154,6 @@ export function catalogSoonModels(soon: ComingSoon): { key: string; name: string
 }
 
 async function readComingSoon(): Promise<ComingSoon> {
-  "use cache";
-  cacheTag(FLEET_CACHE_TAG);
-  cacheLife("hours");
   const [row] = await db.select({ value: schema.appSettings.value }).from(schema.appSettings).where(eq(schema.appSettings.key, COMING_SOON_KEY)).limit(1);
   // Once saved, the admin's setting is the source of truth; until then the printed default holds
   return row ? cleanComingSoon(row.value) : PRINTED_COMING_SOON;
@@ -146,34 +187,67 @@ export function unitIsAvailable(
   return !soon.has(model);
 }
 
-/** The printed fleet, plus vehicles an admin has listed. A listed car whose name matches a printed model updates that model's photographs. */
+/** The printed fleet merged with live database edits (names, seats, luggage, images, and rates), plus custom vehicles. */
 export async function bookableFleet(): Promise<OfferedVehicle[]> {
-  const soon = await comingSoon();
+  const [soon, rows, overrides] = await Promise.all([comingSoon(), listedRows(), liveRateOverrides()]);
   const offers: OfferedVehicle[] = FLEET.map((vehicle) => ({
     key: vehicle.key,
     name: vehicle.name,
     images: vehicle.images,
     seats: vehicle.specs?.passengers ?? null,
     bags: bagCapacity(vehicle),
-    rates: null,
+    rates: {
+      weekday: hourlyRate(vehicle.key, "public", "weekday", overrides)!,
+      saturday: hourlyRate(vehicle.key, "public", "saturday", overrides)!,
+      sunday: hourlyRate(vehicle.key, "public", "sunday", overrides)!,
+    },
+    corporateRates: {
+      weekday: hourlyRate(vehicle.key, "corporate", "weekday", overrides)!,
+      saturday: hourlyRate(vehicle.key, "corporate", "saturday", overrides)!,
+      sunday: hourlyRate(vehicle.key, "corporate", "sunday", overrides)!,
+    },
     expected: soon[vehicle.key] ?? null,
   }));
-  for (const row of await listedRows()) {
+
+  const sortedRows = [...rows].sort((a, b) => Number(b.status === "available") - Number(a.status === "available"));
+  const appliedModels = new Set<string>();
+
+  for (const row of sortedRows) {
     const known = vehicleModel(row);
     if (known) {
+      if (appliedModels.has(known)) continue;
+      appliedModels.add(known);
+
       const offer = offers.find((item) => item.key === known);
       if (!offer) continue;
-      // The eSprinter booking gallery is the printed sequence, not whatever order the register stored.
+
+      if (row.name.trim()) offer.name = row.name.trim();
+      if (row.seats != null) offer.seats = row.seats;
+      if (row.luggage != null) offer.bags = row.luggage;
+
       if (known === "mercedes_esprinter") {
         const printed = FLEET.find((vehicle) => vehicle.key === known);
         if (printed) offer.images = printed.images;
       } else if (row.images && row.images.length > 0) {
         offer.images = row.images;
       }
+
+      offer.rates = {
+        weekday: row.rateWeekday ?? hourlyRate(known, "public", "weekday", overrides)!,
+        saturday: row.rateSaturday ?? hourlyRate(known, "public", "saturday", overrides)!,
+        sunday: row.rateSunday ?? hourlyRate(known, "public", "sunday", overrides)!,
+      };
+      offer.corporateRates = {
+        weekday: hourlyRate(known, "corporate", "weekday", overrides)!,
+        saturday: hourlyRate(known, "corporate", "saturday", overrides)!,
+        sunday: hourlyRate(known, "corporate", "sunday", overrides)!,
+      };
       continue;
     }
-    if (row.status !== "available") continue;
+
+    if (!row.listed || row.status !== "available") continue;
     const rates = ratesOf(row);
+    const corpOv = overrides[row.id]?.corporate;
     offers.push({
       key: row.id,
       name: row.name,
@@ -181,6 +255,14 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
       seats: row.seats,
       bags: row.luggage,
       rates,
+      corporateRates:
+        corpOv?.weekday != null
+          ? {
+              weekday: corpOv.weekday,
+              saturday: corpOv.saturday ?? corpOv.weekday,
+              sunday: corpOv.sunday ?? corpOv.weekday,
+            }
+          : null,
     });
   }
   return offers;

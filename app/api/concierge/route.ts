@@ -18,7 +18,7 @@ import {
 import { faqsFrom } from "@/lib/concierge/faqs";
 import { bookingRules, leadMinutesFrom, minHoursFrom } from "@/lib/admin/booking-rules";
 import { bookingByChat, fleetNames, siteGuide } from "@/lib/concierge/guide";
-import { comingSoon } from "@/lib/fleet/catalog";
+import { comingSoon, liveRateOverrides } from "@/lib/fleet/catalog";
 import { bestMatch } from "@/lib/concierge/match";
 import { recordTurn, SESSION_ID } from "@/lib/concierge/store";
 import type { ConciergeMessageMeta } from "@/lib/db/schema";
@@ -1391,6 +1391,7 @@ CRITICAL RULES:
           const day = draft.at
             ? (dayKind(draft.at) ?? "weekday")
             : "weekday";
+          const rateOverrides = await liveRateOverrides();
 
           results.push({
             type: "tool_result" as const,
@@ -1406,6 +1407,7 @@ CRITICAL RULES:
                     key,
                     "public",
                     day,
+                    rateOverrides,
                   );
 
                   return [

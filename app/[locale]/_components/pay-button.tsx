@@ -35,6 +35,7 @@ export function PayButton({
   className,
   consent,
   consentGranted = false,
+  onCheckoutOpened,
 }: {
   who: "guest" | "partner";
   reference: string;
@@ -49,41 +50,37 @@ export function PayButton({
   consent?: React.ReactNode;
   /** Already agreed on the booking form: record that on pay without asking again. */
   consentGranted?: boolean;
+  /** Notifies the booking confirmation page when a checkout tab is opened so polling can sync immediately. */
+  onCheckoutOpened?: () => void;
 }) {
   const [state, action, pending] = useActionState<PayState, FormData>(who === "guest" ? payBooking : payPartnerBooking, {});
-  const sent = useRef<string | null>(null);
+  const lastState = useRef<PayState | null>(null);
   const [manualHref, setManualHref] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!state.checkout || sent.current === state.checkout) return;
+    if (!state.checkout || lastState.current === state) return;
+    lastState.current = state;
     const href = checkoutHref(state.checkout);
-    sent.current = state.checkout;
     if (!href) {
       setManualHref(null);
       setOpenError(failedLabel ?? null);
       return;
     }
     setOpenError(null);
-    // Prefer a new tab so the booking page can keep polling; fall back to this tab, then a visible link.
+    // Open Mollie checkout strictly in a new tab; never replace the current website confirmation tab.
     try {
-      const opened = window.open(href, "_blank", "noopener,noreferrer");
+      const opened = window.open(href, "_blank");
       if (opened) {
-        opened.opener = null;
         setManualHref(null);
+        onCheckoutOpened?.();
         return;
       }
     } catch {
-      // fall through
+      // fall through to manual new-tab link
     }
-    try {
-      window.location.assign(href);
-      setManualHref(null);
-      return;
-    } catch {
-      setManualHref(href);
-    }
-  }, [state.checkout, failedLabel]);
+    setManualHref(href);
+  }, [state, failedLabel, onCheckoutOpened]);
 
   useEffect(() => {
     if (pending) return;
@@ -109,7 +106,13 @@ export function PayButton({
         <input type="hidden" name="consent" value="1" />
       ) : null}
       {manualHref ? (
-        <a href={manualHref} target="_blank" rel="noopener noreferrer" className={`${className} no-underline`}>
+        <a
+          href={manualHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => onCheckoutOpened?.()}
+          className={`${className} no-underline`}
+        >
           {label}
         </a>
       ) : (

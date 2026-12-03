@@ -102,22 +102,14 @@ export function GuestBookingView({
   const router = useRouter();
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [livePaymentStatus, setLivePaymentStatus] = useState<string | null>(paymentStatus ?? null);
+  const [checkoutLaunched, setCheckoutLaunched] = useState(false);
   const displayStatus = liveStatus ?? status;
   const heading = useRef<HTMLHeadingElement>(null);
   const safeCheckout = checkoutHref(checkoutUrl);
-  const openedPay = useRef<string | null>(null);
-  const invoicePayUrl = invoice?.pay ? checkoutHref(invoice.href) ?? (invoice.href?.startsWith("https://") ? invoice.href : null) : null;
 
   useEffect(() => {
     setLivePaymentStatus(paymentStatus ?? null);
   }, [paymentStatus]);
-  useEffect(() => {
-    const url = safeCheckout || invoicePayUrl;
-    if (!url || openedPay.current === url) return;
-    openedPay.current = url;
-    const opened = window.open(url, "_blank", "noopener,noreferrer");
-    if (opened) opened.opener = null;
-  }, [safeCheckout, invoicePayUrl]);
 
   // Asks for the status and the conversation's last change; full RSC refresh only when booking/message/invoice moved.
   // Payment-only changes update local badge state so Check Payment does not force a full-page reload.
@@ -127,10 +119,16 @@ export function GuestBookingView({
     let stopped = false;
     // Waiting for the invoice or a payment is short: stop asking after a while (the page shows the answer on a reload)
     const until = WAITING.has(displayStatus) ? Infinity : Date.now() + (followPayment ? 15 : 5) * 60_000;
+    const shouldSyncPayment =
+      followPayment &&
+      (payment?.state === "progress" ||
+        checkoutLaunched ||
+        Boolean(safeCheckout) ||
+        (livePaymentStatus != null && ["creating", "open", "pending", "authorized"].includes(livePaymentStatus)));
     const ask = async () => {
       if (Date.now() > until) return;
       try {
-        const sync = followPayment && payment?.state === "progress" ? "&sync=1" : "";
+        const sync = shouldSyncPayment ? "&sync=1" : "";
         const res = await fetch(`/api/booking/state?ref=${encodeURIComponent(reference)}&k=${encodeURIComponent(linkKey)}${sync}`, { cache: "no-store" });
         if (!res.ok || stopped) return;
         const now = (await res.json()) as { status: string; lastMessageAt: string | null; invoice: string | null; payment: string | null };
@@ -157,31 +155,40 @@ export function GuestBookingView({
       document.removeEventListener("visibilitychange", onShow);
       window.removeEventListener("focus", onShow);
     };
-  }, [displayStatus, lastMessageAt, reference, linkKey, router, awaitingInvoice, invoice?.number, payment, livePaymentStatus]);
+  }, [displayStatus, lastMessageAt, reference, linkKey, router, awaitingInvoice, invoice?.number, payment, livePaymentStatus, checkoutLaunched, safeCheckout]);
 
-  // The Mollie tab reports the outcome here. This tab then asks for the booking again.
+  // The Mollie tab reports the outcome here. This tab then updates status and refreshes immediately.
   useEffect(() => {
-    const apply = (payload: { ref?: string } | null) => {
-      if (payload?.ref === reference) refreshOnce(router);
+    const apply = (payload: { ref?: string; status?: string | null } | null) => {
+      if (payload?.ref !== reference) return;
+      if (payload.status) setLivePaymentStatus(payload.status);
+      refreshOnce(router, true);
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key !== "ee-payment" || !event.newValue) return;
       try {
-        apply(JSON.parse(event.newValue) as { ref?: string });
+        apply(JSON.parse(event.newValue) as { ref?: string; status?: string | null });
       } catch {
         /* ignore a value this page did not write */
       }
     };
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as { type?: string; ref?: string; status?: string | null } | null;
+      if (data?.type === "ee-payment") apply(data);
+    };
     let channel: BroadcastChannel | null = null;
     try {
       channel = new BroadcastChannel("ee-payment");
-      channel.onmessage = (event) => apply(event.data as { ref?: string });
+      channel.onmessage = (event) => apply(event.data as { ref?: string; status?: string | null });
     } catch {
       channel = null;
     }
     window.addEventListener("storage", onStorage);
+    window.addEventListener("message", onMessage);
     return () => {
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener("message", onMessage);
       channel?.close();
     };
   }, [reference, router]);
@@ -231,14 +238,26 @@ export function GuestBookingView({
         </div>
         {paying && payment && (
           <div className="flex flex-col items-start gap-3">
-            {payment.state === "paid" && payment.due === 0 && (
-              <p className="m-0 text-[15px] font-semibold text-ink-950">
-                {payment.rest
-                  ? interpolate(payment.rest.on ? t.payRestOn : t.payRestOpen, { fee: payment.paidLabel ?? "", amount: payment.rest.label, date: payment.rest.on })
-                  : payment.paidOn
-                    ? interpolate(t.paidOn, { date: payment.paidOn })
-                    : t.paidThanks}
-              </p>
+            {(settled || Boolean(payment.paidLabel)) && (
+              <div className="flex flex-wrap items-center gap-4">
+                {payment.state === "paid" && payment.due === 0 && (
+                  <p className="m-0 text-[15px] font-semibold text-ink-950">
+                    {payment.rest
+                      ? interpolate(payment.rest.on ? t.payRestOn : t.payRestOpen, { fee: payment.paidLabel ?? "", amount: payment.rest.label, date: payment.rest.on })
+                      : payment.paidOn
+                        ? interpolate(t.paidOn, { date: payment.paidOn })
+                        : t.paidThanks}
+                  </p>
+                )}
+                <a
+                  href={`/api/mollie/receipt?ref=${encodeURIComponent(reference)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
+                >
+                  {t.viewMollieReceipt}
+                </a>
+              </div>
             )}
             {payment.state === "progress" && <p className="m-0 text-[15px] text-ink-700">{t.payInProgress}</p>}
             {payment.state === "failed" && payment.due > 0 && <p className="m-0 text-[15px] text-ink-700">{t.payNotCompleted}</p>}
@@ -250,6 +269,7 @@ export function GuestBookingView({
                     href={safeCheckout}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() => setCheckoutLaunched(true)}
                     className="inline-flex cursor-pointer rounded-full bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase no-underline hover:bg-ink-800"
                   >
                     {interpolate(payment.first ? t.paySecure : t.payNow, { amount: payment.dueLabel })}
@@ -264,6 +284,7 @@ export function GuestBookingView({
                     pendingLabel={t.payOpening}
                     failedLabel={t.payFailed}
                     consentGranted={payment.first && !payment.agreed}
+                    onCheckoutOpened={() => setCheckoutLaunched(true)}
                     className="cursor-pointer rounded-full border-none bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase hover:bg-ink-800 disabled:cursor-progress disabled:opacity-70"
                   />
                 )}

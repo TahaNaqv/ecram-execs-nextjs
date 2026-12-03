@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
-import { bookableFleet } from "@/lib/fleet/catalog";
+import { bookableFleet, liveRateOverrides } from "@/lib/fleet/catalog";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { PUBLIC_LOCALES, type Locale } from "@/lib/i18n/config";
 import { currentLocale, getDict, type Dictionary } from "@/lib/i18n/get-dictionary";
@@ -29,7 +29,7 @@ export async function generateMetadata(): Promise<Metadata> {
 async function BookingOffer({ locale, d }: { locale: Locale; d: Dictionary }) {
   // Read when the page is asked for, not when it is built: online payment is switched on by the server's settings
   await connection();
-  const [vehicles, rules] = await Promise.all([bookableFleet(), bookingRules()]);
+  const [vehicles, rules, rateOverrides] = await Promise.all([bookableFleet(), bookingRules(), liveRateOverrides()]);
   const leadMinutes = leadMinutesFrom(rules);
   const leadError = leadTooSoonMessage(rules, d.forms);
   return (
@@ -42,6 +42,7 @@ async function BookingOffer({ locale, d }: { locale: Locale; d: Dictionary }) {
       fleetDict={d.fleetSection}
       vehicleAdvise={d.quoteForm.vehicleAdvise}
       vehicles={vehicles}
+      rateOverrides={rateOverrides}
       bookPath={localizedPath("/book", locale)}
       privacyHref={localizedPath("/privacy", locale)}
       homeHref={localizedPath("/", locale)}

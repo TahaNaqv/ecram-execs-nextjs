@@ -29,7 +29,7 @@ import { DateTimeField, type DateTimeCopy } from "@/components/date-time-field";
 import { GuestsPicker, guestsText, partyLine } from "./guests-picker";
 import { hourlyDurations } from "@/lib/quotes/constants";
 import { MAX_STOPS } from "@/lib/quotes/stops";
-import { MIN_HOURS } from "@/lib/pricing/rates";
+import { MIN_HOURS, type RateOverrides } from "@/lib/pricing/rates";
 import { adjacentPlaceTexts, carsCapacityProblem, involvesAirport, MAX_PER_CAR, normalizeTrip, samePlace, type Place, type Stop, type Trip } from "./trip";
 import { cleanPhoneInput } from "@/lib/phone";
 import { isBeforeLead, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
@@ -307,6 +307,7 @@ export function ReviewStep({
   lockedNotice,
   gallery,
   vehicles = FLEET,
+  rateOverrides,
   messages,
   dateTimeCopy,
   onEdit,
@@ -337,6 +338,7 @@ export function ReviewStep({
   lockedNotice?: ReactNode;
   gallery: GalleryCopy;
   vehicles?: readonly OfferedVehicle[];
+  rateOverrides?: RateOverrides;
   messages: TripMessages;
   dateTimeCopy: DateTimeCopy;
   onEdit: (step: BookingStep) => void;
@@ -510,7 +512,7 @@ export function ReviewStep({
     const others = trip.cars.filter((car) => car.key !== key);
     const cars = key === "advise" || count <= 0 ? (key === "advise" ? [] : others) : [...others, { key, count: Math.min(MAX_PER_CAR, count) }];
     const next = normalizeTrip(cars.length > 0 ? { ...trip, cars, vehicle: cars[0].key } : { ...trip, cars: [], vehicle: "advise" });
-    const problem = carsCapacityProblem(next.cars, next.pax, next.bags);
+    const problem = carsCapacityProblem(next.cars, next.pax, next.bags, vehicles);
     setFormErrors(
       problem.passengers || problem.luggage
         ? { vehicle: problem.passengers && problem.luggage ? messages.vehicleBoth : problem.passengers ? messages.vehiclePassengers : messages.vehicleLuggage }
@@ -657,7 +659,7 @@ export function ReviewStep({
   const segment = segmentOf(variant);
   const drive = estimate && estimate !== "pending" ? estimate : null;
   const waits = tripWaitMinutes(trip);
-  const price = tripPrice(trip, segment, drive?.seconds ?? null, drive?.meters ?? null, waitingMinutes, minHours);
+  const price = tripPrice(trip, segment, drive?.seconds ?? null, drive?.meters ?? null, waitingMinutes, minHours, rateOverrides, vehicles);
   const timing = payOnline && price && price.total > 0 ? launchSchedule(trip.at, amsterdamDay(), price.total, price) : null;
   const payPlan = timing?.plan ?? null;
   const payLead = leadNotice(trip.at, amsterdamDay());
@@ -705,7 +707,7 @@ export function ReviewStep({
   const convoy = convoySentence(t, trip);
   const listed =
     picks.length > 1 || (picks[0]?.count ?? 0) > 1
-      ? picks.map((p) => `${p.count} × ${vehicleByKey(p.key)?.name ?? p.key}`).join(", ")
+      ? picks.map((p) => `${p.count} × ${vehicles.find((item) => item.key === p.key)?.name ?? vehicleByKey(p.key)?.name ?? p.key}`).join(", ")
       : null;
   if (listed) ride.push([t.reviewVehicle, listed]);
   else if (convoy) ride.push([t.reviewVehicle, convoy]);
@@ -723,9 +725,9 @@ export function ReviewStep({
       : undefined;
   const lead = picks.length > 0 ? vehicleByKey(picks[0].key) : plan?.vehicle ?? activeSingleVehicle ?? propChosen ?? advised;
   const extra = picks[0] ? vehicles.find((item) => item.key === picks[0].key) : undefined;
-  const name = advised?.name || label || lead?.name || extra?.name || vehicleAdvise;
+  const name = advised?.name || label || extra?.name || lead?.name || vehicleAdvise;
   const photos = (extra?.images?.length ? extra.images : lead?.images ?? []).slice(0, MAX_GALLERY_IMAGES);
-  const seats = label ? null : lead?.specs?.passengers ?? null;
+  const seats = label ? null : extra?.seats ?? lead?.specs?.passengers ?? null;
 
   const renderSectionActions = (
     sectionKey: Exclude<EditableSection, null>,
@@ -1163,7 +1165,7 @@ export function ReviewStep({
                     <span className="flex flex-col gap-1 font-serif text-[22px] leading-tight">
                       {picks.map((p) => (
                         <span key={p.key}>
-                          {p.count} × {vehicleByKey(p.key)?.name ?? p.key}
+                          {p.count} × {vehicles.find((item) => item.key === p.key)?.name ?? vehicleByKey(p.key)?.name ?? p.key}
                         </span>
                       ))}
                     </span>
@@ -1197,6 +1199,7 @@ export function ReviewStep({
                 timed={Boolean(estimate && estimate !== "pending")}
                 copy={t}
                 locale={locale}
+                vehicles={vehicles}
               />
               {payPlan && (
                 <p className="m-0 mt-3 text-[13px] leading-snug text-ink-800">

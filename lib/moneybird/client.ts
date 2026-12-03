@@ -118,8 +118,14 @@ function handleMockMoneybird<T>(method: string, path: string, body: unknown): T 
   }
   if (method === "POST" && path.startsWith("sales_invoices.json")) {
     const s = reqBody?.sales_invoice as Record<string, unknown> | undefined;
-    const details = (s?.details_attributes ?? []) as Array<{ price?: string | number; amount?: string | number }>;
-    const total = details.reduce((sum: number, d) => sum + Math.round(Number(d.price ?? 0) * 100) * Number(d.amount ?? 1), 0);
+    const details = (s?.details_attributes ?? []) as Array<{ price?: string | number; amount?: string | number; tax_rate_id?: string }>;
+    const inclTax = s?.prices_are_incl_tax !== false;
+    const total = details.reduce((sum: number, d) => {
+      const lineCents = Math.round(Number(d.price ?? 0) * 100) * Number(d.amount ?? 1);
+      if (inclTax) return sum + lineCents;
+      const vatBp = d.tax_rate_id === "mock_tax_21" ? 2100 : d.tax_rate_id === "mock_tax_9" ? 900 : 0;
+      return sum + lineCents + Math.round((lineCents * vatBp) / 10_000);
+    }, 0);
     const moneyStr = (total / 100).toFixed(2);
     const newId = mockId();
     return rememberMock({

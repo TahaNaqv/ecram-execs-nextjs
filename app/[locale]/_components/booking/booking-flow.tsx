@@ -26,6 +26,7 @@ import {
   kmPerHour,
   MIN_HOURS,
   type Price,
+  type RateOverrides,
   type Segment,
   SERVICE_FEE_CENTS,
 } from "@/lib/pricing/rates";
@@ -229,6 +230,7 @@ export function BookingFlow({
   fleetDict,
   vehicleAdvise,
   vehicles: offered,
+  rateOverrides,
   initialTrip: givenTrip,
   initialStep,
   result,
@@ -260,6 +262,7 @@ export function BookingFlow({
   fleetDict: FleetDictionary;
   vehicleAdvise: string;
   vehicles: OfferedVehicle[];
+  rateOverrides?: RateOverrides;
   initialTrip: Trip;
   initialStep: BookingStep;
   result: BookingResult;
@@ -462,7 +465,7 @@ export function BookingFlow({
                 const origin = returnTo;
                 const requote = routeOrWhenChanged(trip, next);
                 const chosenCars = next.cars.length > 0 ? next.cars : next.vehicle && next.vehicle !== "advise" ? [{ key: next.vehicle, count: 1 }] : [];
-                const fit = carsCapacityProblem(chosenCars, next.pax, next.bags);
+                const fit = carsCapacityProblem(chosenCars, next.pax, next.bags, vehicles);
                 const capacity = fit.passengers || fit.luggage;
                 setTrip(next);
                 setDraft(next);
@@ -495,6 +498,7 @@ export function BookingFlow({
           locale={locale}
           vehicles={vehicles}
           soon={soonCars}
+          rateOverrides={rateOverrides}
           copy={t}
           waitingMinutes={waitingMinutes}
           minHours={minHours}
@@ -505,7 +509,11 @@ export function BookingFlow({
             setTrip((current) => {
               const next = withCarCount(current, key, count);
               if (current.pax <= 7) return next;
-              const solo = new Set(FLEET.filter((vehicle) => (vehicle.specs?.passengers ?? 0) >= current.pax).map((vehicle) => vehicle.key));
+              const solo = new Set(
+                vehicles
+                  .filter((offer) => (offer.seats ?? FLEET.find((v) => v.key === (normalizeVehicleKey(offer.key) ?? offer.key))?.specs?.passengers ?? 0) >= current.pax)
+                  .map((offer) => normalizeVehicleKey(offer.key) ?? offer.key),
+              );
               if (solo.size === 0) return next;
               const cars = next.cars.filter((car) => solo.has(normalizeVehicleKey(car.key) ?? car.key));
               return normalizeTrip({ ...next, cars, vehicle: cars[0]?.key ?? "" });
@@ -515,11 +523,12 @@ export function BookingFlow({
           onBack={showJourney}
           onNext={() => {
             let next = trip;
-            const solo = FLEET.filter((vehicle) => (vehicle.specs?.passengers ?? 0) >= trip.pax);
-            const kept = trip.pax > 7 && solo.length > 0 ? trip.cars.filter((car) => solo.some((vehicle) => vehicle.key === (normalizeVehicleKey(car.key) ?? car.key))) : trip.cars;
+            const solo = vehicles.filter((offer) => (offer.seats ?? FLEET.find((v) => v.key === (normalizeVehicleKey(offer.key) ?? offer.key))?.specs?.passengers ?? 0) >= trip.pax);
+            const kept = trip.pax > 7 && solo.length > 0 ? trip.cars.filter((car) => solo.some((offer) => (normalizeVehicleKey(offer.key) ?? offer.key) === (normalizeVehicleKey(car.key) ?? car.key))) : trip.cars;
             if (kept.length > 0) next = { ...trip, cars: kept, vehicle: kept[0].key };
             else if (trip.vehicle !== "advise") {
-              if (trip.pax > LARGEST_CAR_SEATS) next = { ...trip, vehicle: "advise" };
+              const maxSeats = Math.max(LARGEST_CAR_SEATS, ...vehicles.map((offer) => offer.seats ?? 0));
+              if (trip.pax > maxSeats) next = { ...trip, vehicle: "advise" };
               else {
                 const pick = suggestVehicle(vehicles, { pax: trip.pax, bags: trip.bags });
                 next = pick ? { ...trip, vehicle: pick.key, cars: [{ key: pick.key, count: 1 }] } : { ...trip, vehicle: "advise" };
@@ -590,6 +599,7 @@ export function BookingFlow({
           lockedNotice={lockedNotice}
           gallery={galleryCopy(fleetDict)}
           vehicles={vehicles}
+          rateOverrides={rateOverrides}
           messages={messages}
           dateTimeCopy={dateTimeCopy}
           leadMinutes={leadMinutes}
@@ -671,6 +681,7 @@ function CarStep({
   locale,
   vehicles,
   soon,
+  rateOverrides,
   copy: t,
   waitingMinutes = 15,
   minHours = MIN_HOURS,
@@ -688,6 +699,7 @@ function CarStep({
   locale: Locale;
   vehicles: OfferedVehicle[];
   soon: OfferedVehicle[];
+  rateOverrides?: RateOverrides;
   copy: BookingCopy;
   waitingMinutes?: number;
   minHours?: number;
@@ -702,12 +714,21 @@ function CarStep({
   const cars = vehicles.flatMap((offer) => {
     const known = FLEET.find((vehicle) => vehicle.key === normalizeVehicleKey(offer.key));
     if (known) {
+      const liveSeats = offer.seats ?? known.specs?.passengers ?? null;
+      const liveBags = offer.bags ?? bagCapacity(known);
       return [
         {
-          vehicle: { ...known, images: offer.images?.length ? offer.images : known.images },
-          seats: offer.seats ?? known.specs?.passengers ?? null,
-          bags: offer.bags ?? bagCapacity(known),
-          rates: null as OfferedVehicle["rates"],
+          vehicle: {
+            ...known,
+            name: offer.name || known.name,
+            images: offer.images?.length ? offer.images : known.images,
+            specs: known.specs
+              ? { ...known.specs, passengers: liveSeats ?? known.specs.passengers }
+              : undefined,
+          },
+          seats: liveSeats,
+          bags: liveBags,
+          rates: (segment === "corporate" ? offer.corporateRates ?? offer.rates : offer.rates) ?? null,
         },
       ];
     }
@@ -735,7 +756,7 @@ function CarStep({
         },
         seats,
         bags: offer.bags ?? seats ?? 1,
-        rates: offer.rates ?? null,
+        rates: (segment === "corporate" ? offer.corporateRates ?? offer.rates : offer.rates) ?? null,
       },
     ];
   });
@@ -752,7 +773,7 @@ function CarStep({
   const rateOf = (key: string) =>
     days.flatMap((day) => {
       const custom = cars.find((car) => car.vehicle.key === key)?.rates;
-      const rate = displayHourly(key, segment, day) ?? custom?.[day] ?? null;
+      const rate = custom?.[day] ?? displayHourly(key, segment, day, rateOverrides) ?? null;
       if (rate === null) return [];
       const price = formatCents(rate, locale);
       return [split ? interpolate(t.carRateDay, { price, day: dayLabel(t, day) }) : interpolate(t.carRate, { price })];
@@ -770,7 +791,7 @@ function CarStep({
       boots += (card.bags ?? 99) * pick.count;
     }
     const bagsNeeded = Math.max(0, trip.bags - (trip.extras.some((e) => e.key === TRAILER_KEY) ? TRAILER_SUITCASES : 0));
-    if (!any) return carsCapacityProblem(trip.cars, trip.pax, bagsNeeded);
+    if (!any) return carsCapacityProblem(trip.cars, trip.pax, bagsNeeded, vehicles);
     return { passengers: trip.pax > seats, luggage: bagsNeeded > boots };
   })();
 

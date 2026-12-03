@@ -33,16 +33,23 @@ export function chargeBilling(input: {
 }
 
 /** The VAT inside a VAT-inclusive amount. */
-export const vatInside = (grossCents: number, basisPoints: number) => grossCents - Math.round((grossCents * 10_000) / (10_000 + basisPoints));
+export const vatInside = (grossCents: number, basisPoints: number) => {
+  const safeGross = Math.round(grossCents);
+  return safeGross - Math.round((safeGross * 10_000) / (10_000 + basisPoints));
+};
 
 /** Close protection is a service at the standard rate: 21% VAT (booking_charges.vat_basis_points defaults to it too). */
 export const CLOSE_PROTECTION_VAT_BP = 2100;
 
 /** A VAT-exclusive amount with its VAT added (the team types close protection excl. VAT: the client, 29 Nov 2026). */
-export const withVat = (netCents: number, basisPoints: number) => netCents + Math.round((netCents * basisPoints) / 10_000);
+export const withVat = (netCents: number, basisPoints: number) => {
+  const safeNet = Math.round(netCents);
+  return safeNet + Math.round((safeNet * basisPoints) / 10_000);
+};
 
 /** A VAT-inclusive amount split into its net part and its VAT; exact for amounts made with withVat. */
 export function vatSplit(grossCents: number, basisPoints: number): { netCents: number; vatCents: number } {
-  const vatCents = vatInside(grossCents, basisPoints);
-  return { netCents: grossCents - vatCents, vatCents };
+  const safeGross = Math.round(grossCents);
+  const vatCents = vatInside(safeGross, basisPoints);
+  return { netCents: safeGross - vatCents, vatCents };
 }

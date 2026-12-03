@@ -46,6 +46,9 @@ export type RequestEventParams = {
   number?: string;
   /** `paid`: how the customer paid online (Mollie's method: ideal, creditcard, …). */
   method?: string;
+  /** Deduplication keys for payment completion events. */
+  paymentRowId?: string;
+  mollieId?: string;
   /** `notice_sent` / `card_expires`: the day concerned ("YYYY-MM-DD"). */
   date?: string;
 };

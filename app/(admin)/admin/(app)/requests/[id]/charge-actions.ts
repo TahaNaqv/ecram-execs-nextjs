@@ -1,15 +1,15 @@
 "use server";
 
-import { refresh } from "next/cache";
+import { refresh, revalidatePath } from "next/cache";
 import { can } from "@/lib/admin/access";
-import { addCloseProtection, cancelCharge } from "@/lib/admin/charges";
+import { addCloseProtection, cancelCharge, type AddResult } from "@/lib/admin/charges";
 import { requireAdmin } from "@/lib/auth/session";
 import { CLOSE_PROTECTION_VAT_BP, withVat } from "@/lib/payments/charges";
 
 const UUID = /^[0-9a-f-]{36}$/i;
 
 /** Close protection on a booking after it was made: staff who may approve bookings only (as the security notes). */
-export async function addCloseProtectionAction(formData: FormData): Promise<{ ok: true; billing: "balance" | "separate" } | { error: string }> {
+export async function addCloseProtectionAction(formData: FormData): Promise<AddResult> {
   const admin = await requireAdmin();
   if (!can(admin.role, admin.permissions, "approve")) return { error: "Only staff who can approve bookings can add close protection." };
   const requestId = String(formData.get("requestId") ?? "");
@@ -23,7 +23,12 @@ export async function addCloseProtectionAction(formData: FormData): Promise<{ ok
   const description = String(formData.get("description") ?? "").trim().replace(/\s+/g, " ") || "Close protection";
   if (description.length > 120) return { error: "The description can be at most 120 characters." };
   const result = await addCloseProtection({ requestId, amountCents, description, adminId: admin.id, notify: formData.get("notify") === "on" });
-  if ("ok" in result) refresh();
+  if ("ok" in result) {
+    revalidatePath(`/admin/requests/${requestId}`);
+    revalidatePath("/admin/financials");
+    revalidatePath("/admin");
+    refresh();
+  }
   return result;
 }
 
@@ -33,6 +38,10 @@ export async function cancelChargeAction(formData: FormData): Promise<{ ok: true
   const chargeId = String(formData.get("chargeId") ?? "");
   if (!UUID.test(chargeId)) return { error: "This charge could not be found." };
   const result = await cancelCharge({ chargeId, adminId: admin.id, credited: formData.get("credited") === "on" });
-  if ("ok" in result) refresh();
+  if ("ok" in result) {
+    revalidatePath("/admin/requests/[id]", "page");
+    revalidatePath("/admin/financials");
+    refresh();
+  }
   return result;
 }

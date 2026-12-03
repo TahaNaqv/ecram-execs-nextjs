@@ -1,184 +1,246 @@
-import { connection } from "next/server";
-import { NextRequest, NextResponse } from "next/server";
-import { desc, eq, or } from "drizzle-orm";
+import { connection, NextRequest, NextResponse } from "next/server";
+import { and, eq, or } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
+import { getAdmin } from "@/lib/auth/session";
 import { formatEuro } from "@/lib/admin/format";
 import { buildBookingReceipt, type ReceiptBooking } from "@/lib/admin/financial-receipt";
-import { getDictionary } from "@/lib/i18n/get-dictionary";
+import { emailAccessVerificationCode } from "@/lib/email";
 import type { Locale } from "@/lib/i18n/config";
+import { getDictionary } from "@/lib/i18n/get-dictionary";
+import { publicOrigin } from "@/lib/mollie/origin";
+import { vatSplit } from "@/lib/payments/charges";
+import { withinLimit } from "@/lib/rate-limit";
+import {
+  MOCK_INVOICE_COOKIE,
+  isMockMoneybirdBlocked,
+  mockInvoiceVerificationCode,
+  signMockInvoiceAccess,
+  verifyMockInvoiceAccess,
+  verifyMockInvoiceCode,
+} from "@/lib/mollie/receipt";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const NO_CACHE_HEADERS = {
   "Cache-Control": "private, no-cache, no-store, must-revalidate",
   "X-Robots-Tag": "noindex",
 };
 
+const esc = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
+
+async function resolveInvoiceAndBooking(rawId: string) {
+  const id = rawId.trim();
+  if (!id) return null;
+
+  const isUuid = UUID_RE.test(id);
+  const invoiceCond = isUuid
+    ? or(
+        eq(schema.moneybirdInvoices.id, id),
+        eq(schema.moneybirdInvoices.moneybirdId, id),
+        eq(schema.moneybirdInvoices.reference, id),
+        eq(schema.moneybirdInvoices.number, id),
+      )
+    : or(
+        eq(schema.moneybirdInvoices.moneybirdId, id),
+        eq(schema.moneybirdInvoices.reference, id),
+        eq(schema.moneybirdInvoices.number, id),
+      );
+
+  const [invoice] = await db.select().from(schema.moneybirdInvoices).where(invoiceCond).limit(1);
+
+  let booking: typeof schema.quoteRequests.$inferSelect | null = null;
+  if (invoice?.requestId && UUID_RE.test(invoice.requestId)) {
+    const [found] = await db
+      .select()
+      .from(schema.quoteRequests)
+      .where(eq(schema.quoteRequests.id, invoice.requestId))
+      .limit(1);
+    booking = found ?? null;
+  }
+
+  if (!booking && !invoice) {
+    const bookingCond = isUuid
+      ? or(eq(schema.quoteRequests.id, id), eq(schema.quoteRequests.reference, id))
+      : eq(schema.quoteRequests.reference, id);
+    const [found] = await db.select().from(schema.quoteRequests).where(bookingCond).limit(1);
+    booking = found ?? null;
+  }
+
+  if (!booking) return null;
+  const scopeKey = invoice?.id ?? invoice?.moneybirdId ?? booking.id;
+  return { invoice: invoice ?? null, booking, scopeKey };
+}
+
+function renderCodeGate(id: string, sent: boolean, error: string | null): string {
+  const safeId = esc(id);
+  const statusLine = error
+    ? `<p id="msg" class="msg err">${esc(error)}</p>`
+    : sent
+      ? `<p id="msg" class="msg ok">A 6-digit access code has been sent to the booking email address.</p>`
+      : `<p id="msg" class="msg"></p>`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Invoice Verification · Moneybird Mock</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { width: 100%; max-width: 440px; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 28px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); }
+    .title { font-size: 18px; font-weight: 700; color: #111827; }
+    .sub { margin-top: 8px; font-size: 14px; color: #4b5563; line-height: 1.5; }
+    form { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
+    input[name="code"] { padding: 12px; font-size: 18px; letter-spacing: 0.3em; text-align: center; font-family: ui-monospace, Consolas, monospace; border: 1px solid #d1d5db; border-radius: 8px; }
+    button { cursor: pointer; padding: 10px 14px; border-radius: 8px; font-size: 14px; font-weight: 600; border: 1px solid #1d70b8; background: #1d70b8; color: #fff; }
+    button.secondary { background: #fff; color: #1d70b8; border-color: #d1d5db; }
+    .msg { margin-top: 12px; font-size: 13px; min-height: 18px; }
+    .msg.err { color: #b91c1c; }
+    .msg.ok { color: #047857; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="title">Enter the access code to view the invoice</div>
+    <p class="sub">To protect customer privacy, enter the 6-digit verification code sent to your email address.</p>
+    ${statusLine}
+    <form id="verify-form" method="post" action="/api/mock/moneybird/invoice">
+      <input type="hidden" name="id" value="${safeId}" />
+      <input type="hidden" name="action" value="verify" />
+      <input id="code-input" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000" required />
+      <button type="submit">Unlock Invoice</button>
+    </form>
+    <form id="send-form" method="post" action="/api/mock/moneybird/invoice" style="margin-top: 10px;">
+      <input type="hidden" name="id" value="${safeId}" />
+      <input type="hidden" name="action" value="send" />
+      <button type="submit" class="secondary">Send access code by email</button>
+    </form>
+  </div>
+  <script>
+    const msg = document.getElementById('msg');
+    document.getElementById('verify-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const code = document.getElementById('code-input').value.trim();
+      const res = await fetch('/api/mock/moneybird/invoice', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'accept': 'application/json' },
+        body: JSON.stringify({ id: ${JSON.stringify(id)}, action: 'verify', code }),
+      });
+      if (res.ok) {
+        window.location.href = '/api/mock/moneybird/invoice?id=' + encodeURIComponent(${JSON.stringify(id)});
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      msg.className = 'msg err';
+      msg.textContent = typeof data.error === 'string' ? data.error : 'Invalid access code.';
+    });
+    document.getElementById('send-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const res = await fetch('/api/mock/moneybird/invoice', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'accept': 'application/json' },
+        body: JSON.stringify({ id: ${JSON.stringify(id)}, action: 'send' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        msg.className = 'msg ok';
+        msg.textContent = 'Access code sent to your email.';
+      } else {
+        msg.className = 'msg err';
+        msg.textContent = typeof data.error === 'string' ? data.error : 'Could not send access code.';
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
 export async function GET(request: NextRequest) {
   await connection();
   try {
+    const origin = (await publicOrigin()) ?? new URL(request.url).origin;
+    if (isMockMoneybirdBlocked(origin)) {
+      return NextResponse.json({ error: "Not found" }, { status: 404, headers: NO_CACHE_HEADERS });
+    }
+
     const { searchParams } = new URL(request.url);
-    const id = searchParams.get("id")?.trim() || "mock_mb_12345";
-    const wantPdf = searchParams.get("pdf") === "1" || searchParams.get("format") === "pdf" || searchParams.get("download") === "1";
+    const id = searchParams.get("id")?.trim() ?? "";
+    const wantPdf =
+      searchParams.get("pdf") === "1" || searchParams.get("format") === "pdf" || searchParams.get("download") === "1";
+    const forceCustomerView = searchParams.get("view") === "customer";
 
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
-
-    // 1. Look up invoice by moneybirdId, reference, number, or internal id
-    let invoice = null;
-    try {
-      const invoiceCond = isUuid
-        ? or(
-            eq(schema.moneybirdInvoices.id, id),
-            eq(schema.moneybirdInvoices.moneybirdId, id),
-            eq(schema.moneybirdInvoices.reference, id),
-            eq(schema.moneybirdInvoices.number, id),
-          )
-        : or(
-            eq(schema.moneybirdInvoices.moneybirdId, id),
-            eq(schema.moneybirdInvoices.reference, id),
-            eq(schema.moneybirdInvoices.number, id),
-          );
-
-      const [found] = await db
-        .select()
-        .from(schema.moneybirdInvoices)
-        .where(invoiceCond)
-        .limit(1);
-      invoice = found ?? null;
-    } catch (dbErr) {
-      console.warn("[mock/moneybird/invoice] could not query invoices table", dbErr);
+    if (!id) {
+      return NextResponse.json({ error: "Missing invoice id." }, { status: 400, headers: NO_CACHE_HEADERS });
     }
 
-    // 2. Look up booking details
-    let booking: typeof schema.quoteRequests.$inferSelect | null = null;
-    if (invoice?.requestId) {
-      const isReqUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invoice.requestId);
-      if (isReqUuid) {
-        try {
-          const [found] = await db
-            .select()
-            .from(schema.quoteRequests)
-            .where(eq(schema.quoteRequests.id, invoice.requestId))
-            .limit(1);
-          booking = found ?? null;
-        } catch (dbErr) {
-          console.warn("[mock/moneybird/invoice] could not query booking by requestId", dbErr);
-        }
+    const found = await resolveInvoiceAndBooking(id);
+    if (!found) {
+      return NextResponse.json({ error: "Invoice not found." }, { status: 404, headers: NO_CACHE_HEADERS });
+    }
+
+    const { invoice, booking, scopeKey } = found;
+    const admin = await getAdmin();
+    const cookie = request.cookies.get(MOCK_INVOICE_COOKIE)?.value;
+    const authorized = (!forceCustomerView && Boolean(admin)) || verifyMockInvoiceAccess(cookie, booking.id, scopeKey);
+
+    if (!authorized) {
+      const wantsJson = wantPdf || request.headers.get("accept")?.includes("application/json");
+      if (wantsJson) {
+        return NextResponse.json({ error: "Access code required." }, { status: 401, headers: NO_CACHE_HEADERS });
       }
+      const sent = searchParams.get("sent") === "1";
+      const err = searchParams.get("err") === "invalid" ? "Invalid or expired access code." : null;
+      return new NextResponse(renderCodeGate(id, sent, err), {
+        status: 401,
+        headers: { ...NO_CACHE_HEADERS, "Content-Type": "text/html; charset=utf-8" },
+      });
     }
 
-    if (!booking) {
-      try {
-        const bookingCond = isUuid
-          ? or(eq(schema.quoteRequests.id, id), eq(schema.quoteRequests.reference, id))
-          : eq(schema.quoteRequests.reference, id);
+    const charges = await db
+      .select()
+      .from(schema.bookingCharges)
+      .where(and(eq(schema.bookingCharges.requestId, booking.id), eq(schema.bookingCharges.status, "active")));
 
-        const [byRefOrId] = await db
-          .select()
-          .from(schema.quoteRequests)
-          .where(bookingCond)
-          .limit(1);
-        booking = byRefOrId ?? null;
-      } catch {
-        // ignore
-      }
-    }
-
-    if (!booking) {
-      try {
-        const [latest] = await db
-          .select()
-          .from(schema.quoteRequests)
-          .orderBy(desc(schema.quoteRequests.createdAt))
-          .limit(1);
-        booking = latest ?? null;
-      } catch {
-        // ignore
-      }
-    }
-
-    // 3. Fallback mock values if DB has no booking
-    const fallbackBooking = {
-      id: "00000000-0000-0000-0000-000000000001",
-      reference: "EE-ABC123",
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      status: "confirmed",
-      service: "hourly",
-      collection: "Amsterdam Airport Schiphol (AMS)",
-      destination: null,
-      destinations: null,
-      destinationWaits: null,
-      pickupAt: new Date(Date.now() + 86400000).toISOString(),
-      returnAt: null,
-      durationHours: 2,
-      passengers: 2,
-      luggage: 2,
-      handLuggage: 2,
-      vehicle: "audi",
-      vehicleCount: 1,
-      vehicles: [{ key: "audi", count: 1 }],
-      flightNumber: null,
-      notes: null,
-      name: "Valued Client",
-      email: "client@example.com",
-      phone: "+31 6 12345678",
-      passengerName: null,
-      passengerPhone: null,
-      quotedAmount: "178.63",
-      priceEstimate: {
-        version: "2027-01",
-        segment: "public",
-        exact: true,
-        legs: [],
-        rides: 15000,
-        vat: 1350,
-        fee: 1250,
-        feeVat: 263,
-        extras: [],
-        extrasVat: 0,
-        total: 17863,
-      },
-      locale: "en",
-      paymentPlan: null,
-      corporateContactId: null,
-      entity: null,
-      itinerary: null,
-    } as unknown as typeof schema.quoteRequests.$inferSelect;
-
-    const effectiveBooking = booking ?? fallbackBooking;
-    const isDutch = effectiveBooking.locale === "nl";
+    const isDutch = booking.locale === "nl";
     const receiptLocale: Locale = isDutch ? "nl" : "en";
 
-    // 4. Return PDF directly if requested
     if (wantPdf) {
       const dict = await getDictionary(receiptLocale);
       const receiptInput: ReceiptBooking = {
-        reference: effectiveBooking.reference,
-        name: effectiveBooking.name,
-        email: effectiveBooking.email,
-        phone: effectiveBooking.phone,
-        collection: effectiveBooking.collection,
-        destination: effectiveBooking.destination,
-        destinations: effectiveBooking.destinations,
-        pickupAt: effectiveBooking.pickupAt,
-        createdAt: effectiveBooking.createdAt,
-        vehicle: effectiveBooking.vehicle,
-        vehicles: effectiveBooking.vehicles,
-        quotedAmount: effectiveBooking.quotedAmount,
-        priceEstimate: effectiveBooking.priceEstimate,
-        service: effectiveBooking.service,
-        durationHours: effectiveBooking.durationHours,
-        entity: effectiveBooking.entity,
-        itinerary: effectiveBooking.itinerary,
-        passengers: effectiveBooking.passengers,
-        luggage: effectiveBooking.luggage,
-        handLuggage: effectiveBooking.handLuggage,
+        reference: booking.reference,
+        name: booking.name,
+        email: booking.email,
+        phone: booking.phone,
+        collection: booking.collection,
+        destination: booking.destination,
+        destinations: booking.destinations,
+        pickupAt: booking.pickupAt,
+        createdAt: booking.createdAt,
+        vehicle: booking.vehicle,
+        vehicles: booking.vehicles,
+        quotedAmount: booking.quotedAmount,
+        priceEstimate: booking.priceEstimate,
+        service: booking.service,
+        durationHours: booking.durationHours,
+        entity: booking.entity,
+        itinerary: booking.itinerary,
+        passengers: booking.passengers,
+        luggage: booking.luggage,
+        handLuggage: booking.handLuggage,
+        charges: charges.map((c) => ({
+          description: c.description,
+          amountCents: c.amountCents,
+          vatBasisPoints: c.vatBasisPoints,
+        })),
       };
 
       const pdfBytes = buildBookingReceipt(
         receiptInput,
         {
-          status: dict.admin.statuses[effectiveBooking.status] ?? effectiveBooking.status,
-          service: dict.services[effectiveBooking.service] ?? effectiveBooking.service,
+          status: dict.admin.statuses[booking.status] ?? booking.status,
+          service: dict.services[booking.service] ?? booking.service,
           hourly: dict.admin.requestDetail.durationValue,
           net: dict.admin.financials.receiptNet,
           vatLow: dict.booking.priceVat,
@@ -204,7 +266,7 @@ export async function GET(request: NextRequest) {
         receiptLocale,
       );
 
-      const safeRef = effectiveBooking.reference.replace(/[^A-Za-z0-9-]/g, "") || "receipt";
+      const safeRef = (invoice?.number || booking.reference).replace(/[^A-Za-z0-9-]/g, "") || "invoice";
       return new Response(Buffer.from(pdfBytes), {
         status: 200,
         headers: {
@@ -215,43 +277,87 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // 5. Build Moneybird live view replica data
-    // Full invoice total (never unpaid remaining): line + Total use this; Total due uses unpaid when set.
-    // Prefer the booking's full price for the main invoice — older mock sends stored a hardcoded €178.63.
     const estimateCents =
-      effectiveBooking.priceEstimate && typeof (effectiveBooking.priceEstimate as { total?: unknown }).total === "number"
-        ? Math.round(Number((effectiveBooking.priceEstimate as { total: number }).total))
+      booking.priceEstimate && typeof (booking.priceEstimate as { total?: unknown }).total === "number"
+        ? Math.round(Number((booking.priceEstimate as { total: number }).total))
         : 0;
-    const quotedCents = effectiveBooking.quotedAmount ? Math.round(Number(effectiveBooking.quotedAmount) * 100) : 0;
+    const quotedCents = booking.quotedAmount ? Math.round(Number(booking.quotedAmount) * 100) : 0;
     const bookingCents = quotedCents || estimateCents;
     const stored = typeof invoice?.totalCents === "number" && invoice.totalCents > 0 ? invoice.totalCents : 0;
-    const refKey = `${invoice?.reference ?? ""} ${invoice?.number ?? ""} ${effectiveBooking.reference ?? ""}`;
-    const partialInvoice = /-(FEE|CP\d+)\b/i.test(refKey);
+    const refKey = `${invoice?.reference ?? ""} ${invoice?.number ?? ""} ${booking.reference ?? ""}`;
+    const matchedCharge = invoice
+      ? charges.find(
+          (c) =>
+            (c.moneybirdId && (c.moneybirdId === invoice.moneybirdId || c.moneybirdId === invoice.id)) ||
+            `${booking.reference}-CP`.toUpperCase() === (invoice.reference ?? "").slice(0, booking.reference.length + 3).toUpperCase(),
+        )
+      : undefined;
+    const partialInvoice = /-(FEE|CP\d+)\b/i.test(refKey) || Boolean(matchedCharge);
     const invoiceTotalCents = partialInvoice && stored > 0 ? stored : bookingCents || stored || 0;
     const unpaidRaw = typeof invoice?.unpaidCents === "number" && invoice.unpaidCents >= 0 ? invoice.unpaidCents : null;
-    // If unpaid was the old mock demo total but the booking is larger, treat the full amount as still due
     const unpaid =
       unpaidRaw != null && !(unpaidRaw === stored && bookingCents > stored && !partialInvoice) ? unpaidRaw : invoiceTotalCents;
     const dueCents = Math.min(Math.max(0, unpaid), invoiceTotalCents);
-    const invoiceNumber = (invoice?.number || effectiveBooking.reference || "2026-0019").trim();
+    const invoiceNumber = (invoice?.number || booking.reference).trim();
     const totalFormatted = formatEuro((invoiceTotalCents / 100).toFixed(2));
     const dueFormatted = formatEuro((dueCents / 100).toFixed(2));
-    const clientName = effectiveBooking.name || "Valued Client";
-    const clientEmail = effectiveBooking.email || "guest@example.com";
-    const reference = effectiveBooking.reference;
     const downloadPdfUrl = `/api/mock/moneybird/invoice?id=${encodeURIComponent(id)}&pdf=1`;
-    const backUrl = booking?.id ? `/admin/requests/${booking.id}` : "/admin";
+    const backUrl = admin ? `/admin/requests/${booking.id}` : "#";
+
+    const balanceCharges = charges.filter((c) => !partialInvoice && c.billing === "balance");
+    const balanceChargesCents = balanceCharges.reduce((s, c) => s + c.amountCents, 0);
+    const baseCents = Math.max(0, invoiceTotalCents - balanceChargesCents);
+
+    let lineRowsHtml = "";
+    if (matchedCharge) {
+      const split = vatSplit(matchedCharge.amountCents, matchedCharge.vatBasisPoints);
+      const ratePct = Math.round(matchedCharge.vatBasisPoints / 100);
+      lineRowsHtml = `
+        <tr>
+          <td>
+            <strong>${esc(matchedCharge.description)}</strong>
+            <div style="font-size:12px;color:#6b7280;margin-top:2px;">
+              Net ${esc(formatEuro((split.netCents / 100).toFixed(2)))} + ${ratePct}% VAT ${esc(formatEuro((split.vatCents / 100).toFixed(2)))}
+            </div>
+          </td>
+          <td class="num">${ratePct}%</td>
+          <td class="num">${esc(formatEuro((invoiceTotalCents / 100).toFixed(2)))}</td>
+        </tr>`;
+    } else {
+      lineRowsHtml = `
+        <tr>
+          <td>
+            <strong>Executive Chauffeur Service</strong>
+            <div style="font-size:12px;color:#6b7280;margin-top:2px;">
+              ${esc(booking.collection || "Amsterdam")} → ${esc(booking.destination || (booking.durationHours ? `${booking.durationHours} hours as directed` : "Destination"))}
+            </div>
+          </td>
+          <td class="num">9%</td>
+          <td class="num">${esc(formatEuro((baseCents / 100).toFixed(2)))}</td>
+        </tr>
+        ${balanceCharges
+          .map((c) => {
+            const split = vatSplit(c.amountCents, c.vatBasisPoints);
+            const ratePct = Math.round(c.vatBasisPoints / 100);
+            return `<tr>
+              <td>
+                <strong>${esc(c.description)}</strong>
+                <div style="font-size:12px;color:#6b7280;margin-top:2px;">
+                  Net ${esc(formatEuro((split.netCents / 100).toFixed(2)))} + ${ratePct}% VAT ${esc(formatEuro((split.vatCents / 100).toFixed(2)))}
+                </div>
+              </td>
+              <td class="num">${ratePct}%</td>
+              <td class="num">${esc(formatEuro((c.amountCents / 100).toFixed(2)))}</td>
+            </tr>`;
+          })
+          .join("")}`;
+    }
 
     const labels = isDutch
       ? {
           allInvoices: "Alle facturen",
           download: "Downloaden",
           invoice: "Factuur",
-          expiresIn: "Vervalt over 30 dagen",
-          enterAccessCode: "Voer de toegangscode in om de factuur te bekijken.",
-          receivedByEmail: "Factuur per e-mail ontvangen?",
-          accessCodeHelp: "U vindt de toegangscode in de e-mail van de persoon die u de factuur heeft gestuurd.",
-          revealButton: "Of klik hier om factuur direct te ontgrendelen",
           billedTo: "Gefactureerd aan",
           date: "Factuurdatum",
           due: "Vervaldatum",
@@ -260,17 +366,12 @@ export async function GET(request: NextRequest) {
           amount: "Bedrag",
           total: "Totaal",
           totalDue: "Totaal te betalen",
-          terms: `We verzoeken u vriendelijk het bovenstaande bedrag van ${dueFormatted} voor de vervaldatum te voldoen op onze bankrekening onder vermelding van de omschrijving ${invoiceNumber}. Voor vragen kunt u contact opnemen per e-mail.`,
+          terms: `We verzoeken u vriendelijk het bovenstaande bedrag van ${dueFormatted} voor de vervaldatum te voldoen onder vermelding van ${invoiceNumber}.`,
         }
       : {
           allInvoices: "All invoices",
           download: "Download",
           invoice: "Invoice",
-          expiresIn: "Expires in 30 days",
-          enterAccessCode: "Enter the access code to view the invoice.",
-          receivedByEmail: "Received the invoice by email?",
-          accessCodeHelp: "You can find the access code in the email from the person who sent you the invoice.",
-          revealButton: "Or click here to unlock and view full invoice",
           billedTo: "Billed to",
           date: "Invoice date",
           due: "Due date",
@@ -279,430 +380,178 @@ export async function GET(request: NextRequest) {
           amount: "Amount",
           total: "Total",
           totalDue: "Total due",
-          terms: `We kindly request you to pay the amount of ${dueFormatted} before the due date to our bank account stating reference ${invoiceNumber}. For questions, please contact us by email.`,
+          terms: `We kindly request you to pay ${dueFormatted} before the due date stating reference ${invoiceNumber}.`,
         };
 
     const html = `<!DOCTYPE html>
 <html lang="${isDutch ? "nl" : "en"}">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${labels.invoice} ${invoiceNumber} · Moneybird</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${esc(labels.invoice)} ${esc(invoiceNumber)} · Moneybird</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      background-color: #f3f4f6;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      color: #111827;
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-    }
-
-    /* Top Navigation Bar */
-    .top-nav {
-      max-width: 1140px;
-      width: 100%;
-      margin: 0 auto;
-      padding: 16px 24px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .back-link {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 14px;
-      font-weight: 500;
-      color: #374151;
-      text-decoration: none;
-      transition: color 0.15s ease;
-    }
-    .back-link:hover { color: #111827; }
-    .download-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 8px 16px;
-      background: #ffffff;
-      border: 1px solid #d1d5db;
-      border-radius: 8px;
-      font-size: 14px;
-      font-weight: 500;
-      color: #374151;
-      text-decoration: none;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .download-btn:hover {
-      background: #f9fafb;
-      border-color: #9ca3af;
-    }
-
-    /* Main Container */
-    .main-container {
-      max-width: 820px;
-      width: 100%;
-      margin: 0 auto;
-      padding: 12px 24px 60px 24px;
-      display: block;
-    }
-
-    /* Left: Invoice Paper Card */
-    .invoice-card {
-      background: #ffffff;
-      border-radius: 14px;
-      box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.05), 0 2px 6px -1px rgba(0, 0, 0, 0.04);
-      border: 1px solid #e5e7eb;
-      padding: 44px;
-      position: relative;
-      overflow: hidden;
-    }
-    .invoice-header {
-      display: flex;
-      justify-content: flex-end;
-      align-items: flex-start;
-      margin-bottom: 28px;
-    }
-    .invoice-header-meta {
-      text-align: right;
-    }
-    .invoice-title {
-      font-size: 22px;
-      font-weight: 700;
-      color: #111827;
-      letter-spacing: -0.01em;
-    }
-    .expires-badge {
-      display: inline-block;
-      margin-top: 6px;
-      background: #935a16;
-      color: #ffffff;
-      font-size: 11px;
-      font-weight: 600;
-      padding: 4px 12px;
-      border-radius: 9999px;
-      letter-spacing: 0.02em;
-    }
-
-    /* Blurred background placeholder lines */
-    .placeholder-lines {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      margin-bottom: 24px;
-      opacity: 0.35;
-      filter: blur(1px);
-    }
-    .placeholder-bar {
-      height: 16px;
-      background: #9ca3af;
-      border-radius: 4px;
-    }
-
-    /* Access Code Box */
-    .access-box {
-      border: 1px solid #e5e7eb;
-      border-radius: 12px;
-      padding: 32px;
-      background: #ffffff;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.03);
-      margin-bottom: 24px;
-      transition: all 0.3s ease;
-    }
-    .access-box.unlocked {
-      display: none;
-    }
-    .access-title {
-      font-size: 22px;
-      font-weight: 700;
-      color: #111827;
-      letter-spacing: -0.01em;
-      line-height: 1.3;
-      margin-bottom: 24px;
-    }
-    .code-inputs {
-      display: flex;
-      gap: 12px;
-      margin-bottom: 24px;
-    }
-    .code-digit {
-      width: 52px;
-      height: 52px;
-      border: 1px solid #d1d5db;
-      border-radius: 8px;
-      font-size: 24px;
-      font-weight: 600;
-      text-align: center;
-      color: #111827;
-      outline: none;
-      transition: all 0.15s ease;
-      background: #ffffff;
-    }
-    .code-digit:focus {
-      border-color: #2563eb;
-      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
-    }
-    .access-help {
-      font-size: 14px;
-      line-height: 1.5;
-      color: #4b5563;
-    }
-    .access-help strong {
-      display: block;
-      color: #111827;
-      margin-bottom: 4px;
-    }
-    .quick-unlock-btn {
-      display: inline-block;
-      margin-top: 14px;
-      font-size: 13px;
-      color: #2563eb;
-      text-decoration: underline;
-      cursor: pointer;
-      background: none;
-      border: none;
-      padding: 0;
-    }
-
-    /* Invoice Content Details (revealed) */
-    .invoice-details {
-      display: none;
-    }
-    .invoice-details.active {
-      display: block;
-      animation: fadeIn 0.3s ease-in-out;
-    }
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(6px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    .party-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 24px;
-      padding-bottom: 24px;
-      border-bottom: 1px solid #e5e7eb;
-      margin-bottom: 28px;
-    }
-    .party-col h4 {
-      font-size: 12px;
-      font-weight: 600;
-      color: #6b7280;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      margin-bottom: 6px;
-    }
-    .party-col p {
-      font-size: 14px;
-      line-height: 1.5;
-      color: #1f2937;
-    }
-    .meta-row {
-      display: flex;
-      justify-content: space-between;
-      font-size: 13px;
-      color: #4b5563;
-      padding: 3px 0;
-    }
-    .meta-row strong { color: #111827; }
-    .items-table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 24px;
-    }
-    .items-table th {
-      text-align: left;
-      font-size: 12px;
-      font-weight: 600;
-      color: #6b7280;
-      padding: 10px 0;
-      border-bottom: 1px solid #e5e7eb;
-    }
-    .items-table td {
-      padding: 14px 0;
-      border-bottom: 1px solid #f3f4f6;
-      font-size: 14px;
-      color: #1f2937;
-    }
-    .items-table .num { text-align: right; }
-    .totals-box {
-      margin-left: auto;
-      width: 260px;
-      border-top: 2px solid #111827;
-      padding-top: 12px;
-    }
-    .total-row {
-      display: flex;
-      justify-content: space-between;
-      font-size: 14px;
-      padding: 4px 0;
-      color: #4b5563;
-    }
-    .total-row.grand {
-      font-size: 16px;
-      font-weight: 700;
-      color: #111827;
-      border-top: 1px solid #e5e7eb;
-      margin-top: 8px;
-      padding-top: 8px;
-    }
-    .terms-text {
-      margin-top: 24px;
-      padding: 14px 16px;
-      background: #f9fafb;
-      border-radius: 8px;
-      font-size: 13px;
-      color: #4b5563;
-      line-height: 1.5;
-      border: 1px solid #f3f4f6;
-    }
-
+    body { background: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; padding: 24px 16px; }
+    .top-nav { max-width: 760px; margin: 0 auto 16px; display: flex; justify-content: space-between; align-items: center; }
+    .back-link { color: #374151; text-decoration: none; font-size: 14px; font-weight: 500; }
+    .download-btn { padding: 8px 14px; background: #1d70b8; color: #fff; text-decoration: none; border-radius: 8px; font-size: 13px; font-weight: 600; }
+    .invoice-card { max-width: 760px; margin: 0 auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 32px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+    .invoice-title { font-size: 22px; font-weight: 700; margin-bottom: 20px; }
+    .party-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px; font-size: 14px; }
+    .party-col h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; margin-bottom: 6px; }
+    .meta-row { font-size: 14px; margin-bottom: 4px; color: #374151; }
+    .items-table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+    .items-table th { text-align: left; font-size: 12px; text-transform: uppercase; color: #6b7280; padding: 10px 0; border-bottom: 1px solid #e5e7eb; }
+    .items-table td { padding: 14px 0; border-bottom: 1px solid #f3f4f6; font-size: 14px; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .totals-box { margin-left: auto; width: 260px; border-top: 2px solid #111827; padding-top: 12px; }
+    .total-row { display: flex; justify-content: space-between; font-size: 14px; padding: 4px 0; }
+    .total-row.grand { font-size: 16px; font-weight: 700; border-top: 1px solid #e5e7eb; margin-top: 8px; padding-top: 8px; }
+    .terms-text { margin-top: 24px; padding: 14px 16px; background: #f9fafb; border-radius: 8px; font-size: 13px; color: #4b5563; border: 1px solid #f3f4f6; }
   </style>
 </head>
 <body>
-  <!-- Top Bar -->
   <div class="top-nav">
-    <a href="${backUrl}" class="back-link">
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13L5 8l5-5"/></svg>
-      <span>${labels.allInvoices}</span>
-    </a>
-    <a href="${downloadPdfUrl}" target="_blank" class="download-btn">
-      <span>${labels.download}</span>
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6l4 4 4-4"/></svg>
-    </a>
+    ${admin ? `<a href="${esc(backUrl)}" class="back-link">${esc(labels.allInvoices)}</a>` : `<span></span>`}
+    <a href="${esc(downloadPdfUrl)}" target="_blank" class="download-btn">${esc(labels.download)}</a>
   </div>
-
-  <!-- Main 2-Column Grid -->
-  <div class="main-container">
-    <!-- Left: Invoice Sheet -->
-    <div class="invoice-card">
-      <div class="invoice-header">
-        <div class="invoice-header-meta">
-          <div class="invoice-title">${labels.invoice} ${invoiceNumber}</div>
-          <div class="expires-badge">${labels.expiresIn}</div>
-        </div>
+  <div class="invoice-card">
+    <div class="invoice-title">${esc(labels.invoice)} ${esc(invoiceNumber)}</div>
+    <div class="party-grid">
+      <div class="party-col">
+        <h4>Ecram Execs B.V.</h4>
+        <p>Keizersgracht 482<br>1016 GD Amsterdam</p>
       </div>
-
-      <!-- Access Code Box (As shown in screenshot) -->
-      <div id="access-box" class="access-box">
-        <div class="access-title">${labels.enterAccessCode}</div>
-        <div class="code-inputs">
-          <input type="text" maxlength="1" class="code-digit" autofocus />
-          <input type="text" maxlength="1" class="code-digit" />
-          <input type="text" maxlength="1" class="code-digit" />
-          <input type="text" maxlength="1" class="code-digit" />
-          <input type="text" maxlength="1" class="code-digit" />
-        </div>
-        <div class="access-help">
-          <strong>${labels.receivedByEmail}</strong>
-          ${labels.accessCodeHelp}
-        </div>
-        <button type="button" class="quick-unlock-btn" onclick="unlockInvoice()">${labels.revealButton}</button>
-      </div>
-
-      <!-- Invoice Details (Revealed on access code or click) -->
-      <div id="invoice-details" class="invoice-details">
-        <div class="party-grid">
-          <div class="party-col">
-            <h4>Ecram Execs B.V.</h4>
-            <p>Keizersgracht 482<br>1016 GD Amsterdam<br>KvK: 87654321<br>BTW: NL876543210B01</p>
-          </div>
-          <div class="party-col">
-            <h4>${labels.billedTo}</h4>
-            <p><strong>${clientName}</strong><br>${clientEmail}<br>${effectiveBooking.phone || ""}</p>
-          </div>
-        </div>
-
-        <div style="margin-bottom: 24px;">
-          <div class="meta-row"><span>${labels.invoice}:</span> <strong>${invoiceNumber}</strong></div>
-          <div class="meta-row"><span>${labels.date}:</span> <strong>${new Date().toLocaleDateString(isDutch ? "nl-NL" : "en-GB")}</strong></div>
-          <div class="meta-row"><span>${labels.due}:</span> <strong>${new Date(Date.now() + 30 * 86400000).toLocaleDateString(isDutch ? "nl-NL" : "en-GB")}</strong></div>
-          <div class="meta-row"><span>Reference:</span> <strong>${reference}</strong></div>
-        </div>
-
-        <table class="items-table">
-          <thead>
-            <tr>
-              <th>${labels.description}</th>
-              <th class="num">${labels.vat}</th>
-              <th class="num">${labels.amount}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>
-                <strong>Executive Chauffeur Service</strong>
-                <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">
-                  ${effectiveBooking.collection || "Amsterdam"} → ${effectiveBooking.destination || (effectiveBooking.durationHours ? `${effectiveBooking.durationHours} hours as directed` : "Destination")} · Audi E-Tron GT
-                </div>
-              </td>
-              <td class="num">9%</td>
-              <td class="num">${totalFormatted}</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <div class="totals-box">
-          <div class="total-row"><span>${labels.total}:</span> <span>${totalFormatted}</span></div>
-          <div class="total-row grand"><span>${labels.totalDue}:</span> <span>${dueFormatted}</span></div>
-        </div>
-
-        <div class="terms-text">
-          ${labels.terms}
-        </div>
+      <div class="party-col">
+        <h4>${esc(labels.billedTo)}</h4>
+        <p><strong>${esc(booking.name)}</strong><br>${esc(booking.email)}${booking.phone ? `<br>${esc(booking.phone)}` : ""}</p>
       </div>
     </div>
+    <div style="margin-bottom:24px;">
+      <div class="meta-row"><span>${esc(labels.invoice)}:</span> <strong>${esc(invoiceNumber)}</strong></div>
+      <div class="meta-row"><span>${esc(labels.date)}:</span> <strong>${esc(new Date().toLocaleDateString(isDutch ? "nl-NL" : "en-GB"))}</strong></div>
+      <div class="meta-row"><span>${esc(labels.due)}:</span> <strong>${esc(new Date(Date.now() + 30 * 86400000).toLocaleDateString(isDutch ? "nl-NL" : "en-GB"))}</strong></div>
+      <div class="meta-row"><span>Reference:</span> <strong>${esc(invoice?.reference || booking.reference)}</strong></div>
+    </div>
+    <table class="items-table">
+      <thead>
+        <tr>
+          <th>${esc(labels.description)}</th>
+          <th class="num">${esc(labels.vat)}</th>
+          <th class="num">${esc(labels.amount)}</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${lineRowsHtml}
+      </tbody>
+    </table>
+    <div class="totals-box">
+      <div class="total-row"><span>${esc(labels.total)}:</span> <span>${esc(totalFormatted)}</span></div>
+      <div class="total-row grand"><span>${esc(labels.totalDue)}:</span> <span>${esc(dueFormatted)}</span></div>
+    </div>
+    <div class="terms-text">${esc(labels.terms)}</div>
   </div>
-
-  <script>
-    function unlockInvoice() {
-      const box = document.getElementById('access-box');
-      const details = document.getElementById('invoice-details');
-      if (box) box.style.display = 'none';
-      if (details) details.classList.add('active');
-    }
-
-    // Auto-advance digit inputs
-    const inputs = document.querySelectorAll('.code-digit');
-    inputs.forEach((input, index) => {
-      input.addEventListener('input', (e) => {
-        if (input.value && index < inputs.length - 1) {
-          inputs[index + 1].focus();
-        }
-        const code = Array.from(inputs).map(i => i.value).join('');
-        if (code.length === 5) {
-          unlockInvoice();
-        }
-      });
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Backspace' && !input.value && index > 0) {
-          inputs[index - 1].focus();
-        }
-      });
-    });
-
-  </script>
 </body>
 </html>`;
 
     return new NextResponse(html, {
       status: 200,
-      headers: {
-        ...NO_CACHE_HEADERS,
-        "Content-Type": "text/html; charset=utf-8",
-      },
+      headers: { ...NO_CACHE_HEADERS, "Content-Type": "text/html; charset=utf-8" },
     });
   } catch (err: unknown) {
     if (err && typeof err === "object" && "digest" in err && (err as { digest: string }).digest === "NEXT_PRERENDER_INTERRUPTED") {
       throw err;
     }
     console.error("[mock/moneybird/invoice] unhandled error", err);
-    return new NextResponse("<!DOCTYPE html><html><body><h2>Moneybird Preview</h2><p>Mock invoice available.</p></body></html>", {
-      status: 200,
-      headers: { ...NO_CACHE_HEADERS, "Content-Type": "text/html; charset=utf-8" },
+    return NextResponse.json({ error: "Failed to load invoice." }, { status: 500, headers: NO_CACHE_HEADERS });
+  }
+}
+
+export async function POST(request: NextRequest) {
+  await connection();
+  const isJson = request.headers.get("content-type")?.includes("application/json") ?? false;
+  try {
+    const origin = (await publicOrigin()) ?? new URL(request.url).origin;
+    if (isMockMoneybirdBlocked(origin)) {
+      return NextResponse.json({ error: "Not found" }, { status: 404, headers: NO_CACHE_HEADERS });
+    }
+
+    let id = "";
+    let action = "verify";
+    let code = "";
+    if (isJson) {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      id = typeof body.id === "string" ? body.id.trim() : "";
+      action = typeof body.action === "string" ? body.action.trim() : "verify";
+      code = typeof body.code === "string" ? body.code.trim() : "";
+    } else {
+      const form = await request.formData();
+      id = String(form.get("id") ?? "").trim();
+      action = String(form.get("action") ?? "verify").trim();
+      code = String(form.get("code") ?? "").trim();
+    }
+
+    if (!id) {
+      return NextResponse.json({ error: "Missing invoice id." }, { status: 400, headers: NO_CACHE_HEADERS });
+    }
+
+    const found = await resolveInvoiceAndBooking(id);
+    if (!found) {
+      return NextResponse.json({ error: "Invoice not found." }, { status: 404, headers: NO_CACHE_HEADERS });
+    }
+
+    const { invoice, booking, scopeKey } = found;
+
+    if (action === "send") {
+      if (!withinLimit(`mock-mb-send:${scopeKey}`, 5, 10 * 60_000)) {
+        return NextResponse.json({ error: "Too many code requests. Please wait a few minutes." }, { status: 429, headers: NO_CACHE_HEADERS });
+      }
+      const expectedCode = mockInvoiceVerificationCode(booking.id, scopeKey);
+      const sent = await emailAccessVerificationCode({
+        to: booking.email,
+        name: booking.name,
+        reference: invoice?.number || booking.reference,
+        code: expectedCode,
+        kind: "invoice",
+      });
+      if (!sent) {
+        return NextResponse.json({ error: "Could not send access code." }, { status: 500, headers: NO_CACHE_HEADERS });
+      }
+      if (!isJson) {
+        return NextResponse.redirect(new URL(`/api/mock/moneybird/invoice?id=${encodeURIComponent(id)}&sent=1`, request.url), { status: 303 });
+      }
+      return NextResponse.json({ ok: true }, { status: 200, headers: NO_CACHE_HEADERS });
+    }
+
+    if (!withinLimit(`mock-mb-verify:${scopeKey}`, 10, 15 * 60_000)) {
+      return NextResponse.json({ error: "Too many attempts. Try again later." }, { status: 429, headers: NO_CACHE_HEADERS });
+    }
+
+    if (!verifyMockInvoiceCode(code, booking.id, scopeKey)) {
+      if (!isJson) {
+        return NextResponse.redirect(new URL(`/api/mock/moneybird/invoice?id=${encodeURIComponent(id)}&err=invalid`, request.url), { status: 303 });
+      }
+      return NextResponse.json({ error: "Invalid access code." }, { status: 401, headers: NO_CACHE_HEADERS });
+    }
+
+    const token = signMockInvoiceAccess(booking.id, scopeKey);
+    const res = isJson
+      ? NextResponse.json({ ok: true }, { status: 200, headers: NO_CACHE_HEADERS })
+      : NextResponse.redirect(new URL(`/api/mock/moneybird/invoice?id=${encodeURIComponent(id)}`, request.url), { status: 303 });
+
+    res.cookies.set(MOCK_INVOICE_COOKIE, token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/api/mock/moneybird/invoice",
+      maxAge: 24 * 60 * 60,
     });
+    return res;
+  } catch (err: unknown) {
+    if (err && typeof err === "object" && "digest" in err && (err as { digest: string }).digest === "NEXT_PRERENDER_INTERRUPTED") {
+      throw err;
+    }
+    console.error("[mock/moneybird/invoice] POST failed", err);
+    return NextResponse.json({ error: "Failed to verify access." }, { status: 500, headers: NO_CACHE_HEADERS });
   }
 }
