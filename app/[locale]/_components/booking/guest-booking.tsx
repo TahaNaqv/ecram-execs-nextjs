@@ -249,14 +249,16 @@ export function GuestBookingView({
                         : t.paidThanks}
                   </p>
                 )}
-                <a
-                  href={`/api/mollie/receipt?ref=${encodeURIComponent(reference)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
-                >
-                  {t.viewMollieReceipt}
-                </a>
+                {payment.latestPaymentId ? (
+                  <a
+                    href={`/api/mollie/receipt?id=${encodeURIComponent(payment.latestPaymentId)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
+                  >
+                    {t.viewMollieReceipt}
+                  </a>
+                ) : null}
               </div>
             )}
             {payment.state === "progress" && <p className="m-0 text-[15px] text-ink-700">{t.payInProgress}</p>}
@@ -296,7 +298,7 @@ export function GuestBookingView({
           <a
             href={invoice.href}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className={
               payment
                 ? "self-start text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"

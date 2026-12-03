@@ -6,9 +6,7 @@ import type { QuoteRequest } from "@/lib/db/schema";
 import { formatEuro } from "@/lib/admin/format";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
-import { moneybirdConfigured, moneybirdInvoiceLink } from "@/lib/moneybird/config";
-import { publicOrigin } from "@/lib/mollie/origin";
-import { isMockMoneybirdBlocked } from "@/lib/mollie/receipt";
+import { getInvoiceUrl, moneybirdConfigured, moneybirdInvoiceLink } from "@/lib/moneybird/config";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { billingComplete, invoiceEligible, invoicesFor, isSent } from "@/lib/moneybird/sync";
@@ -55,23 +53,16 @@ export async function MoneybirdHeaderActions({ r }: { r: QuoteRequest }) {
         .where(eq(schema.corporateContacts.id, r.corporateContactId))
         .limit(1)
     : [];
-  const mockAllowed = !isMockMoneybirdBlocked((await publicOrigin()) ?? "");
-  const customerUrl = live
-    ? live.url && live.url.startsWith("https://")
-      ? live.url
-      : mockAllowed && (live.url?.startsWith("/api/mock/") || live.moneybirdId)
-        ? `/api/mock/moneybird/invoice?id=${encodeURIComponent(live.moneybirdId || r.reference)}&view=customer`
-        : null
-    : null;
+  const customerUrl = live ? getInvoiceUrl(live) : null;
   const inMoneybird = live ? moneybirdInvoiceLink(live.moneybirdId || "") : null;
   const canRetry = connected && (!live ? confirmed : Boolean(error) && (!error?.startsWith("billing_missing") || (partner && billingComplete(partner))));
   return (
     <>
       {customerUrl ? (
-        <a href={customerUrl} target="_blank" rel="noreferrer" className={`${btn.base} ${btn.secondary} h-9 px-3`}>{t.viewInvoice}</a>
+        <a href={customerUrl} target="_blank" rel="noopener noreferrer" className={`${btn.base} ${btn.secondary} h-9 px-3`}>{t.viewInvoice}</a>
       ) : null}
       {inMoneybird ? (
-        <a href={inMoneybird} target="_blank" rel="noreferrer" className={`${btn.base} ${btn.primary} h-9 px-3`}>{t.openInMoneybird}</a>
+        <a href={inMoneybird} target="_blank" rel="noopener noreferrer" className={`${btn.base} ${btn.primary} h-9 px-3`}>{t.openInMoneybird}</a>
       ) : null}
       {canRetry ? <RetryButton requestId={r.id} copy={t} force={!live && !automatic} /> : null}
       {differs && live && connected ? <ReissueButton requestId={r.id} copy={t} /> : null}
@@ -118,18 +109,10 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
     </span>
   );
 
-  const mockAllowed = !isMockMoneybirdBlocked((await publicOrigin()) ?? "");
-  const links = (row: { moneybirdId: string | null; url: string | null; totalCents?: number | null; state?: string }) => {
+  const links = (row: { moneybirdId: string | null; url: string | null; paymentUrl?: string | null; totalCents?: number | null; state?: string }) => {
     // Open in Moneybird actual website in a new tab
     const inMoneybird = moneybirdInvoiceLink(row.moneybirdId || "");
-
-    // Customer's view opens the receipt in a new tab / website
-    const customerUrl =
-      row.url && row.url.startsWith("https://")
-        ? row.url
-        : mockAllowed && (row.url?.startsWith("/api/mock/") || row.moneybirdId)
-          ? `/api/mock/moneybird/invoice?id=${encodeURIComponent(row.moneybirdId || r.reference)}&view=customer`
-          : null;
+    const customerUrl = getInvoiceUrl(row);
 
     return (
       <div className="flex flex-wrap gap-2">
@@ -138,8 +121,8 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
             className={`${btn.base} ${btn.secondary} ${btn.sm}`}
             href={customerUrl}
             target="_blank"
-            rel="noreferrer"
-            title="View receipt"
+            rel="noopener noreferrer"
+            title="View invoice in Moneybird"
           >
             {t.viewInvoice}
           </a>
@@ -149,7 +132,7 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
             className={`${btn.base} ${btn.secondary} ${btn.sm}`}
             href={inMoneybird}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             title="Open in Moneybird"
           >
             {t.openInMoneybird}

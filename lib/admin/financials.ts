@@ -20,7 +20,7 @@ import type { Locale } from "@/lib/i18n/config";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { isCorporateBooking } from "@/lib/quotes/audience";
 import { REQUEST_STATUSES, type RequestStatus } from "@/lib/quotes/constants";
-import { moneybirdConfig, moneybirdInvoiceLink } from "@/lib/moneybird/config";
+import { getInvoiceUrl } from "@/lib/moneybird/config";
 
 const q = schema.quoteRequests;
 const contacts = schema.corporateContacts;
@@ -359,7 +359,7 @@ async function attachInvoices(rows: LedgerRow[]): Promise<Map<string, { id: stri
   return map;
 }
 
-type MoneybirdRef = { number: string; state: string; moneybirdId: string | null };
+type MoneybirdRef = { number: string; state: string; moneybirdId: string | null; url: string | null; paymentUrl: string | null };
 
 /** Each row's Moneybird invoice with a number (the live one, else the latest), shown beside the uploaded PDFs. */
 async function attachMoneybird(rows: LedgerRow[]): Promise<Map<string, MoneybirdRef>> {
@@ -367,7 +367,15 @@ async function attachMoneybird(rows: LedgerRow[]): Promise<Map<string, Moneybird
   if (rows.length === 0) return map;
   const mb = schema.moneybirdInvoices;
   const found = await db
-    .select({ requestId: mb.requestId, number: mb.number, state: mb.state, moneybirdId: mb.moneybirdId, creditedAt: mb.creditedAt })
+    .select({
+      requestId: mb.requestId,
+      number: mb.number,
+      state: mb.state,
+      moneybirdId: mb.moneybirdId,
+      url: mb.url,
+      paymentUrl: mb.paymentUrl,
+      creditedAt: mb.creditedAt,
+    })
     .from(mb)
     .where(and(inArray(mb.requestId, rows.map((row) => row.id)), eq(mb.kind, "invoice"), sql`(${mb.number} is not null or ${mb.moneybirdId} is not null)`))
     .orderBy(desc(mb.createdAt))
@@ -376,7 +384,13 @@ async function attachMoneybird(rows: LedgerRow[]): Promise<Map<string, Moneybird
     if (!inv.requestId || (!inv.number && !inv.moneybirdId)) continue;
     const existing = map.get(inv.requestId);
     if (!existing || (!inv.creditedAt && existing.state === "credited")) {
-      map.set(inv.requestId, { number: inv.number ?? "", state: inv.creditedAt ? "credited" : inv.state, moneybirdId: inv.moneybirdId });
+      map.set(inv.requestId, {
+        number: inv.number ?? "",
+        state: inv.creditedAt ? "credited" : inv.state,
+        moneybirdId: inv.moneybirdId,
+        url: inv.url,
+        paymentUrl: inv.paymentUrl,
+      });
     }
   }
   return map;
@@ -450,11 +464,7 @@ export function presentLedger(
       invoiceFile: invoice?.fileName ?? null,
       moneybirdNumber: mbInvoice?.number || null,
       moneybirdState: mbInvoice?.state ?? null,
-      moneybirdHref: mbInvoice
-        ? mbInvoice.moneybirdId && !mbInvoice.moneybirdId.startsWith("mock_") && !moneybirdConfig()?.token?.startsWith("mock")
-          ? moneybirdInvoiceLink(mbInvoice.moneybirdId)
-          : `/api/admin/financials/receipt/${row.id}`
-        : null,
+      moneybirdHref: mbInvoice ? getInvoiceUrl(mbInvoice) : null,
       activityAt: row.activityAt,
     };
   });

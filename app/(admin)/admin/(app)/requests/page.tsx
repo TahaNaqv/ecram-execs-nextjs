@@ -26,7 +26,7 @@ import { StatusBadge, UrgentBadge } from "../../_components/status-badge";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { mollieConfig } from "@/lib/mollie/config";
-import { moneybirdInvoiceLink } from "@/lib/moneybird/config";
+import { getInvoiceUrl } from "@/lib/moneybird/config";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { serviceFeeCents } from "@/lib/payments/schedule";
 import { PaymentStatusBadge, paymentStanding, type PaymentStanding } from "../../_components/payment-status";
@@ -186,17 +186,21 @@ async function moneybirdLinks(ids: string[]): Promise<Map<string, string>> {
   try {
     const mb = schema.moneybirdInvoices;
     const found = await db
-      .select({ requestId: mb.requestId, number: mb.number, moneybirdId: mb.moneybirdId, creditedAt: mb.creditedAt })
+      .select({
+        requestId: mb.requestId,
+        number: mb.number,
+        moneybirdId: mb.moneybirdId,
+        url: mb.url,
+        paymentUrl: mb.paymentUrl,
+        creditedAt: mb.creditedAt,
+      })
       .from(mb)
       .where(and(inArray(mb.requestId, ids), eq(mb.kind, "invoice"), sql`(${mb.number} is not null or ${mb.moneybirdId} is not null)`))
       .orderBy(desc(mb.createdAt));
     for (const row of found) {
       if (!row.requestId || row.creditedAt || links.has(row.requestId)) continue;
-      const href =
-        row.moneybirdId && !row.moneybirdId.startsWith("mock_")
-          ? moneybirdInvoiceLink(row.moneybirdId)
-          : `/api/admin/financials/receipt/${row.requestId}`;
-      links.set(row.requestId, href);
+      const href = getInvoiceUrl(row);
+      if (href) links.set(row.requestId, href);
     }
   } catch (error) {
     console.error("[bookings] moneybird links failed", error);
@@ -479,7 +483,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                   {messageBell(r.id) ? <div className="absolute top-4 right-4 z-10">{messageBell(r.id)}</div> : null}
                   {invoices.get(r.id) && (
                     <div className="flex justify-end px-4 pt-3">
-                      <a href={invoices.get(r.id)} target="_blank" rel="noreferrer" className={`${btn.base} ${btn.primary} ${btn.sm}`}>
+                      <a href={invoices.get(r.id)} target="_blank" rel="noopener noreferrer" className={`${btn.base} ${btn.primary} ${btn.sm}`}>
                         {t.moneybird.openInMoneybird}
                       </a>
                     </div>
@@ -638,7 +642,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                           <UrgentBadge request={r} />
                           {paymentStatusBadge(r)}
                           {invoices.get(r.id) && (
-                            <a href={invoices.get(r.id)} target="_blank" rel="noreferrer" className={`${btn.base} ${btn.primary} ${btn.sm}`}>
+                            <a href={invoices.get(r.id)} target="_blank" rel="noopener noreferrer" className={`${btn.base} ${btn.primary} ${btn.sm}`}>
                               {t.moneybird.openInMoneybird}
                             </a>
                           )}

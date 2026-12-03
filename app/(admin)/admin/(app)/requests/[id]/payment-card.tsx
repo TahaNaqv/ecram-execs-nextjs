@@ -107,11 +107,11 @@ export async function PaymentCard({ r }: { r: QuoteRequest }) {
             )}
             <div className="flex flex-wrap items-center gap-3 pt-1">
               {row.dashboardUrl ? (
-                <a className="text-[13px] font-medium text-zinc-900 underline-offset-2 hover:underline" href={row.dashboardUrl} target="_blank" rel="noreferrer">
+                <a className="text-[13px] font-medium text-zinc-900 underline-offset-2 hover:underline" href={row.dashboardUrl} target="_blank" rel="noopener noreferrer">
                   {t.openInMollie}
                 </a>
               ) : row.mollieId ? (
-                <a className="text-[13px] font-medium text-zinc-900 underline-offset-2 hover:underline" href={`https://my.mollie.com/dashboard/payments/${row.mollieId}`} target="_blank" rel="noreferrer">
+                <a className="text-[13px] font-medium text-zinc-900 underline-offset-2 hover:underline" href={`https://my.mollie.com/dashboard/payments/${row.mollieId}`} target="_blank" rel="noopener noreferrer">
                   {t.openInMollie}
                 </a>
               ) : null}

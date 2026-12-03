@@ -7,7 +7,8 @@ import { spokenLocale, type Locale } from "@/lib/i18n/config";
 import { isCorporateBooking } from "@/lib/quotes/audience";
 import { formatCurrency } from "@/lib/pricing/rates";
 import { centsFromMoney, invoiceWorkflows, moneybird, moneyFromCents, MoneybirdError, salesTaxRates, type MoneybirdContact, type MoneybirdSalesInvoice } from "./client";
-import { moneybirdConfig } from "./config";
+import { getInvoiceUrl, moneybirdConfig } from "./config";
+export { getInvoiceUrl };
 import {
   creditSplit,
   dueInDays,

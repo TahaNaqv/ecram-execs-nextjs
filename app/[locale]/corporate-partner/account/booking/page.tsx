@@ -211,14 +211,16 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
                     ? interpolate(g.paidOn, { date: payment.paidOn })
                     : g.paidThanks}
               </p>
-              <a
-                href={`/api/mollie/receipt?ref=${encodeURIComponent(booking.reference)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
-              >
-                {g.viewMollieReceipt}
-              </a>
+              {payment.latestPaymentId ? (
+                <a
+                  href={`/api/mollie/receipt?id=${encodeURIComponent(payment.latestPaymentId)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
+                >
+                  {g.viewMollieReceipt}
+                </a>
+              ) : null}
             </div>
           )}
           {payment.state === "progress" && <p className="m-0 text-[15px]">{g.payInProgress}</p>}
@@ -378,7 +380,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
                   <a
                     href={href}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
                   >
                     {payable(inv) ? p.invoicePay : p.invoiceView}

@@ -20,6 +20,7 @@ import { extrasLine, type ExtraNames } from "@/lib/pricing/extras";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { templateOverride, type TemplateKey } from "@/lib/admin/templates";
 import { mollieConfigured } from "@/lib/mollie/config";
+import { getInvoiceUrl } from "@/lib/moneybird/config";
 import { receiptVerificationCode } from "@/lib/mollie/receipt";
 import { vatSplit } from "@/lib/payments/charges";
 import { leadNotice } from "@/lib/payments/schedule";
@@ -661,13 +662,17 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number, payme
 
   const { email: t } = await getDictionary(spokenLocale(q.locale));
   const [invoice] = await db
-    .select({ url: schema.moneybirdInvoices.url, paymentUrl: schema.moneybirdInvoices.paymentUrl })
+    .select({
+      url: schema.moneybirdInvoices.url,
+      paymentUrl: schema.moneybirdInvoices.paymentUrl,
+      moneybirdId: schema.moneybirdInvoices.moneybirdId,
+    })
     .from(schema.moneybirdInvoices)
     .where(and(eq(schema.moneybirdInvoices.requestId, q.id), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)))
     .orderBy(desc(schema.moneybirdInvoices.createdAt))
     .limit(1)
-    .catch(() => [] as { url: string | null; paymentUrl: string | null }[]);
-  const receipt = invoice?.url || invoice?.paymentUrl || link;
+    .catch(() => [] as { url: string | null; paymentUrl: string | null; moneybirdId: string | null }[]);
+  const receipt = getInvoiceUrl(invoice) || link;
   const receiptCode = paymentId ? receiptVerificationCode(q.id, paymentId) : null;
   const mollieReceiptUrl = paymentId
     ? new URL(`/api/mollie/receipt?id=${encodeURIComponent(paymentId)}`, link!).toString()

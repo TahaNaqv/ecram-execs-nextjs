@@ -1,5 +1,5 @@
 import "server-only";
-import { moneybirdConfig, type MoneybirdConfig } from "./config";
+import { moneybirdConfig, moneybirdInvoiceLink, type MoneybirdConfig } from "./config";
 
 /**
  * A thin client for the parts of Moneybird's API v2 the invoices use. Ids are kept as strings (they are larger than a
@@ -80,7 +80,7 @@ type MockInvoice = {
 const mockInvoices = new Map<string, MockInvoice>();
 
 function mockInvoiceUrl(id: string) {
-  return `/api/mock/moneybird/invoice?id=${encodeURIComponent(id)}&view=customer`;
+  return moneybirdInvoiceLink(id);
 }
 
 function rememberMock(inv: MockInvoice): MockInvoice {

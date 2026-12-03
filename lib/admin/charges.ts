@@ -5,7 +5,7 @@ import type { BookingCharge } from "@/lib/db/schema";
 import type { RequestEventChange } from "@/lib/admin/events";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { invoiceCents } from "@/lib/moneybird/invoice";
-import { getInvoice, liveInvoice } from "@/lib/moneybird/sync";
+import { getInvoice, getInvoiceUrl, liveInvoice } from "@/lib/moneybird/sync";
 import { moneybird } from "@/lib/moneybird/client";
 import { mollieConfig } from "@/lib/mollie/config";
 import { CLOSE_PROTECTION_VAT_BP, chargeBilling } from "@/lib/payments/charges";
@@ -228,10 +228,10 @@ export async function addCloseProtection(input: {
         .where(eq(c.id, charge.id))
         .limit(1);
 
-      resolvedInvoiceUrl = updatedCharge?.invoiceUrl ?? null;
+      resolvedInvoiceUrl = getInvoiceUrl({ url: updatedCharge?.invoiceUrl, moneybirdId: updatedCharge?.moneybirdId });
       if (updatedCharge?.moneybirdId) {
         const mbInv = await getInvoice(updatedCharge.moneybirdId).catch(() => null);
-        resolvedInvoiceUrl = mbInv?.url || mbInv?.payment_url || resolvedInvoiceUrl;
+        resolvedInvoiceUrl = getInvoiceUrl(mbInv) || resolvedInvoiceUrl;
         const pdf = await fetchMoneybirdInvoicePdf(
           updatedCharge.moneybirdId,
           updatedCharge.invoiceNumber || `${booking.reference}-CP`,
@@ -243,7 +243,7 @@ export async function addCloseProtection(input: {
       await syncBooking(booking.id);
 
       const currentBookingInv = await liveInvoice(booking.id).catch(() => null);
-      resolvedInvoiceUrl = currentBookingInv?.url || currentBookingInv?.paymentUrl || null;
+      resolvedInvoiceUrl = getInvoiceUrl(currentBookingInv);
       if (currentBookingInv?.moneybirdId) {
         const pdf = await fetchMoneybirdInvoicePdf(
           currentBookingInv.moneybirdId,
@@ -284,6 +284,7 @@ export async function addCloseProtection(input: {
 
   const [fresh] = await db
     .select({
+      moneybirdId: c.moneybirdId,
       invoiceNumber: c.invoiceNumber,
       invoiceState: c.invoiceState,
       invoiceUrl: c.invoiceUrl,
@@ -299,7 +300,8 @@ export async function addCloseProtection(input: {
     chargeId: charge.id,
     invoiceNumber: fresh?.invoiceNumber ?? null,
     invoiceState: fresh?.invoiceState ?? null,
-    invoiceUrl: fresh?.invoiceUrl ?? resolvedInvoiceUrl,
+    invoiceUrl:
+      getInvoiceUrl({ url: fresh?.invoiceUrl, moneybirdId: fresh?.moneybirdId }) ?? resolvedInvoiceUrl,
     invoiceError: fresh?.lastError ?? invoiceError,
     emailed,
   };

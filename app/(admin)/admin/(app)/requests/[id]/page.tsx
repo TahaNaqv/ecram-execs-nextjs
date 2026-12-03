@@ -52,7 +52,7 @@ import { holdConflict } from "@/lib/fleet/availability";
 import { amsterdamDay, BALANCE_DAYS_BEFORE, balanceDueOn, daysBetween, leadNotice, rideDay } from "@/lib/payments/schedule";
 import { vatSplit } from "@/lib/payments/charges";
 import { chargesFor } from "@/lib/admin/charges";
-import { moneybirdConfigured } from "@/lib/moneybird/config";
+import { getInvoiceUrl, moneybirdConfigured } from "@/lib/moneybird/config";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { CloseProtectionCharges } from "./close-protection-card";
 import { PaymentCard } from "./payment-card";
@@ -683,7 +683,15 @@ async function CloseProtectionSection({
           accepted: Boolean(charge.acceptedAt),
           invoiceNumber: charge.invoiceNumber,
           invoiceState: charge.invoiceState,
-          invoiceUrl: charge.invoiceUrl,
+          invoiceUrl: (() => {
+            const direct = getInvoiceUrl({ url: charge.invoiceUrl });
+            if (direct) return direct;
+            if (charge.invoiceUrl?.startsWith("/api/mock/")) {
+              const mockId = new URL(charge.invoiceUrl, "https://moneybird.com").searchParams.get("id");
+              return getInvoiceUrl({ moneybirdId: mockId ?? "" });
+            }
+            return null;
+          })(),
           paid: Boolean(charge.paidAt),
           lastError: charge.lastError,
         };

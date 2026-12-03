@@ -1,6 +1,7 @@
 import "server-only";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
+import { getInvoiceUrl } from "./config";
 
 export type CustomerInvoice = {
   id: string;
@@ -19,7 +20,17 @@ export type CustomerInvoice = {
 export async function customerInvoices(requestId: string): Promise<CustomerInvoice[]> {
   const t = schema.moneybirdInvoices;
   const rows = await db
-    .select({ id: t.id, kind: t.kind, number: t.number, state: t.state, totalCents: t.totalCents, url: t.url, paymentUrl: t.paymentUrl, delivery: t.delivery })
+    .select({
+      id: t.id,
+      moneybirdId: t.moneybirdId,
+      kind: t.kind,
+      number: t.number,
+      state: t.state,
+      totalCents: t.totalCents,
+      url: t.url,
+      paymentUrl: t.paymentUrl,
+      delivery: t.delivery,
+    })
     .from(t)
     .where(and(eq(t.requestId, requestId), isNotNull(t.number)))
     .orderBy(desc(t.createdAt))
@@ -27,7 +38,16 @@ export async function customerInvoices(requestId: string): Promise<CustomerInvoi
       console.error("[moneybird] could not read the invoices for a customer page", err);
       return [];
     });
-  return rows.map((row) => ({ ...row, number: row.number ?? "" }));
+  return rows.map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    number: row.number ?? "",
+    state: row.state,
+    totalCents: row.totalCents,
+    url: getInvoiceUrl({ url: row.url, moneybirdId: row.moneybirdId }),
+    paymentUrl: getInvoiceUrl({ url: row.url, paymentUrl: row.paymentUrl, moneybirdId: row.moneybirdId }, { preferPayment: true }),
+    delivery: row.delivery,
+  }));
 }
 
 /** Open for payment: sent and not yet paid, credited or written off. */

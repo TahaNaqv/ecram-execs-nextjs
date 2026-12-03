@@ -651,7 +651,7 @@ export async function refreshOnReturn(requestId: string): Promise<void> {
 export type PaymentSummary = {
   due: number;
   first: boolean;
-  latest: { status: string; amountCents: number; paidAt: Date | null } | null;
+  latest: { id: string; status: string; amountCents: number; paidAt: Date | null } | null;
 };
 
 export async function openCheckoutFor(requestId: string): Promise<{ url: string | null; status: string | null }> {
@@ -672,7 +672,7 @@ export async function paymentSummary(requestId: string): Promise<PaymentSummary 
   const config = mollieConfig();
   if (!config) return null;
   const [latest] = await db
-    .select({ status: p.status, amountCents: p.amountCents, paidAt: p.paidAt })
+    .select({ id: p.id, status: p.status, amountCents: p.amountCents, paidAt: p.paidAt })
     .from(p)
     .where(and(eq(p.requestId, requestId), eq(p.mode, config.mode)))
     .orderBy(desc(p.createdAt))
@@ -889,6 +889,7 @@ export type PaymentView = {
   rest: { label: string; on: string } | null;
   paidLabel: string | null;
   awaitingConfirmation: boolean;
+  latestPaymentId: string | null;
 };
 
 export async function paymentView(requestId: string, locale: "en" | "nl"): Promise<PaymentView | null> {
@@ -927,6 +928,7 @@ export async function paymentView(requestId: string, locale: "en" | "nl"): Promi
     rest,
     paidLabel,
     awaitingConfirmation: Boolean(r && requiresManualConfirmation(r.paymentPlan) && !chargeAllowed(r.paymentPlan, r.status) && summary.due === 0),
+    latestPaymentId: summary.latest?.id ?? null,
   };
 }
 

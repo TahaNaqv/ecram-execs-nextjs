@@ -102,7 +102,7 @@ function Actions({ row, copy }: { row: PresentedFinancialRow; copy: Copy }) {
         <a
           href={row.moneybirdHref}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className={`${btn.base} ${btn.secondary} ${btn.sm}`}
           title={row.moneybirdNumber ? interpolate(copy.moneybirdInvoice, { number: row.moneybirdNumber }) : copy.openMoneybird}
         >

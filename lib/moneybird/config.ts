@@ -36,3 +36,38 @@ export function moneybirdInvoiceLink(moneybirdId: string): string {
   const invoicePart = moneybirdId && !moneybirdId.startsWith("mock_") ? `/sales_invoices/${moneybirdId}` : "/sales_invoices";
   return `https://moneybird.com/${adminId}${invoicePart}`;
 }
+
+function isExternalInvoiceUrl(candidate: string | null | undefined): candidate is string {
+  if (!candidate) return false;
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed.startsWith("/")) return false;
+  if (trimmed.startsWith("https://")) return true;
+  const apiUrl = typeof process !== "undefined" ? process.env.MONEYBIRD_API_URL?.trim() : undefined;
+  if (!apiUrl) return false;
+  try {
+    return new URL(trimmed).origin === new URL(apiUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+export type InvoiceUrlInput = {
+  url?: string | null;
+  paymentUrl?: string | null;
+  payment_url?: string | null;
+  moneybirdId?: string | null;
+  id?: string | null;
+};
+
+/** Official external Moneybird URL (`url` / `payment_url` or direct `moneybird.com` invoice URL); never returns local proxy URLs. */
+export function getInvoiceUrl(inv: InvoiceUrlInput | null | undefined, options?: { preferPayment?: boolean }): string | null {
+  if (!inv) return null;
+  const payment = inv.paymentUrl ?? inv.payment_url ?? null;
+  const view = inv.url ?? null;
+  const ordered = options?.preferPayment ? [payment, view] : [view, payment];
+  for (const candidate of ordered) {
+    if (isExternalInvoiceUrl(candidate)) return candidate;
+  }
+  const mbId = inv.moneybirdId ?? (typeof inv.id === "string" && inv.id.length > 0 ? inv.id : null);
+  return mbId ? moneybirdInvoiceLink(mbId) : null;
+}

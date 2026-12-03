@@ -7,7 +7,7 @@ import { isCorporateBooking } from "@/lib/quotes/audience";
 import { vatSplit } from "@/lib/payments/charges";
 import { formatCurrencyEn } from "@/lib/pricing/rates";
 import { centsFromMoney, invoiceWorkflows, moneybird, moneyFromCents, salesTaxRates, type MoneybirdSalesInvoice } from "./client";
-import { moneybirdConfig } from "./config";
+import { getInvoiceUrl, moneybirdConfig } from "./config";
 import { dueInDays } from "./invoice";
 import { billingComplete, deleteDraft, describeError, ensureContact, getInvoice, isSent, send } from "./sync";
 import { INVOICE_MAIL } from "./words";
@@ -176,7 +176,7 @@ export async function issueChargeInvoice(chargeId: string): Promise<ChargeResult
       .set({
         invoiceNumber: sent.invoice_id ?? null,
         invoiceState: sent.state ?? "open",
-        invoiceUrl: sent.url ?? null,
+        invoiceUrl: getInvoiceUrl(sent),
         invoicedAt: new Date(),
         lastError: null,
       })
