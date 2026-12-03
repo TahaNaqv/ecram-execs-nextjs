@@ -1,6 +1,7 @@
 import { FLEET } from "@/lib/fleet/vehicles";
+import { liveRateOverrides } from "@/lib/fleet/catalog";
 import type { Locale } from "@/lib/i18n/config";
-import { MIN_HOURS, customerHourly, displayHourly, extraKmRate, formatCents, kmPerHour, type DayKind } from "@/lib/pricing/rates";
+import { MIN_HOURS, customerHourly, displayHourly, extraKmRate, formatCents, kmPerHour, type DayKind, type RateOverrides } from "@/lib/pricing/rates";
 
 const DAYS: DayKind[] = ["weekday", "saturday", "sunday"];
 
@@ -20,68 +21,73 @@ const dayWord = (day: DayKind, locale: Locale) =>
 const floorHours = (minHours?: number) =>
   Number.isFinite(minHours) && (minHours as number) >= 1 ? Math.ceil(minHours as number) : MIN_HOURS;
 
-/** A visitor asking what a car, a rate or a journey costs, in either language of the site. */
 export const asksAboutPrice = (message: string) =>
   /\b(price|prices|rate|rates|cost|costs|how much|hourly|per hour|tariff|fare|prijs|prijzen|tarief|tarieven|kost|kosten|per uur)\b/i.test(message);
 
-/** Minimum hours, notice, waiting time, or cancellation — answered from live booking rules. */
 export const asksAboutBookingRules = (message: string) =>
   /\b(min(imum)?\s*(hours?|hrs?|booking|duration|notice|lead)|booking\s*hours?|timing|notice|lead\s*time|how\s*early|how\s*far\s*ahead|waiting\s*time|cancellation|cancel\s*(policy|free)|minimale?\s*(uren|uur|boeking|duur|aanzegtermijn)|boekingsuren|aanzegtermijn|wachttijd|annulerings?)\b/i.test(
     message,
   );
 
-/** The public hourly rate card, one line per car, for the concierge to quote from. Amounts are the rate card's own. */
-export function publicRateCard(locale: Locale, minHours = MIN_HOURS): string {
+export async function publicRateCard(locale: Locale, minHours = MIN_HOURS, overrides?: RateOverrides): Promise<string> {
+  const activeOverrides = overrides ?? (await liveRateOverrides());
   const minimum = locale === "nl" ? `Minimaal ${floorHours(minHours)} uur.` : `Minimum ${floorHours(minHours)} hours.`;
   return FLEET.map((car) => {
     const parts = DAYS.flatMap((day) => {
-      const rate = displayHourly(car.key, "public", day);
+      const rate = displayHourly(car.key, "public", day, activeOverrides);
       if (rate === null) return [];
       const per = locale === "nl" ? "per uur op" : "per hour on";
       return [`${formatCents(rate, locale)} ${per} ${dayWord(day, locale)}`];
     });
     const inclusive = customerHourly(car.key, "public", "weekday") != null;
     const km = kmPerHour(car.key);
-    const allowance = inclusive && km != null
-      ? locale === "nl"
-        ? ` ${km} km inbegrepen per uur. Extra kilometers: zakelijk ${formatCents(extraKmRate("corporate"), locale)}/km, particulier ${formatCents(extraKmRate("public"), locale)}/km.`
-        : ` ${km} km included per hour. Extra kilometres: corporate ${formatCents(extraKmRate("corporate"), locale)}/km, public ${formatCents(extraKmRate("public"), locale)}/km.`
-      : "";
+    const allowance =
+      inclusive && km != null
+        ? locale === "nl"
+          ? ` ${km} km inbegrepen per uur. Extra kilometers: zakelijk ${formatCents(extraKmRate("corporate"), locale)}/km, particulier ${formatCents(extraKmRate("public"), locale)}/km.`
+          : ` ${km} km included per hour. Extra kilometres: corporate ${formatCents(extraKmRate("corporate"), locale)}/km, public ${formatCents(extraKmRate("public"), locale)}/km.`
+        : "";
     const included = inclusive ? (locale === "nl" ? " Inclusief 9% btw." : " Including 9% VAT.") : "";
     return `${car.name}: ${parts.join(", ")}. ${minimum}${included}${allowance}`;
   }).join("\n");
 }
 
-/**
- * A direct answer for "what does this car cost", from the public rate card. Null when the question is not about a
- * price, or names no car: a journey total has to come from the priced booking, not from this line.
- */
-export function namedCarRateReply(message: string, locale: Locale, minHours = MIN_HOURS): string | null {
+export async function namedCarRateReply(
+  message: string,
+  locale: Locale,
+  minHours = MIN_HOURS,
+  overrides?: RateOverrides,
+): Promise<string | null> {
   if (!asksAboutPrice(message)) return null;
   const text = message.toLowerCase();
   const car = FLEET.find((v) => text.includes(v.name.toLowerCase()) || text.includes(v.key.replaceAll("_", " ")));
   if (!car) return null;
+  const activeOverrides = overrides ?? (await liveRateOverrides());
   const euro = (day: DayKind) => {
-    const rate = displayHourly(car.key, "public", day);
+    const rate = displayHourly(car.key, "public", day, activeOverrides);
     return rate === null ? "" : formatCents(rate, locale);
   };
   const inclusive = customerHourly(car.key, "public", "weekday") != null;
   const km = kmPerHour(car.key);
   const floor = floorHours(minHours);
-  const allowance = inclusive && km != null
-    ? locale === "nl"
-      ? ` ${km} km inbegrepen per uur. Extra kilometers: zakelijk ${formatCents(extraKmRate("corporate"), locale)}/km, particulier ${formatCents(extraKmRate("public"), locale)}/km.`
-      : ` ${km} km included per hour. Extra kilometres: corporate ${formatCents(extraKmRate("corporate"), locale)}/km, public ${formatCents(extraKmRate("public"), locale)}/km.`
-    : "";
+  const allowance =
+    inclusive && km != null
+      ? locale === "nl"
+        ? ` ${km} km inbegrepen per uur. Extra kilometers: zakelijk ${formatCents(extraKmRate("corporate"), locale)}/km, particulier ${formatCents(extraKmRate("public"), locale)}/km.`
+        : ` ${km} km included per hour. Extra kilometres: corporate ${formatCents(extraKmRate("corporate"), locale)}/km, public ${formatCents(extraKmRate("public"), locale)}/km.`
+      : "";
   if (locale === "nl") {
-    const vat = inclusive ? "De uurtarieven zijn inclusief 9% btw." : "Het totaal van een rit komt van dit tarief; 9% btw en de servicefee komen erbij.";
+    const vat = inclusive
+      ? "De uurtarieven zijn inclusief 9% btw."
+      : "Het totaal van een rit komt van dit tarief; 9% btw en de servicefee komen erbij.";
     return `${car.name}: ${euro("weekday")} per uur op een weekdag, ${euro("saturday")} op zaterdag en ${euro("sunday")} op zondag. Minimaal ${floor} uur. ${vat}${allowance}`;
   }
-  const vat = inclusive ? "These hourly rates include 9% VAT." : "A journey total uses this rate card; 9% BTW / VAT and the service fee are added.";
+  const vat = inclusive
+    ? "These hourly rates include 9% VAT."
+    : "A journey total uses this rate card; 9% BTW / VAT and the service fee are added.";
   return `${car.name}: ${euro("weekday")} per hour on a weekday, ${euro("saturday")} on Saturday and ${euro("sunday")} on Sunday. The minimum is ${floor} hours. ${vat}${allowance}`;
 }
 
-/** Short factual reply from live booking rules (minimum hours, notice, waiting, cancellation). */
 export function bookingRulesReply(
   message: string,
   locale: Locale,

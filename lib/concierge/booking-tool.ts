@@ -2,12 +2,10 @@ import { VEHICLE_CHOICES } from "@/lib/fleet/vehicles";
 import { CHAT_EXTRA_KEYS, CHOCOLATE_OPTIONS, MAX_PER_EXTRA } from "@/lib/pricing/extras";
 import { PLACE_KINDS } from "@/lib/places/types";
 import { hourlyDurations } from "@/lib/quotes/constants";
-
-/** Union of common minimums so the model can send any Settings-backed duration. */
-const TOOL_HOURLY_DURATIONS = [...new Set([...hourlyDurations(1), ...hourlyDurations(2), ...hourlyDurations(4)])].sort((a, b) => a - b);
 import { MAX_STOPS, MAX_STOP_WAIT, stopWaitOptions } from "@/lib/quotes/stops";
 
-/** All wait values the model may send: union of common included settings and longer tiers. */
+const TOOL_HOURLY_DURATIONS = [...new Set([...hourlyDurations(1), ...hourlyDurations(2), ...hourlyDurations(4)])].sort((a, b) => a - b);
+
 const TOOL_STOP_WAITS = [
   ...new Set([0, 5, 10, 15, 20, 25, ...stopWaitOptions(15), ...stopWaitOptions(20), ...stopWaitOptions(30), MAX_STOP_WAIT]),
 ].sort((a, b) => a - b);
@@ -15,10 +13,6 @@ const TOOL_STOP_WAITS = [
 const text = (description: string) => ({ type: ["string", "null"], description });
 const whole = (description: string) => ({ type: ["integer", "null"], description });
 
-/**
- * The one tool the concierge model has: it changes the booking draft. It cannot send anything. Every field is optional (the
- * model sends only what changed) and null clears a field; what the model sends is cleaned and checked by lib/concierge/booking.ts.
- */
 export const BOOKING_TOOL = {
   name: "update_booking",
   description:
@@ -32,7 +26,7 @@ export const BOOKING_TOOL = {
       mode: { type: ["string", "null"], enum: ["oneway", "hourly", null], description: '"oneway" (from A to B, optionally with stops) or "hourly" (a chauffeur by the hour, "as directed")' },
       from: text("Pick-up place: an address, airport, hotel or station"),
       to: text("Destination (one way only)"),
-      fromKind: { type: ["string", "null"], enum: [...PLACE_KINDS, null], description: '"airport" when the pick-up is an airport (Schiphol, AMS, Rotterdam The Hague, Eindhoven, Brussels, any other), "aviation" for a private-aviation terminal, else station, hotel or place' },
+      fromKind: { type: ["string", "null"], enum: [...PLACE_KINDS, null], description: '"airport" when the pick-up is an airport, "aviation" for private aviation, else station, hotel or place' },
       toKind: { type: ["string", "null"], enum: [...PLACE_KINDS, null], description: "The same for the destination" },
       stops: {
         type: ["array", "null"],
@@ -47,7 +41,7 @@ export const BOOKING_TOOL = {
       },
       hours: { type: ["integer", "null"], enum: [...TOOL_HOURLY_DURATIONS, null], description: "Hours booked, for an hourly booking" },
       at: text('Pick-up date and time as "YYYY-MM-DDTHH:mm", 24-hour clock, Netherlands time'),
-      ret: text('Return journey pick-up as "YYYY-MM-DDTHH:mm", Netherlands time; null for no return'),
+      ret: text("Not supported; do not set a return trip"),
       passengers: whole("Number of passengers including the visitor"),
       bags: whole("Number of large bags or suitcases, at most 6. Checked against the chosen car's boot."),
       small: whole("Number of small bags, hand luggage or backpacks, at most 8. These ride in the cabin and are not checked against the boot."),
@@ -82,10 +76,6 @@ export const BOOKING_TOOL = {
   },
 } as const;
 
-/**
- * The second tool: the visitor is shown the cars as a picture carousel in the chat, and chooses there. A car chosen arrives as
- * the visitor's own message and in the booking draft.
- */
 export const SHOW_CARS_TOOL = {
   name: "show_cars",
   description:
@@ -95,15 +85,29 @@ export const SHOW_CARS_TOOL = {
   input_schema: { type: "object", additionalProperties: false, properties: {} },
 } as const;
 
-/**
- * The third tool: the visitor is shown a calendar and time picker in the chat for the pick-up, and chooses there instead of
- * typing. The date and time chosen arrive as the visitor's message and in the booking draft. Pick-up only: the client takes
- * no return journeys (lib/concierge/booking.ts).
- */
 export const SHOW_DATE_PICKER_TOOL = {
   name: "show_date_picker",
   description:
     "Show the visitor a calendar and time picker under your reply, to choose the pick-up date and time. " +
     "Use it every time you ask for the pick-up date and time, instead of asking them to type it. They may still type a date and time in their own words: accept that too.",
   input_schema: { type: "object", additionalProperties: false, properties: {} },
+} as const;
+
+export const SHOW_LOCATION_PICKER_TOOL = {
+  name: "show_location_picker",
+  description:
+    "Show the visitor a location picker under your reply for pick-up, destination, or a stop when they type a partial place name or want suggestions/map selection. " +
+    "Once they pick or type a location, check/record it with update_booking so we allow it if it is within our supported limits.",
+  input_schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      field: {
+        type: ["string", "null"],
+        enum: ["from", "to", "stop", null],
+        description: 'Which location field to open: "from" (pick-up), "to" (destination), or "stop"',
+      },
+      query: text("Partial place text typed so far by the visitor"),
+    },
+  },
 } as const;

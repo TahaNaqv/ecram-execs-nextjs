@@ -2,7 +2,7 @@ import "server-only";
 import { capacityProblem, tripFields, emptyTrip, MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS, normalizeTrip, type Trip } from "@/app/[locale]/_components/booking/trip";
 import { db } from "@/lib/db";
 import { vehicles } from "@/lib/db/schema";
-import { bagCapacity, FLEET, VEHICLE_CHOICES, normalizeVehicleKey, suggestVehicle, switchedOffKeys } from "@/lib/fleet/vehicles";
+import { FLEET, VEHICLE_CHOICES, normalizeVehicleKey, suggestVehicle, switchedOffKeys, bagCapacity } from "@/lib/fleet/vehicles";
 import { comingSoon } from "@/lib/fleet/catalog";
 import type { Locale } from "@/lib/i18n/config";
 import { cleanPhoneInput } from "@/lib/phone";
@@ -14,18 +14,10 @@ import { MAX_STOPS, asWait } from "@/lib/quotes/stops";
 import { MIN_HOURS } from "@/lib/pricing/rates";
 import { amsterdamNow, quoteSchema, type QuoteMessages } from "@/lib/quotes/validation";
 
-/**
- * Booking by chat. The concierge model fills in a DRAFT of the booking through a tool; this file is everything the server
- * does with it: cleaning what arrives, saying what is still missing or wrong, and, once it is complete, turning it into
- * exactly the fields the booking form posts (it goes through `tripFields`, the form's own function, and is checked with the
- * form's own `quoteSchema`). The model never sends a booking: the visitor presses the button on the summary card, which
- * calls the same `submitQuote` action as the form.
- */
 export type Draft = {
   mode?: "oneway" | "hourly";
   from?: string;
   to?: string;
-  /** What the places are, when the model knows (an airport the list of known names does not have): decides the trip's kind and the flight field */
   fromKind?: PlaceKind;
   toKind?: PlaceKind;
   stops?: { place: string; wait: number }[];
@@ -35,10 +27,8 @@ export type Draft = {
   ret?: string;
   passengers?: number;
   bags?: number;
-  /** Hand luggage and backpacks. Optional: left out means none. */
   small?: number;
   flight?: string;
-  /** A fleet key, or "advise" for no preference */
   vehicle?: string;
   purpose?: "business" | "private";
   name?: string;
@@ -47,10 +37,6 @@ export type Draft = {
   passengerName?: string;
   passengerPhone?: string;
   notes?: string;
-  /**
-   * Add-ons for the car. Missing means the visitor has not been asked yet. An empty list means they want none.
-   * Chosen picks are the same objects the booking form posts.
-   */
   extras?: ExtraPick[];
 };
 export type DraftKey = keyof Draft;
@@ -64,9 +50,9 @@ const whole = (min: number, max: number) => (v: unknown) => {
   const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
   return typeof n === "number" && Number.isInteger(n) && n >= min && n <= max ? n : undefined;
 };
-const oneOf = <T extends string>(options: readonly T[]) => (v: unknown) => (typeof v === "string" && (options as readonly string[]).includes(v) ? (v as T) : undefined);
+const oneOf = <T extends string>(options: readonly T[]) => (v: unknown) =>
+  typeof v === "string" && (options as readonly string[]).includes(v) ? (v as T) : undefined;
 
-/** What each field accepts. A value that does not fit comes back undefined and is reported as rejected, never stored. */
 const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
   mode: oneOf(["oneway", "hourly"] as const),
   from: text(200),
@@ -75,18 +61,21 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
   toKind: oneOf(PLACE_KINDS),
   stops: (v) => {
     if (!Array.isArray(v)) return undefined;
-    const stops = v
-      .map((s) => (s && typeof s === "object" ? { place: text(200)((s as { place?: unknown }).place), wait: asWait((s as { wait?: unknown }).wait) } : null))
+    return v
+      .map((s) =>
+        s && typeof s === "object"
+          ? { place: text(200)((s as { place?: unknown }).place), wait: asWait((s as { wait?: unknown }).wait) }
+          : null,
+      )
       .filter((s): s is { place: string; wait: number } => Boolean(s?.place))
       .slice(0, MAX_STOPS);
-    return stops;
   },
   hours: (v) => {
     const h = whole(1, 24)(v);
     return h !== undefined && hourlyDurations(1).includes(h) ? h : undefined;
   },
   at: (v) => (typeof v === "string" && WALL_CLOCK.test(v.trim()) ? v.trim() : undefined),
-  // Never kept (see applyPatch): the client takes no return journeys
+  // Return journeys are not supported
   ret: () => undefined,
   passengers: whole(1, MAX_PASSENGERS),
   bags: whole(0, MAX_BAGS),
@@ -104,18 +93,15 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
   passengerName: text(120),
   passengerPhone: text(30),
   notes: text(2000),
-  // [] is an answer (none). A non-empty list that contains no catalogue add-on is rejected, not stored as "none".
   extras: (v) => {
     if (!Array.isArray(v)) return undefined;
     if (v.length === 0) return [];
-    // Full catalogue including the luggage trailer (hourly); same set as the website extras step.
     const picks = cleanExtras(v);
     return picks.length > 0 ? picks : undefined;
   },
 };
 const KEYS = Object.keys(CLEAN) as DraftKey[];
 
-/** A draft from the browser: only the known fields, each cleaned. Anything else, and anything that does not fit, is dropped. */
 export function cleanDraft(raw: unknown): Draft {
   const out: Record<string, unknown> = {};
   if (raw && typeof raw === "object") {
@@ -127,10 +113,6 @@ export function cleanDraft(raw: unknown): Draft {
   return out as Draft;
 }
 
-/**
- * Applies the model's changes to a draft. A field set to null (or to an empty text) is cleared; a value that does not fit its
- * field is left out and named in `rejected`, so the model can say what it needs. An unknown field is named too.
- */
 export function applyPatch(draft: Draft, patch: unknown): { draft: Draft; rejected: string[] } {
   const next: Record<string, unknown> = { ...draft };
   const rejected: string[] = [];
@@ -144,9 +126,8 @@ export function applyPatch(draft: Draft, patch: unknown): { draft: Draft; reject
       delete next[key];
       continue;
     }
-    // The client takes no return journeys: say why, so the model tells the visitor instead of trying again
     if (key === "ret") {
-      rejected.push("ret (return journeys are not offered: tell the visitor each ride is booked on its own)");
+      rejected.push("ret (return journeys are not offered: tell the visitor each ride is booked separately)");
       continue;
     }
     const value = CLEAN[key as DraftKey](raw);
@@ -156,11 +137,6 @@ export function applyPatch(draft: Draft, patch: unknown): { draft: Draft; reject
   return { draft: next as Draft, rejected };
 }
 
-/**
- * A phone number as typed ("+31 6 1234 5678", "0031612345678", "06 1234 5678", "+44 7911 123456") as the country code and the
- * number the form stores them as. The code is the longest one we offer that the number starts with; a number with no code is
- * taken as Dutch, like the form's own default.
- */
 export function splitPhone(raw: string): { country: string; number: string } {
   const typed = raw.trim();
   const international = /^(\+|00)/.test(typed);
@@ -170,13 +146,11 @@ export function splitPhone(raw: string): { country: string; number: string } {
       .filter((c) => digits.startsWith(c))
       .sort((a, b) => b.length - a.length)[0];
     if (code) return { country: code, number: cleanPhoneInput(digits.slice(code.length), code) };
-    // A code we do not offer: kept whole, so the server refuses it and says so, rather than storing a different number
     return { country: "", number: typed };
   }
   return { country: "31", number: cleanPhoneInput(typed, "31") };
 }
 
-/** Draft fields as the model and the visitor know them, for each field the form's schema can complain about. */
 const FIELD_OF: Record<string, DraftKey> = {
   collection: "from",
   destination: "to",
@@ -218,7 +192,6 @@ export function tripOf(draft: Draft): Trip {
   return normalizeTrip(trip);
 }
 
-/** What the visitor sees on the card, in plain values the page can label. */
 export type Summary = {
   mode: "oneway" | "hourly";
   from: string;
@@ -238,23 +211,19 @@ export type Summary = {
   passengerName: string | null;
   passengerPhone: string | null;
   notes: string | null;
-  /** Chosen add-ons as one line ("2 × Moët…"), or null when there are none. */
   extras?: string | null;
 };
 
 export type Assessment = {
-  /** Fields still to ask for, in the order to ask */
   missing: DraftKey[];
-  /** Fields that have a value the booking form would turn down, with its message in the visitor's language */
   errors: Partial<Record<DraftKey, string>>;
   ready: boolean;
-  /** When ready: the fields the booking form posts, as name/value pairs (a name can repeat, for the stops) */
   form?: [string, string][];
   summary?: Summary;
 };
 
-/** "Tuesday 27 October 2026 at 14:05": the wall-clock text read as it is, in the visitor's language. */
 export function whenLabel(wallClock: string, locale: Locale) {
+  if (!WALL_CLOCK.test(wallClock)) return wallClock;
   const date = new Date(`${wallClock}:00Z`);
   if (Number.isNaN(date.getTime())) return wallClock;
   return new Intl.DateTimeFormat(locale === "nl" ? "nl-NL" : "en-GB", {
@@ -268,18 +237,11 @@ export function whenLabel(wallClock: string, locale: Locale) {
   }).format(date);
 }
 
-/** Today in the Netherlands, for the model to turn "tomorrow at nine" into a date. */
 export function todayLabel() {
   const now = amsterdamNow();
   return `${whenLabel(now, "en")} (Netherlands time, ${now.replace("T", " ")})`;
 }
 
-/**
- * The cars the team has switched off, which the booking form does not offer (the same rule as /api/vehicles/unavailable),
- * and the models coming soon (shown greyed out there, lib/fleet/catalog.ts comingSoon). If the table cannot be read no
- * switched-off car is hidden, as there.
- */
-/** Models with no available register unit — hidden even when browsing the fleet in chat. */
 export async function switchedOffVehicleKeys(): Promise<ReadonlySet<string>> {
   try {
     const rows = await db.select({ id: vehicles.id, modelKey: vehicles.modelKey, status: vehicles.status }).from(vehicles);
@@ -301,7 +263,6 @@ export async function unavailableVehicleKeys(): Promise<ReadonlySet<string>> {
   }
 }
 
-/** The draft as the model is shown it: long texts shortened, so a pasted wall of text cannot fill its page. */
 export const forModel = (draft: Draft): Record<string, unknown> =>
   Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, typeof v === "string" && v.length > 300 ? `${v.slice(0, 300)}…` : v]));
 
@@ -321,16 +282,12 @@ export function assess(
   if (mode === "hourly" && !draft.hours) missing.push("hours");
   if (!draft.at) missing.push("at");
   if (draft.passengers === undefined) missing.push("passengers");
-  // Asked, not assumed: a visitor who never mentioned luggage would otherwise be shown "no bags"
   if (draft.bags === undefined) missing.push("bags");
   if (!draft.name) missing.push("name");
   if (!draft.email) missing.push("email");
   if (!draft.phone) missing.push("phone");
-  // A number for the person travelling means nothing without their name (the form asks for the name first)
   if (draft.passengerPhone && !draft.passengerName) missing.push("passengerName");
-  // Must be chosen (fleet key or "advise"): tripOf defaults an unset car to advise, which would otherwise mark ready and show the receipt too early
   if (!draft.vehicle) missing.push("vehicle");
-  // Asked after the car, and not assumed: the card stays back until the visitor says yes or no
   if (missing.length === 0 && draft.extras === undefined) missing.push("extras");
 
   const trip = tripOf(draft);
@@ -348,11 +305,11 @@ export function assess(
   ];
   if (draft.passengerName) {
     form.push(["passengerName", draft.passengerName]);
-    if (passengerPhone) form.push(["passengerPhoneCountry", passengerPhone.country || phone?.country || "31"], ["passengerPhone", passengerPhone.number]);
+    if (passengerPhone) {
+      form.push(["passengerPhoneCountry", passengerPhone.country || phone?.country || "31"], ["passengerPhone", passengerPhone.number]);
+    }
   }
 
-  // The same checks the form's server action makes. Only what the visitor has already given is reported as wrong; what is
-  // not given yet is "missing", which the model asks for in its own way.
   const values: Record<string, unknown> = {};
   for (const [k, v] of form) values[k] = v;
   const parsed = quoteSchema(messages, (draft.stops ?? []).map((stop) => stop.place), leadMinutes, minHours).safeParse({
@@ -370,7 +327,6 @@ export function assess(
   }
   if (phone && !phone.country && !errors.phone) errors.phone = messages.phoneCountryInvalid;
   if (draft.vehicle && unavailable.has(draft.vehicle)) errors.vehicle = "That car is not available at the moment: offer another, or no preference.";
-  // The boot check runs even while the name and phone are still missing, so a car that cannot take the suitcases is refused at once.
   if (draft.vehicle && draft.vehicle !== "advise" && !errors.vehicle) {
     const fit = capacityProblem(draft.vehicle, draft.passengers ?? 1, draft.bags ?? null);
     if (fit.passengers || fit.luggage) {
@@ -384,8 +340,12 @@ export function assess(
   const need = { pax: draft.passengers ?? 1, bags: draft.bags ?? 0 };
   const suggested = draft.vehicle === "advise" ? suggestVehicle(FLEET.filter((v) => !unavailable.has(v.key)), need) : undefined;
   const suggestionFits = Boolean(suggested && bagCapacity(suggested) >= need.bags && (suggested.specs?.passengers ?? 0) >= need.pax);
-  const car = draft.vehicle && draft.vehicle !== "advise" ? (FLEET.find((v) => v.key === draft.vehicle)?.name ?? null) : suggestionFits && suggested ? suggested.name : null;
-  // "Advise me" still recommends one car. Store that car, so the booking and the admin review show its name.
+  const car = draft.vehicle && draft.vehicle !== "advise"
+    ? (FLEET.find((v) => v.key === draft.vehicle)?.name ?? null)
+    : suggestionFits && suggested
+      ? suggested.name
+      : null;
+
   if (suggestionFits && suggested) {
     const encoded = JSON.stringify([{ key: suggested.key, count: 1 }]);
     const vehicleAt = form.findIndex(([key]) => key === "vehicle");
@@ -395,6 +355,7 @@ export function assess(
     if (listAt >= 0) form[listAt] = ["vehicles", encoded];
     else form.push(["vehicles", encoded]);
   }
+
   const national = (p: { country: string; number: string } | null, fallback: string) => (p ? `+${p.country || fallback} ${p.number}` : "");
   return {
     missing,
