@@ -38,7 +38,10 @@ export type Draft = {
   small?: number;
   flight?: string;
   vehicle?: string;
+  who?: "me" | "other";
   purpose?: "business" | "private";
+  company?: string;
+  kvk?: string;
   name?: string;
   email?: string;
   phone?: string;
@@ -97,7 +100,10 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
     const key = normalizeVehicleKey(v) ?? v.trim();
     return (VEHICLE_CHOICES as readonly string[]).includes(key) ? key : undefined;
   },
+  who: oneOf(["me", "other"] as const),
   purpose: oneOf(["business", "private"] as const),
+  company: text(160),
+  kvk: text(24),
   name: text(120),
   email: (v) => (typeof v === "string" && plain(v).trim() ? plain(v).trim().toLowerCase().slice(0, 200) : undefined),
   phone: text(30),
