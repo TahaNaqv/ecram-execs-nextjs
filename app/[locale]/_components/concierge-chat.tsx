@@ -13,6 +13,11 @@ import { CarCarousel } from "./concierge-cars";
 import { ExtrasCarousel, extrasCarouselFromCatalog, type ExtrasCarouselItem } from "./concierge-extras";
 import { extrasLine, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
 import { DatePrompt } from "./concierge-date";
+import {
+  ConciergeLocationPicker,
+  type ConciergeLocationPickerState,
+  type LocationSuggestion,
+} from "./location-picker";
 import type { Locale } from "@/lib/i18n/config";
 
 type Message = {
@@ -31,7 +36,15 @@ type Message = {
   link?: string;
   /** A date and time picker for the pick-up under this message */
   picker?: "at";
+  /** Location picker for from / to / stop under this message */
+  locationPicker?: ConciergeLocationPickerState;
 };
+
+function isLocationPickerState(value: unknown): value is ConciergeLocationPickerState {
+  if (!value || typeof value !== "object") return false;
+  const v = value as { field?: unknown };
+  return v.field === "from" || v.field === "to" || v.field === "stop";
+}
 
 /** Skip / none replies must not re-open the add-ons carousel (even when the text contains "add-ons"). */
 function isExtrasSkipReply(message: string): boolean {
@@ -65,7 +78,6 @@ function parseExtrasCarousel(data: Record<string, unknown>): ExtrasCarouselItem[
       typeof item.priceCents === "number",
   );
 }
-
 
 type Copy = {
   welcome?: string;
@@ -177,17 +189,12 @@ export type CardCopy = {
 /** What the server says is ready to send: the card's contents and the fields the booking form's action takes. */
 type ReadyBooking = { summary: Summary; form: [string, string][] };
 
-/**
- * Each chat is its own session: an anonymous random id and the conversation, kept in this browser tab only (sessionStorage
- * is per tab and ends with it), so two visitors, or two tabs, never share a conversation, and a refresh does not lose a
- * booking in progress. Nothing is kept on our servers.
- */
 const SESSION_KEY = "ee-concierge-session";
 const CHAT_KEY = "ee-concierge-chat";
 const KEEP_MS = 3 * 60 * 60_000;
 const KEEP_MESSAGES = 60;
 const SESSION_ID = /^[a-f0-9]{32}$/;
-let memorySession: string | null = null; // when storage is blocked: one id for this page load
+let memorySession: string | null = null;
 
 function sessionId(): string {
   try {
@@ -201,6 +208,7 @@ function sessionId(): string {
     return (memorySession ??= crypto.randomUUID().replaceAll("-", ""));
   }
 }
+
 function forgetSession() {
   memorySession = null;
   try {
@@ -210,6 +218,7 @@ function forgetSession() {
     // nothing was kept
   }
 }
+
 const forgetChat = () => {
   try {
     sessionStorage.removeItem(CHAT_KEY);
@@ -228,7 +237,29 @@ function WhatsAppIcon({ className = "size-4" }: { className?: string }) {
   );
 }
 
-export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns, dateTimeCopy, privacyHref, keepDays, panelTitle, panelSubtitle }: { copy: Copy; locale: string; card: CardCopy; fleetDict: FleetDictionary; addOns: ExtraNames; dateTimeCopy: DateTimeCopy; privacyHref: string; keepDays: number; panelTitle: string; panelSubtitle: string }) {
+export function ConciergeChat({
+  copy,
+  locale,
+  card: cardCopy,
+  fleetDict,
+  addOns,
+  dateTimeCopy,
+  privacyHref,
+  keepDays,
+  panelTitle,
+  panelSubtitle,
+}: {
+  copy: Copy;
+  locale: string;
+  card: CardCopy;
+  fleetDict: FleetDictionary;
+  addOns: ExtraNames;
+  dateTimeCopy: DateTimeCopy;
+  privacyHref: string;
+  keepDays: number;
+  panelTitle: string;
+  panelSubtitle: string;
+}) {
   const [messages, setMessages] = useState<Message[]>([
     {
       from: "agent",
@@ -236,21 +267,16 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
     },
   ]);
   const [waiting, setWaiting] = useState(false);
-  // The booking being taken in the chat: the model fills it in, the server checks it, and the visitor sends it from the card
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [ready, setReady] = useState<ReadyBooking | null>(null);
   const [quote, setQuote] = useState<ChatQuote | null>(null);
   const [sending, setSending] = useState(false);
-  // "Change something" leaves the card up and asks, in the thread, what to change
   const [revising, setRevising] = useState(false);
-  // Whether this tab's saved conversation has been looked at yet, and whether saving is paused (after a booking was sent,
-  // the details it held are not kept)
   const [loaded, setLoaded] = useState(false);
   const paused = useRef(false);
   const log = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
 
-  // Suggestions for quick interaction
   const starterChips = [
     { label: copy.chipBook || "Book A Ride", query: copy.chipBookQuery || "I would like to book a ride." },
     { label: copy.chipAirport || "Airport Transfers", query: "Can you explain your airport transfer services and meet & greet?" },
@@ -258,7 +284,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
     { label: copy.chipCorporate || "Corporate Accounts", query: "How do corporate partner accounts work?" },
   ];
 
-  // Pick up this tab's conversation after a refresh (read here, not while rendering, so the page and the browser agree on the first draw)
   useEffect(() => {
     try {
       const raw = sessionStorage.getItem(CHAT_KEY);
@@ -305,7 +330,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
     }
   }, [loaded, messages, draft, ready, quote]);
 
-  // Auto-scroll when messages or typing state changes
   useEffect(() => {
     const el = log.current;
     if (!el) return;
@@ -332,6 +356,7 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
     setWaiting(true);
 
     try {
+      const activeDraft = nextDraft ?? draft;
       const res = await fetch("/api/concierge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -342,7 +367,7 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
             content: m.text,
           })),
           locale,
-          draft: nextDraft ?? draft,
+          draft: activeDraft,
           session: sessionId(),
         }),
       });
@@ -352,23 +377,25 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
       }
 
       const data = await res.json();
-      // The server answers with the booking as it now stands, and whether it is complete
-      if (data.draft && typeof data.draft === "object") setDraft(data.draft);
-      // A reply that never says whether the booking is ready (a network failure) leaves the card where it was.
+      const updatedDraft =
+        data.draft && typeof data.draft === "object"
+          ? (data.draft as Record<string, unknown>)
+          : activeDraft;
+      if (data.draft && typeof data.draft === "object") setDraft(updatedDraft);
+
       if (typeof data.ready === "boolean") {
         const finished = data.ready && data.summary && Array.isArray(data.form);
         setReady(finished ? { summary: data.summary, form: data.form } : null);
-        // The receipt arrives with the finished card, and only then
         setQuote(finished && isQuote(data.quote) ? data.quote : null);
       }
-      // Show the extras carousel only when the server says so. Guessing from words here ("extra", "with", "all") opened it on
-      // "one extra stop" or a question about the total (review of 2 Dec 2026); the server already decides on the same message.
+
       const skippedExtras = isExtrasSkipReply(trimmed);
       const parsedAddons = parseExtrasCarousel(data as Record<string, unknown>);
       const apiWantsExtras =
         data.extras === true || data.extras === "true" || data.extras === 1 || Boolean(parsedAddons?.length);
-      // Never re-open the carousel after a skip, a typed pick ("1 × …"), or when extras are already on the draft.
-      const extrasAlreadyAnswered = Array.isArray((data.draft as { extras?: unknown } | undefined)?.extras) || Array.isArray(nextDraft?.extras);
+      const extrasAlreadyAnswered =
+        Array.isArray((data.draft as { extras?: unknown } | undefined)?.extras) ||
+        Array.isArray(nextDraft?.extras);
       const showExtras = !skippedExtras && !extrasAlreadyAnswered && apiWantsExtras;
       const addonItems =
         parsedAddons && parsedAddons.length > 0
@@ -381,6 +408,28 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
         (data.carousel &&
           typeof data.carousel === "object" &&
           (data.carousel as { interactive?: unknown }).interactive === true);
+
+      let pickerState = isLocationPickerState(data.locationPicker) ? data.locationPicker : undefined;
+      if (!pickerState) {
+        const replyText = typeof data.reply === "string" ? data.reply : "";
+        const asksDestination = /\b(driven to|destination|drop ?off|where to|waarheen|afzetten)\b/i.test(replyText);
+        const asksPickup = /\b(pick ?up|picked up|collection|where from|ophalen)\b/i.test(replyText);
+
+        if (
+          !updatedDraft.from &&
+          (asksPickup || /^(one-way|oneway|by the hour|hourly)$/i.test(trimmed))
+        ) {
+          pickerState = { field: "from" };
+        } else if (
+          updatedDraft.from &&
+          !updatedDraft.to &&
+          updatedDraft.mode !== "hourly" &&
+          asksDestination
+        ) {
+          pickerState = { field: "to" };
+        }
+      }
+
       setMessages((prev) => [
         ...prev,
         {
@@ -392,6 +441,7 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
           addons: addonItems,
           extrasInteractive: showExtras ? Boolean(carouselInteractive) : false,
           picker: data.picker === "at" ? "at" : undefined,
+          locationPicker: pickerState,
         },
       ]);
     } catch {
@@ -409,7 +459,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
     }
   }
 
-  /** A fresh conversation: its own new session, and nothing of the old one kept. */
   function newConversation() {
     forgetSession();
     paused.current = false;
@@ -421,11 +470,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
     field.current?.focus();
   }
 
-  /**
-   * The card stays, with the request as it is, and the visitor says what to change in the message box. The next message
-   * goes to the concierge with the draft, which is how a detail is updated. Focusing alone is easy to miss: the box is
-   * usually already focused from the reply that showed the card.
-   */
   function changeBooking() {
     setRevising(true);
     setMessages((prev) => {
@@ -439,7 +483,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
     input.scrollIntoView({ block: "nearest" });
   }
 
-  /** The visitor confirms the add-on carousel: the picks go on the draft, and are said in the chat as their own words. */
   function confirmExtras(picks: ExtraPick[]) {
     const next = { ...draft, extras: picks };
     setDraft(next);
@@ -447,7 +490,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
     sendMessage(line ?? cardCopy.extrasSkip, next);
   }
 
-  /** The visitor chooses a date and time in the calendar: it goes into the draft and is said in the chat as their own words. */
   function chooseDate(value: string) {
     const when = new Intl.DateTimeFormat(locale === "nl" ? "nl-NL" : "en-GB", {
       weekday: "long",
@@ -456,14 +498,56 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
       year: "numeric",
       hour: "2-digit",
       minute: "2-digit",
-      timeZone: "UTC", // the date and time are read as they are written: Netherlands time, whatever zone this browser is in
+      timeZone: "UTC",
     }).format(new Date(`${value}:00Z`));
     const next = { ...draft, at: value };
     setDraft(next);
     sendMessage(interpolate(copy.pickerMessagePickup, { when }), next);
   }
 
-  /** The visitor picks a car in the carousel: it goes into the draft and is said in the chat as their own words. */
+  function chooseLocation(
+    pickerState: ConciergeLocationPickerState,
+    selectedLabel: string,
+    suggestion?: LocationSuggestion,
+  ) {
+    const cleanLabel = selectedLabel.trim();
+    if (!cleanLabel) return;
+
+    const kind =
+      suggestion?.kind === "airport" ||
+      suggestion?.kind === "station" ||
+      suggestion?.kind === "hotel"
+        ? suggestion.kind
+        : "place";
+
+    const next: Record<string, unknown> = { ...draft };
+    if (pickerState.field === "to") {
+      next.to = cleanLabel;
+      next.toKind = kind;
+    } else if (pickerState.field === "stop") {
+      const prevStops = Array.isArray(draft.stops) ? draft.stops : [];
+      next.stops = [...prevStops, { place: cleanLabel, wait: 0 }];
+    } else {
+      next.from = cleanLabel;
+      next.fromKind = kind;
+    }
+
+    setDraft(next);
+    const spoken =
+      pickerState.field === "to"
+        ? locale === "nl"
+          ? `Afzetten bij ${cleanLabel}`
+          : `Drop-off at ${cleanLabel}`
+        : pickerState.field === "stop"
+          ? locale === "nl"
+            ? `Tussenstop bij ${cleanLabel}`
+            : `Stop at ${cleanLabel}`
+          : locale === "nl"
+            ? `Ophalen vanaf ${cleanLabel}`
+            : `Pick up from ${cleanLabel}`;
+    sendMessage(spoken, next);
+  }
+
   function chooseCar(choice: string, name: string | null) {
     const pax = typeof draft.passengers === "number" ? draft.passengers : 1;
     const bags = typeof draft.bags === "number" ? draft.bags : null;
@@ -477,7 +561,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
     sendMessage(name ? interpolate(copy.carMessage, { car: name }) : copy.carAnyMessage, next);
   }
 
-  /** The visitor's own press of the button: the same action the booking form uses, with the same checks. */
   async function sendBooking() {
     if (!ready || sending) return;
     setSending(true);
@@ -516,6 +599,7 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
   const lastExtras = messages
     .map((m) => Boolean(m.extras) || Boolean(m.addons && m.addons.length > 0))
     .lastIndexOf(true);
+
   return (
     <div className="flex flex-col flex-1 min-h-[460px] max-h-[560px]">
       <div className="flex shrink-0 items-center justify-between gap-4 border-b border-b-ink-600 bg-[linear-gradient(180deg,var(--color-ink-800),var(--color-ink-900))] px-[22px] py-4">
@@ -540,7 +624,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
           </button>
         )}
       </div>
-      {/* Active Conversation Messages Area */}
       <div
         ref={log}
         role="log"
@@ -564,7 +647,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
                   {m.text}
                 </div>
 
-                {/* The sent booking's own page: the review is followed there, and the booking manager's messages arrive there */}
                 {m.link && (
                   <div className="mt-2.5">
                     <a
@@ -577,7 +659,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
                   </div>
                 )}
 
-                {/* WhatsApp transfer button when query requires personal touch */}
                 {m.handoff && (
                   <div className="mt-2.5">
                     <a
@@ -593,7 +674,7 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
                   </div>
                 )}
               </div>
-              {/* The cars, to look at and choose from: only under the latest message that asks for them */}
+
               {m.cars && i === lastCars && (
                 <div className="self-stretch">
                   <CarCarousel
@@ -624,7 +705,7 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
                   />
                 </div>
               )}
-              {/* Inline add-ons carousel under the latest extras message (same full-width strip as cars). */}
+
               {(m.extras || (m.addons && m.addons.length > 0)) && i === lastExtras && (
                 <div className="w-full min-w-0 self-stretch">
                   <ExtrasCarousel
@@ -652,7 +733,19 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
                   />
                 </div>
               )}
-              {/* A date and time to choose: only under the last message of the chat, so it is gone once the visitor has answered */}
+
+              {m.locationPicker && i === messages.length - 1 && !waiting && (
+                <div className="self-stretch">
+                  <ConciergeLocationPicker
+                    picker={m.locationPicker}
+                    locale={locale}
+                    onSelect={(selectedLabel, suggestion) =>
+                      chooseLocation(m.locationPicker!, selectedLabel, suggestion)
+                    }
+                  />
+                </div>
+              )}
+
               {m.picker && i === messages.length - 1 && !waiting && (
                 <div className="self-stretch">
                   <DatePrompt
@@ -666,7 +759,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
           );
         })}
 
-        {/* Starter suggestion chips when only the welcome message is present */}
         {messages.length === 1 && !waiting && (
           <div className="pt-2 flex flex-wrap gap-2">
             {starterChips.map((chip, idx) => (
@@ -682,7 +774,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
           </div>
         )}
 
-        {/* The receipt is part of the finished booking card, after every detail, including add-ons, is in. */}
         {ready && (
           <section role="group" aria-labelledby="concierge-card-title" className="self-start w-full max-w-[94%] rounded-2xl border border-ink-600 bg-ink-850 p-4 text-[13px] text-ink-150">
             <h3 id="concierge-card-title" className="m-0 font-display text-[12px] uppercase tracking-[0.24em] text-ink-300">
@@ -717,7 +808,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
           </section>
         )}
 
-        {/* Typing indicator */}
         {waiting && (
           <div className="py-3 px-4 border border-ink-750 bg-ink-850/60 rounded-2xl rounded-tl-xs self-start text-ink-450 flex items-center gap-2.5 text-[12px]">
             <span className="typing gap-1 inline-flex" aria-label={copy.isTyping}>
@@ -729,7 +819,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
         )}
       </div>
 
-      {/* What happens to the conversation, before anything is typed into it */}
       <p className="m-0 border-t border-t-ink-700 px-5 py-2 text-[11px] leading-snug text-ink-300">
         {interpolate(copy.storedNote, { days: keepDays })}{" "}
         <a href={privacyHref} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4 hover:text-white">
@@ -737,7 +826,6 @@ export function ConciergeChat({ copy, locale, card: cardCopy, fleetDict, addOns,
         </a>
       </p>
 
-      {/* Input bar */}
       <form className="flex items-center gap-2.5 border-t border-t-ink-600 bg-ink-850 p-3" onSubmit={onSubmit}>
         <label className="flex-1 flex">
           <span className="overflow-hidden [clip:rect(0px,0px,0px,0px)] h-px absolute w-px">{copy.inputLabel}</span>

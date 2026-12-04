@@ -1,3 +1,4 @@
+import { MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS } from "@/app/[locale]/_components/booking/trip";
 import { VEHICLE_CHOICES } from "@/lib/fleet/vehicles";
 import { CHAT_EXTRA_KEYS, CHOCOLATE_OPTIONS, MAX_PER_EXTRA } from "@/lib/pricing/extras";
 import { PLACE_KINDS } from "@/lib/places/types";
@@ -23,11 +24,23 @@ export const BOOKING_TOOL = {
     type: "object",
     additionalProperties: false,
     properties: {
-      mode: { type: ["string", "null"], enum: ["oneway", "hourly", null], description: '"oneway" (from A to B, optionally with stops) or "hourly" (a chauffeur by the hour, "as directed")' },
+      mode: {
+        type: ["string", "null"],
+        enum: ["oneway", "hourly", null],
+        description: '"oneway" (from A to B, optionally with stops) or "hourly" (a chauffeur by the hour, "as directed")',
+      },
       from: text("Pick-up place: an address, airport, hotel or station"),
       to: text("Destination (one way only)"),
-      fromKind: { type: ["string", "null"], enum: [...PLACE_KINDS, null], description: '"airport" when the pick-up is an airport, "aviation" for private aviation, else station, hotel or place' },
-      toKind: { type: ["string", "null"], enum: [...PLACE_KINDS, null], description: "The same for the destination" },
+      fromKind: {
+        type: ["string", "null"],
+        enum: [...PLACE_KINDS, null],
+        description: '"airport" when the pick-up is an airport, "aviation" for private aviation, else station, hotel or place',
+      },
+      toKind: {
+        type: ["string", "null"],
+        enum: [...PLACE_KINDS, null],
+        description: "The same for the destination",
+      },
       stops: {
         type: ["array", "null"],
         maxItems: MAX_STOPS,
@@ -42,17 +55,20 @@ export const BOOKING_TOOL = {
       hours: { type: ["integer", "null"], enum: [...TOOL_HOURLY_DURATIONS, null], description: "Hours booked, for an hourly booking" },
       at: text('Pick-up date and time as "YYYY-MM-DDTHH:mm", 24-hour clock, Netherlands time'),
       ret: text("Not supported; do not set a return trip"),
-      passengers: whole("Number of passengers including the visitor"),
-      bags: whole("Number of large bags or suitcases, at most 6. Checked against the chosen car's boot."),
-      small: whole("Number of small bags, hand luggage or backpacks, at most 8. These ride in the cabin and are not checked against the boot."),
+      passengers: whole(`Number of passengers including the visitor (1 to ${MAX_PASSENGERS})`),
+      bags: whole(`Number of large bags or suitcases (0 to ${MAX_BAGS}). Checked against the chosen car's boot.`),
+      small: whole(`Number of small bags, hand luggage or backpacks (0 to ${MAX_SMALL_BAGS}). These ride in the cabin and are not checked against the boot.`),
       flight: text('Flight number for an airport pick-up, for example "KL 1002"'),
       vehicle: { type: ["string", "null"], enum: [...VEHICLE_CHOICES, null], description: 'Car chosen, or "advise" when the visitor has no preference' },
-      purpose: { type: ["string", "null"], enum: ["business", "private", null], description: "Only for a one-way trip that does not involve an airport" },
+      who: { type: ["string", "null"], enum: ["me", "other", null], description: '"me" if the visitor is travelling, or "other" if booking for someone else' },
+      purpose: { type: ["string", "null"], enum: ["business", "private", null], description: 'Occasion of the ride: "business" or "private"' },
+      company: text("Company or organization name when purpose is business"),
+      kvk: text("8-digit KVK / CoC number when purpose is business"),
       name: text("The visitor's full name"),
       email: text("The visitor's email address"),
       phone: text("The visitor's mobile number, with the country code if they gave one"),
-      passengerName: text("Name of the person travelling, only when the visitor books for someone else"),
-      passengerPhone: text("Mobile number of the person travelling, only when the visitor books for someone else"),
+      passengerName: text('Name of the person travelling, only when who is "other"'),
+      passengerPhone: text('Mobile number of the person travelling, only when who is "other"'),
       notes: text("A note for the chauffeur, for example a child seat or bulky luggage"),
       extras: {
         type: ["array", "null"],
@@ -79,35 +95,30 @@ export const BOOKING_TOOL = {
 export const SHOW_CARS_TOOL = {
   name: "show_cars",
   description:
-    "Show the visitor the cars as a picture carousel under your reply, so they can look at the cars and choose one (or choose no preference). " +
-    "Use it once the journey is clear and no car has been chosen yet, or whenever the visitor asks to see the cars or the fleet. " +
-    "Do not list or describe the cars in words when you use it.",
+    "Show the visitor the cars with the single recommended vehicle highlighted under your reply, so they can pick one or use the recommendation. " +
+    "Use it once the journey is clear and no vehicle is chosen yet, or when the visitor asks about cars.",
   input_schema: { type: "object", additionalProperties: false, properties: {} },
 } as const;
 
 export const SHOW_DATE_PICKER_TOOL = {
   name: "show_date_picker",
   description:
-    "Show the visitor a calendar and time picker under your reply, to choose the pick-up date and time. " +
-    "Use it every time you ask for the pick-up date and time, instead of asking them to type it. They may still type a date and time in their own words: accept that too.",
+    "Show the visitor a calendar and time picker under your reply to choose pick-up date and time.",
   input_schema: { type: "object", additionalProperties: false, properties: {} },
 } as const;
 
 export const SHOW_LOCATION_PICKER_TOOL = {
   name: "show_location_picker",
   description:
-    "Show the visitor a location picker under your reply for pick-up, destination, or a stop when they type a partial place name or want suggestions/map selection. " +
-    "Once they pick or type a location, check/record it with update_booking so we allow it if it is within our supported limits.",
+    "Show the location picker widget under your reply when the visitor is selecting or clarifying a pick-up or drop-off location.",
   input_schema: {
     type: "object",
     additionalProperties: false,
+    required: ["field"],
     properties: {
-      field: {
-        type: ["string", "null"],
-        enum: ["from", "to", "stop", null],
-        description: 'Which location field to open: "from" (pick-up), "to" (destination), or "stop"',
-      },
-      query: text("Partial place text typed so far by the visitor"),
+      field: { type: "string", enum: ["from", "to", "stop"] },
+      query: text("Optional partial address, airport, hotel, or station typed by the visitor"),
+      kind: { type: ["string", "null"], enum: [...PLACE_KINDS, null] },
     },
   },
 } as const;

@@ -1,5 +1,14 @@
 import "server-only";
-import { capacityProblem, tripFields, emptyTrip, MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS, normalizeTrip, type Trip } from "@/app/[locale]/_components/booking/trip";
+import {
+  capacityProblem,
+  tripFields,
+  emptyTrip,
+  MAX_BAGS,
+  MAX_PASSENGERS,
+  MAX_SMALL_BAGS,
+  normalizeTrip,
+  type Trip,
+} from "@/app/[locale]/_components/booking/trip";
 import { db } from "@/lib/db";
 import { vehicles } from "@/lib/db/schema";
 import { FLEET, VEHICLE_CHOICES, normalizeVehicleKey, suggestVehicle, switchedOffKeys, bagCapacity } from "@/lib/fleet/vehicles";
@@ -22,7 +31,6 @@ export type Draft = {
   toKind?: PlaceKind;
   stops?: { place: string; wait: number }[];
   hours?: number;
-  /** Netherlands wall-clock "YYYY-MM-DDTHH:mm" */
   at?: string;
   ret?: string;
   passengers?: number;
@@ -50,6 +58,10 @@ const whole = (min: number, max: number) => (v: unknown) => {
   const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
   return typeof n === "number" && Number.isInteger(n) && n >= min && n <= max ? n : undefined;
 };
+const clampedWhole = (min: number, max: number) => (v: unknown) => {
+  const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+  return typeof n === "number" && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : undefined;
+};
 const oneOf = <T extends string>(options: readonly T[]) => (v: unknown) =>
   typeof v === "string" && (options as readonly string[]).includes(v) ? (v as T) : undefined;
 
@@ -75,11 +87,10 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
     return h !== undefined && hourlyDurations(1).includes(h) ? h : undefined;
   },
   at: (v) => (typeof v === "string" && WALL_CLOCK.test(v.trim()) ? v.trim() : undefined),
-  // Return journeys are not supported
   ret: () => undefined,
-  passengers: whole(1, MAX_PASSENGERS),
-  bags: whole(0, MAX_BAGS),
-  small: whole(0, MAX_SMALL_BAGS),
+  passengers: clampedWhole(1, MAX_PASSENGERS),
+  bags: clampedWhole(0, MAX_BAGS),
+  small: clampedWhole(0, MAX_SMALL_BAGS),
   flight: text(12),
   vehicle: (v) => {
     if (typeof v !== "string") return undefined;
@@ -116,7 +127,9 @@ export function cleanDraft(raw: unknown): Draft {
 export function applyPatch(draft: Draft, patch: unknown): { draft: Draft; rejected: string[] } {
   const next: Record<string, unknown> = { ...draft };
   const rejected: string[] = [];
-  if (!patch || typeof patch !== "object") return { draft, rejected: ["(the changes were not an object)"] };
+  if (!patch || typeof patch !== "object") {
+    return { draft: cleanDraft(next), rejected: ["(the changes were not an object)"] };
+  }
   for (const [key, raw] of Object.entries(patch as Record<string, unknown>)) {
     if (!(KEYS as string[]).includes(key)) {
       rejected.push(key);
@@ -134,7 +147,7 @@ export function applyPatch(draft: Draft, patch: unknown): { draft: Draft; reject
     if (value === undefined) rejected.push(key);
     else next[key] = value;
   }
-  return { draft: next as Draft, rejected };
+  return { draft: cleanDraft(next), rejected };
 }
 
 export function splitPhone(raw: string): { country: string; number: string } {
@@ -238,8 +251,12 @@ export function whenLabel(wallClock: string, locale: Locale) {
 }
 
 export function todayLabel() {
-  const now = amsterdamNow();
-  return `${whenLabel(now, "en")} (Netherlands time, ${now.replace("T", " ")})`;
+  try {
+    const now = amsterdamNow();
+    return `${whenLabel(now, "en")} (Netherlands time, ${now.replace("T", " ")})`;
+  } catch {
+    return new Date().toISOString().slice(0, 16).replace("T", " ");
+  }
 }
 
 export async function switchedOffVehicleKeys(): Promise<ReadonlySet<string>> {
@@ -253,7 +270,12 @@ export async function switchedOffVehicleKeys(): Promise<ReadonlySet<string>> {
 }
 
 export async function unavailableVehicleKeys(): Promise<ReadonlySet<string>> {
-  const soon = Object.keys(await comingSoon());
+  let soon: string[] = [];
+  try {
+    soon = Object.keys(await comingSoon());
+  } catch (error) {
+    console.error("Failed to read coming soon vehicles:", error);
+  }
   try {
     const rows = await db.select({ id: vehicles.id, modelKey: vehicles.modelKey, status: vehicles.status }).from(vehicles);
     return new Set([...switchedOffKeys(rows), ...soon]);

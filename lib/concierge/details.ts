@@ -19,16 +19,13 @@ const NO_BAGS = /\b(?:no|zero|none|0)\s+(?:large\s+)?(?:bags?|suitcases?|luggage
 const NAME = /\b(?:my name is|i am called|name is|this is)\s+([A-Za-z][A-Za-z'’. -]{1,80})/i;
 const PHONE = /(?:\+|00)\d[\d\s().-]{6,}\d|\b0\d[\d\s().-]{7,}\d\b/;
 
-const clamp = (n: number, min: number, max: number) => (Number.isInteger(n) && n >= min && n <= max ? n : undefined);
+const clamp = (n: number, min: number, max: number) =>
+  Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : undefined;
 
-/**
- * Passengers, large bags and a phone from one message, including a comma list ("1, 2, 0335935557")
- * and short phrases ("1 person only", "1 percon", "i am traling alone").
- */
 export function readPartyDetails(message: string): PartyBits {
   const text = message.trim();
   const out: PartyBits = {};
-  // "Aish Murtaza,aish@x.com" / "Aish Murtaza, aish@x.com" / "Aish Murtaza aish@x.com" — after the contact ask
+
   const emailAt = text.match(EMAIL);
   if (emailAt && emailAt.index != null) {
     const before = text.slice(0, emailAt.index).replace(/[,;:\s]+$/g, "").trim();
@@ -43,10 +40,14 @@ export function readPartyDetails(message: string): PartyBits {
       return out;
     }
   }
+
   const email = emailAt?.[0];
   if (email) out.email = email.toLowerCase();
+
   const named = text.match(NAME)?.[1]?.replace(/[.,!?]+$/, "").trim();
-  if (named && named.length > 1 && !/\b(?:travell?ing|traling|traveling|alone)\b/i.test(named)) out.name = named.replace(/\s+/g, " ");
+  if (named && named.length > 1 && !/\b(?:travell?ing|traling|traveling|alone)\b/i.test(named)) {
+    out.name = named.replace(/\s+/g, " ");
+  }
 
   const csv = text.match(/^\s*(\d{1,2})\s*,\s*(\d{1,2})\s*,\s*([+\d][\d\s().-]{6,}\d)\s*$/);
   if (csv) {
@@ -57,6 +58,7 @@ export function readPartyDetails(message: string): PartyBits {
     out.phone = csv[3].trim();
     return out;
   }
+
   const pair = text.match(/^\s*(\d{1,2})\s*,\s*(\d{1,2})\s*$/);
   if (pair) {
     const passengers = clamp(Number(pair[1]), 1, MAX_PASSENGERS);
@@ -85,9 +87,10 @@ export function readPartyDetails(message: string): PartyBits {
     if (bare) out.phone = bare[1];
   }
 
-  if (NO_BAGS.test(text)) out.bags = 0;
-  else {
-    const bags = clamp(Number(text.match(BAGS)?.[1]), 0, MAX_BAGS);
+  if (NO_BAGS.test(text)) {
+    out.bags = 0;
+  } else {
+    const bags = out.bags ?? clamp(Number(text.match(BAGS)?.[1]), 0, MAX_BAGS);
     if (bags !== undefined) out.bags = bags;
   }
 
@@ -96,12 +99,11 @@ export function readPartyDetails(message: string): PartyBits {
   return out;
 }
 
-/** Fills only the party and contact fields the draft does not have yet. */
 export function absorbParty(draft: Draft, message: string): Draft {
   const bits = readPartyDetails(message);
   const next: Draft = { ...draft };
-  if (next.passengers === undefined && bits.passengers !== undefined) next.passengers = bits.passengers;
-  if (next.bags === undefined && bits.bags !== undefined) next.bags = bits.bags;
+  if (bits.passengers !== undefined) next.passengers = bits.passengers;
+  if (bits.bags !== undefined) next.bags = bits.bags;
   if (!next.phone && bits.phone) next.phone = bits.phone;
   if (!next.name && bits.name) next.name = bits.name;
   if (!next.email && bits.email) next.email = bits.email;
@@ -111,7 +113,6 @@ export function absorbParty(draft: Draft, message: string): Draft {
 const FOLLOW =
   /\b(call\s*me(?:\s*back)?|callback|ring me|quote|custom(?:\s+arrangement)?|bespoke|whatsapp|speak to (?:a |the )?(?:person|human|someone|team)|reservations team)\b/i;
 
-/** A callback, a quote, a custom arrangement, a hand-off, or contact details that are only partly there. */
 export function needsFollowUp(message: string, draft: Record<string, unknown>, handoff = false): boolean {
   if (handoff || FOLLOW.test(message)) return true;
   const bits = readPartyDetails(message);
