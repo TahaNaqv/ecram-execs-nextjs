@@ -1,6 +1,12 @@
 import { hourlyDurations, type Service } from "@/lib/quotes/constants";
 import { MAX_STOPS, asWait } from "@/lib/quotes/stops";
 import { bagCapacity, carsTowTrailer, FLEET, LARGEST_CAR_SEATS, MAX_CARS, normalizeVehicleKey, vehicleByKey, VEHICLE_CHOICES, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import {
+  closeProtectionPackageTitle,
+  closeProtectionRateCents,
+  normalizeCloseProtectionTier,
+  type CloseProtectionTierKey,
+} from "@/lib/pricing/close-protection";
 import { curatedKind } from "@/lib/places/curated";
 import { isAirportKind, PLACE_KINDS, type PlaceKind } from "@/lib/places/types";
 import { cleanExtras, type ExtraPick, TRAILER_KEY } from "@/lib/pricing/extras";
@@ -36,6 +42,10 @@ export type Trip = {
   cars: { key: string; count: number }[];
   /** The add-ons chosen on the step after the car (lib/pricing/extras.ts) */
   extras: ExtraPick[];
+  /** Selected Close Protection service tier on the add-ons/details step (lib/pricing/close-protection.ts) */
+  closeProtectionTier?: CloseProtectionTierKey | null;
+  /** Mirrors whether an active Close Protection tier other than None is chosen */
+  closeProtection?: boolean;
 };
 
 /** One-car forms never take more passengers than the largest car seats. */
@@ -197,10 +207,12 @@ export function normalizeTrip(trip: Trip): Trip {
   const carKeys = chosen.length > 0 ? chosen.map((c) => c.key) : trip.vehicle && vehicleByKey(trip.vehicle) ? [trip.vehicle] : [];
   const withCar = carsTowTrailer(carKeys, trip.vehicle === "advise" && chosen.length === 0);
   const extras = cleanExtras(trip.extras ?? []).filter((e) => withCar || e.key !== TRAILER_KEY);
-  if (chosen.length > 0) return { ...trip, pax, bags, small, extras, cars: chosen, vehicle: chosen[0].key };
+  const closeProtectionTier = normalizeCloseProtectionTier(trip.closeProtectionTier);
+  const closeProtection = Boolean(closeProtectionTier);
+  if (chosen.length > 0) return { ...trip, pax, bags, small, extras, closeProtectionTier, closeProtection, cars: chosen, vehicle: chosen[0].key };
   const named = trip.vehicle && trip.vehicle !== "advise" ? vehicleByKey(trip.vehicle) : undefined;
-  if (named) return { ...trip, pax, bags, small, extras, cars: [{ key: named.key, count: 1 }], vehicle: named.key };
-  return { ...trip, pax, bags, small, extras, cars: [], vehicle: trip.vehicle === "advise" ? "advise" : "" };
+  if (named) return { ...trip, pax, bags, small, extras, closeProtectionTier, closeProtection, cars: [{ key: named.key, count: 1 }], vehicle: named.key };
+  return { ...trip, pax, bags, small, extras, closeProtectionTier, closeProtection, cars: [], vehicle: trip.vehicle === "advise" ? "advise" : "" };
 }
 export const emptyPlace = (): Place => ({ text: "", id: null, kind: null });
 export const emptyTrip = (): Trip => ({
@@ -218,6 +230,8 @@ export const emptyTrip = (): Trip => ({
   vehicle: "",
   cars: [],
   extras: [],
+  closeProtectionTier: null,
+  closeProtection: false,
 });
 
 const WALL_CLOCK = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
@@ -282,6 +296,7 @@ export function tripFromParams(params: URLSearchParams): Trip {
       return { key, option, count: Number(count) };
     }),
   );
+  trip.closeProtectionTier = normalizeCloseProtectionTier(params.get("cp"));
   if (trip.cars.length === 0 && trip.vehicle && trip.vehicle !== "advise") {
     const key = normalizeVehicleKey(trip.vehicle) ?? trip.vehicle;
     if (/^[a-z0-9_]{1,64}$/.test(key)) trip.cars = [{ key, count: 1 }];
@@ -326,11 +341,15 @@ export function tripToParams(trip: Trip): URLSearchParams {
   if (trip.vehicle) p.set("vehicle", trip.vehicle);
   if (trip.cars.length > 0) p.set("cars", trip.cars.map((c) => `${c.key}:${c.count}`).join("|"));
   if (trip.extras.length > 0) p.set("extras", trip.extras.map((e) => `${e.key}${e.option ? `.${e.option}` : ""}:${e.count}`).join("|"));
+  if (trip.closeProtectionTier) p.set("cp", trip.closeProtectionTier);
   return p;
 }
 
 /** The trip as the fields the quote actions read (lib/quotes/actions.ts, lib/corporate/portal-actions.ts). */
 export function tripFields(trip: Trip, purpose: "business" | "private"): [string, string][] {
+  const cpTier = normalizeCloseProtectionTier(trip.closeProtectionTier);
+  const cpLabel = cpTier ? closeProtectionPackageTitle(cpTier) : "";
+  const cpRateCents = cpTier ? (closeProtectionRateCents(cpTier) ?? 0) : 0;
   const fields: [string, string][] = [
     ["collection", trip.from.text],
     ["pickupPlaceId", trip.from.id ?? ""],
@@ -344,6 +363,11 @@ export function tripFields(trip: Trip, purpose: "business" | "private"): [string
     ["vehicle", trip.cars[0]?.key ?? trip.vehicle],
     ["vehicles", trip.cars.length > 0 ? JSON.stringify(trip.cars) : ""],
     ["extras", trip.extras.length > 0 ? JSON.stringify(trip.extras) : ""],
+    ["closeProtection", cpTier ? "1" : "0"],
+    ["closeProtectionSelected", cpTier ? "true" : "false"],
+    ["closeProtectionTier", cpTier ?? ""],
+    ["closeProtectionLabel", cpLabel],
+    ["closeProtectionRateCents", String(cpRateCents)],
   ];
   if (trip.mode === "hourly") fields.push(["durationHours", String(trip.hours)]);
   else {

@@ -1,10 +1,12 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
+import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { getBooking, latestPhone } from "@/lib/corporate/bookings";
 import { requirePartner } from "@/lib/corporate/portal";
 import { bookableFleet, liveRateOverrides } from "@/lib/fleet/catalog";
+import { normalizeCloseProtectionTier } from "@/lib/pricing/close-protection";
 import { fleetPicks, normalizeVehicleKey, VEHICLE_CHOICES, type VehicleChoice } from "@/lib/fleet/vehicles";
 import { stopsWithWaits } from "@/lib/quotes/stops";
 import { hourlyDurations } from "@/lib/quotes/constants";
@@ -48,12 +50,13 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
   const { repeat } = await searchParams;
   const { locale, contact } = await requirePartner("/corporate-partner/account/new-booking");
   const d = await getDict();
-  const [phone, earlier, vehicles, rules, rateOverrides] = await Promise.all([
+  const [phone, earlier, vehicles, rules, rateOverrides, closeProtectionRates] = await Promise.all([
     latestPhone(),
     typeof repeat === "string" ? getBooking(repeat) : null,
     bookableFleet(),
     bookingRules(),
     liveRateOverrides(),
+    closeProtectionRateOverrides(),
   ]);
   const leadMinutes = leadMinutesFrom(rules);
   const leadError = leadTooSoonMessage(rules, d.forms);
@@ -79,8 +82,11 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
       guestsSet: true, // the earlier booking's party is the answer; a new booking starts without one
       vehicle: cars[0]?.key ?? ((VEHICLE_CHOICES as readonly string[]).includes(vehicle) ? (vehicle as VehicleChoice) : ""),
       cars,
-      // The same add-ons as last time; they can be changed on their own step
+      // The same add-ons and close protection tier as last time; they can be changed on their own step
       extras: source.extras ?? [],
+      closeProtectionTier: normalizeCloseProtectionTier(
+        (source as { closeProtectionTier?: unknown }).closeProtectionTier ?? source.priceEstimate?.closeProtectionTier,
+      ),
     }));
   }
   const passengerPhone = source?.passengerPhone?.match(/^\+(\d{1,4}) (.+)$/);
@@ -101,6 +107,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         vehicleAdvise={d.quoteForm.vehicleAdvise}
         vehicles={vehicles}
         rateOverrides={rateOverrides}
+        closeProtectionRates={closeProtectionRates}
         booker={{ name: contact.name, email: contact.email, companyName: contact.companyName }}
         defaultPhone={phone ?? undefined}
         payOnline={mollieConfigured()}

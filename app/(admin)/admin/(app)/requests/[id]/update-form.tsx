@@ -7,6 +7,7 @@ import { updateRequest, type UpdateState } from "../../../actions";
 import { AlertIcon, CheckIcon, ChevronDownIcon } from "../../../_components/icons";
 import { btn, field, fieldLabel } from "../../../_components/ui";
 import { useActionNotice } from "../../../_components/action-feedback";
+import { CUSTOM_CLOSE_PROTECTION_ALERT } from "@/lib/pricing/close-protection";
 
 /** Legacy rows may still be quoted/paid/cancelled — keep that value visible so save does not wipe it. */
 const LEGACY_ONLY = new Set<string>(["quoted", "paid", "cancelled"]);
@@ -17,12 +18,13 @@ type Props = {
   quotedAmount: string | null;
   /** Priced by the rate card (not bespoke): the amount follows the cars and the trip, and is not typed in */
   priced?: boolean;
+  cpPendingQuote?: boolean;
   internalNotes: string | null;
   statusLabels: Record<RequestStatus, string>;
   copy: { save: string; saving: string; status: string; quotedAmount: string; internalNotes: string; amountPlaceholder: string; internalPlaceholder: string; cancelWarn?: string; cancelGo?: string; cancelBack?: string };
 };
 
-export function UpdateForm({ id, status, quotedAmount, priced = false, internalNotes, statusLabels, copy }: Props) {
+export function UpdateForm({ id, status, quotedAmount, priced = false, cpPendingQuote = false, internalNotes, statusLabels, copy }: Props) {
   const [state, action, pending] = useActionState<UpdateState, FormData>(updateRequest, {});
   useActionNotice(state, "Status updated!");
   const [warn, setWarn] = useState(false);
@@ -91,7 +93,7 @@ export function UpdateForm({ id, status, quotedAmount, priced = false, internalN
             className={`${field} h-10 cursor-pointer appearance-none pr-9`}
           >
             {statusOptions.map((s) => (
-              <option key={s} value={s}>
+              <option key={s} value={s} disabled={cpPendingQuote && s === "confirmed"}>
                 {statusLabels[s]}
               </option>
             ))}
@@ -141,6 +143,11 @@ export function UpdateForm({ id, status, quotedAmount, priced = false, internalN
         />
       </div>
 
+      {cpPendingQuote && (
+        <p role="alert" className="m-0 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-950 ring-1 ring-inset ring-amber-200">
+          {CUSTOM_CLOSE_PROTECTION_ALERT}
+        </p>
+      )}
       {state.error && (
         <p id="req-error" role="alert" className="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2.5 text-sm text-red-800 ring-1 ring-inset ring-red-200">
           <AlertIcon className="mt-0.5 shrink-0" />

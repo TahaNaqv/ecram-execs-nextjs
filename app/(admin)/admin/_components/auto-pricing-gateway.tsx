@@ -1,14 +1,27 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import type { QuoteRequest } from "@/lib/db/schema";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { formatEuro, formatTimestamp, pickupParts } from "@/lib/admin/format";
-import { bookingTotalEuros, centsOf, hasHighRateExtras, VAT_RATE, vatByRate, type Price } from "@/lib/pricing/rates";
-import { extraName, type ExtraNames } from "@/lib/pricing/extras";
+import { bookingTotalEuros, centsOf, VAT_RATE, vatByRate, type Price } from "@/lib/pricing/rates";
+import {
+  CLOSE_PROTECTION_PACKAGES,
+  CLOSE_PROTECTION_VAT_RATE,
+  CUSTOM_CLOSE_PROTECTION_ALERT,
+  closeProtectionPackageTitle,
+  closeProtectionRateCents,
+  formatCloseProtectionBadgeEuro,
+  isCloseProtectionExtraLine,
+  matchCloseProtectionPackage,
+  normalizeCloseProtectionTier,
+  type CloseProtectionRateOverrides,
+  type CloseProtectionTierKey,
+} from "@/lib/pricing/close-protection";
+import { extraLineDisplayLabel, type ExtraNames } from "@/lib/pricing/extras";
 import { convoyTitle, FLEET, fleetPicks, suggestVehicle, vehicleByKey } from "@/lib/fleet/vehicles";
 import { refreshOnce } from "./refresh-once";
 import { useBookingStatus } from "./booking-status";
@@ -27,20 +40,24 @@ import {
 type PricingCopy = Dictionary["admin"]["pricing"];
 type StatusCopy = Dictionary["admin"]["statuses"];
 
-/** Live badge statuses, including payment-flow ones the Status menu no longer offers. */
 const STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
 type StatusChoice = (typeof STATUSES)[number];
 const MANUAL_PAYMENT_TOAST = "Payment status is set automatically when the customer pays";
-const CLOSE_PROTECTION_VAT_RATE = 0.21;
 
 export type CloseProtectionEntry = {
   id?: string;
+  tier?: CloseProtectionTierKey | null;
+  packageKey?: string | null;
+  rateLabel?: string;
+  isOnRequest?: boolean;
   description: string;
-  amountExclVat: number; // in euros, e.g. 450
-  vatRate?: number; // defaults to 0.21 (21%)
+  amountExclVat: number;
+  vatRate?: number;
   billing?: "balance" | "separate";
   emailCustomer?: boolean;
   invoiceSent?: boolean;
+  invoiceUrl?: string | null;
+  receiptId?: string | null;
 };
 
 type FareRow = {
@@ -61,7 +78,6 @@ function esc(value: string) {
   );
 }
 
-/** The car on the booking, or the car we would recommend when the visitor asked us to choose. */
 function vehicleName(request: {
   passengers?: number | null;
   luggage?: number | null;
@@ -82,62 +98,154 @@ const euros = (cents: unknown) => {
   return amount == null ? 0 : amount / 100;
 };
 
-/**
- * Extract any close protection charges already stored inside priceEstimate or request metadata.
- */
-function extractStoredCloseProtection(request: QuoteRequest): CloseProtectionEntry[] {
+function tierLabel(tier: CloseProtectionTierKey): string {
+  return closeProtectionPackageTitle(tier);
+}
+
+function extractStoredCloseProtection(
+  request: QuoteRequest,
+  closeProtectionRates?: CloseProtectionRateOverrides,
+): { selected: boolean; items: CloseProtectionEntry[] } {
   const raw = request as unknown as Record<string, unknown>;
+  const estimateObj =
+    request.priceEstimate && typeof request.priceEstimate === "object"
+      ? (request.priceEstimate as Record<string, unknown>)
+      : undefined;
+
   const candidates = [
     raw.closeProtection,
     raw.close_protection,
-    (request.priceEstimate as Record<string, unknown> | null | undefined)?.closeProtection,
-    (request.priceEstimate as Record<string, unknown> | null | undefined)?.close_protection,
+    estimateObj?.closeProtection,
+    estimateObj?.close_protection,
   ];
 
   for (const candidate of candidates) {
     if (!candidate) continue;
-    if (Array.isArray(candidate)) {
-      const parsed = candidate
-        .map((item): CloseProtectionEntry | null => {
-          if (!item || typeof item !== "object") return null;
-          const obj = item as Record<string, unknown>;
-          const amt = Number(obj.amountExclVat ?? obj.amount ?? 0);
-          if (!Number.isFinite(amt) || amt <= 0) return null;
-          return {
-            id: typeof obj.id === "string" ? obj.id : undefined,
-            description: typeof obj.description === "string" && obj.description.trim() ? obj.description.trim() : "Close protection",
-            amountExclVat: round2(amt),
-            vatRate: typeof obj.vatRate === "number" ? obj.vatRate : CLOSE_PROTECTION_VAT_RATE,
-            billing: obj.billing === "balance" || obj.billing === "separate" ? obj.billing : undefined,
-            emailCustomer: Boolean(obj.emailCustomer),
-            invoiceSent: Boolean(obj.invoiceSent),
-          };
-        })
-        .filter((x): x is CloseProtectionEntry => x !== null);
-      if (parsed.length > 0) return parsed;
-    } else if (typeof candidate === "object") {
-      const obj = candidate as Record<string, unknown>;
-      const amt = Number(obj.amountExclVat ?? obj.amount ?? 0);
-      if (Number.isFinite(amt) && amt > 0) {
-        return [
-          {
-            id: typeof obj.id === "string" ? obj.id : undefined,
-            description: typeof obj.description === "string" && obj.description.trim() ? obj.description.trim() : "Close protection",
-            amountExclVat: round2(amt),
-            vatRate: typeof obj.vatRate === "number" ? obj.vatRate : CLOSE_PROTECTION_VAT_RATE,
-            emailCustomer: Boolean(obj.emailCustomer),
-            invoiceSent: Boolean(obj.invoiceSent),
-          },
-        ];
-      }
-    }
+    const list = Array.isArray(candidate) ? candidate : typeof candidate === "object" ? [candidate] : [];
+    const parsed = list
+      .map((item): CloseProtectionEntry | null => {
+        if (!item || typeof item !== "object") return null;
+        const obj = item as Record<string, unknown>;
+        const rawKey = String(obj.tier ?? obj.closeProtectionTier ?? obj.packageKey ?? obj.key ?? "");
+        const pkg =
+          matchCloseProtectionPackage(rawKey) ??
+          matchCloseProtectionPackage(String(obj.description ?? ""));
+        const normalizedTier = normalizeCloseProtectionTier(rawKey) ?? pkg?.key ?? null;
+        const overrideCents = normalizedTier
+          ? closeProtectionRateCents(normalizedTier, closeProtectionRates)
+          : null;
+        const rawAmt =
+          obj.amountExclVat ??
+          obj.amount ??
+          (overrideCents != null && overrideCents > 0
+            ? overrideCents / 100
+            : pkg?.defaultExclVat ?? 0);
+        const amt = Number(rawAmt);
+        const description =
+          typeof obj.description === "string" && obj.description.trim()
+            ? obj.description.trim()
+            : pkg?.title ?? (normalizedTier ? tierLabel(normalizedTier) : "Close protection");
+        const onRequest = Boolean(obj.isOnRequest ?? pkg?.onRequest ?? false);
+
+        return {
+          id: typeof obj.id === "string" ? obj.id : undefined,
+          tier: normalizedTier,
+          packageKey: pkg?.key ?? (rawKey || null),
+          rateLabel: typeof obj.rateLabel === "string" ? obj.rateLabel : pkg?.rateLabel,
+          isOnRequest: onRequest,
+          description,
+          amountExclVat: Number.isFinite(amt) && amt > 0 ? round2(amt) : 0,
+          vatRate: typeof obj.vatRate === "number" ? obj.vatRate : CLOSE_PROTECTION_VAT_RATE,
+          billing: obj.billing === "balance" || obj.billing === "separate" ? obj.billing : undefined,
+          emailCustomer: Boolean(obj.emailCustomer),
+          invoiceSent: Boolean(obj.invoiceSent),
+          invoiceUrl: typeof obj.invoiceUrl === "string" ? obj.invoiceUrl : null,
+          receiptId: typeof obj.receiptId === "string" ? obj.receiptId : null,
+        };
+      })
+      .filter((x): x is CloseProtectionEntry => x !== null);
+    if (parsed.length > 0) return { selected: true, items: parsed };
   }
-  return [];
+
+  const tierRaw = String(raw.closeProtectionTier ?? estimateObj?.closeProtectionTier ?? "").trim();
+  const labelRaw = String(raw.closeProtectionLabel ?? estimateObj?.closeProtectionLabel ?? "").trim();
+  const tierFromReq = normalizeCloseProtectionTier(tierRaw) ?? matchCloseProtectionPackage(labelRaw)?.key ?? null;
+  const estimateExtras = Array.isArray(estimateObj?.extras) ? estimateObj.extras : [];
+  const cpExtra = estimateExtras.find((line) => isCloseProtectionExtraLine(line)) as Record<string, unknown> | undefined;
+
+  const detectedTier =
+    tierFromReq ??
+    normalizeCloseProtectionTier(String(cpExtra?.option ?? cpExtra?.tier ?? cpExtra?.key ?? ""));
+
+  const pkg =
+    matchCloseProtectionPackage(tierRaw) ??
+    matchCloseProtectionPackage(detectedTier) ??
+    matchCloseProtectionPackage(labelRaw) ??
+    matchCloseProtectionPackage(String(cpExtra?.option ?? cpExtra?.key ?? cpExtra?.label ?? ""));
+
+  const explicitlySelected =
+    raw.closeProtection === true ||
+    raw.close_protection === true ||
+    Boolean(pkg) ||
+    Boolean(detectedTier) ||
+    Boolean(tierRaw) ||
+    Boolean(labelRaw) ||
+    Boolean(cpExtra) ||
+    Boolean(raw.closeProtectionSelected) ||
+    Boolean(raw.close_protection_selected) ||
+    Boolean(estimateObj?.closeProtectionSelected);
+
+  if (explicitlySelected) {
+    const customCents = centsOf(estimateObj?.customSecurityCents);
+    const estimateRateCents = centsOf(estimateObj?.closeProtectionRateCents);
+    const centsVal = centsOf(cpExtra?.amount);
+    const rateCents = detectedTier ? closeProtectionRateCents(detectedTier, closeProtectionRates) : null;
+    const netEuros =
+      customCents != null && customCents > 0
+        ? customCents / 100
+        : centsVal != null && centsVal > 0
+          ? centsVal / 100
+          : estimateRateCents != null && estimateRateCents > 0
+            ? estimateRateCents / 100
+            : rateCents != null && rateCents > 0
+              ? rateCents / 100
+              : (pkg?.defaultExclVat ?? 0);
+
+    return {
+      selected: true,
+      items: [
+        {
+          tier: detectedTier ?? pkg?.key ?? null,
+          packageKey: pkg?.key ?? (tierRaw || null),
+          rateLabel: pkg?.rateLabel,
+          isOnRequest: Boolean(pkg?.onRequest),
+          description: pkg?.title ?? (labelRaw || (detectedTier ? tierLabel(detectedTier) : "Close protection")),
+          amountExclVat: round2(netEuros),
+          vatRate: typeof cpExtra?.vatRate === "number" ? Number(cpExtra.vatRate) : CLOSE_PROTECTION_VAT_RATE,
+          emailCustomer: true,
+          invoiceSent: false,
+        },
+      ],
+    };
+  }
+
+  return { selected: false, items: [] };
 }
 
-/**
- * The fare's lines grouped by VAT rate, plus any saved Close Protection items.
- */
+function storedCpInPrice(price: Price | null | undefined): { netCents: number; vatCents: number; grossCents: number } {
+  if (!price || !Array.isArray(price.extras)) return { netCents: 0, vatCents: 0, grossCents: 0 };
+  let netCents = 0;
+  let vatCents = 0;
+  for (const line of price.extras) {
+    if (!isCloseProtectionExtraLine(line)) continue;
+    const net = centsOf(line.amount) ?? 0;
+    const vat = centsOf(line.vat) ?? Math.round(net * CLOSE_PROTECTION_VAT_RATE);
+    netCents += net;
+    vatCents += vat;
+  }
+  return { netCents, vatCents, grossCents: netCents + vatCents };
+}
+
 function fareRows(
   price: Price | null,
   copy: PricingCopy,
@@ -148,7 +256,7 @@ function fareRows(
   if (price && centsOf(price.total) != null) {
     const legs = Array.isArray(price.legs) ? price.legs : [];
     const extras = (Array.isArray(price.extras) ? price.extras : []).filter(
-      (line) => line && typeof line === "object",
+      (line) => line && typeof line === "object" && !isCloseProtectionExtraLine(line),
     );
     const rideCents = legs.reduce(
       (sum, leg) =>
@@ -157,17 +265,27 @@ function fareRows(
         (Array.isArray(leg?.km?.lines) ? leg.km.lines : []).reduce((n, line) => n + (centsOf(line?.amount) ?? 0), 0),
       0,
     );
+    const storedCp = storedCpInPrice(price);
     const vat = vatByRate({
       ...price,
       vat: centsOf(price.vat) ?? 0,
       feeVat: centsOf(price.feeVat) ?? 0,
-      extrasVat: centsOf(price.extrasVat) ?? 0,
+      extrasVat: Math.max(0, (centsOf(price.extrasVat) ?? 0) - storedCp.vatCents),
     });
     const extra = (line: (typeof extras)[number]) => ({
-      label: `${line.count ?? 0} × ${names ? extraName(names, line) : line.key}`,
+      label: names
+        ? extraLineDisplayLabel(names, {
+            key: line.key,
+            option: line.option,
+            count: line.count ?? 1,
+          })
+        : line.key,
       amount: euros(line.amount),
     });
     const high = extras.filter((line) => line.vatRate !== VAT_RATE).map(extra);
+    const hasRemainingHighExtras = extras.some(
+      (line) => line.vatRate !== VAT_RATE && (centsOf(line.amount) ?? 0) > 0,
+    );
 
     baseRows.push(
       { label: copy.baseFare, amount: rideCents > 0 ? rideCents / 100 : euros(price.rides) },
@@ -178,7 +296,7 @@ function fareRows(
     );
     if (vat.high) {
       baseRows.push({
-        label: hasHighRateExtras(price) ? copy.serviceFeeAddOnsVat : copy.serviceFeeVat,
+        label: hasRemainingHighExtras ? copy.serviceFeeAddOnsVat : copy.serviceFeeVat,
         amount: vat.high / 100,
       });
     }
@@ -188,6 +306,7 @@ function fareRows(
     closeProtectionItems.forEach((item, idx) => {
       const rate = item.vatRate ?? CLOSE_PROTECTION_VAT_RATE;
       const net = round2(item.amountExclVat);
+      if (net <= 0) return;
       const vatAmt = round2(net * rate);
       const vatPct = Math.round(rate * 100);
       baseRows.push({
@@ -207,27 +326,39 @@ function fareRows(
   return baseRows;
 }
 
-/** The booking's final amount including any saved Close Protection items (net + VAT). */
-function computeGrandTotal(request: QuoteRequest, closeProtectionItems: CloseProtectionEntry[]): number | null {
+function computeGrandTotal(
+  request: QuoteRequest,
+  closeProtectionItems: CloseProtectionEntry[],
+  fromCharges: boolean,
+): number | null {
   const baseEuros = bookingTotalEuros(request);
   const baseAmount = baseEuros != null && Number.isFinite(Number(baseEuros)) ? Number(baseEuros) : null;
-  const quotedAlreadyIncludesBalance = request.quotedAmount != null;
 
-  // "balance" charges already update quote_requests.quoted_amount in DB; add only separate/unincluded CP charges.
-  const additionalCp = closeProtectionItems
-    .filter((item) => !quotedAlreadyIncludesBalance || item.billing !== "balance")
-    .reduce((sum, item) => {
+  const grossOf = (items: CloseProtectionEntry[]) =>
+    items.reduce((sum, item) => {
       const rate = item.vatRate ?? CLOSE_PROTECTION_VAT_RATE;
       const net = round2(item.amountExclVat);
+      if (net <= 0) return sum;
       const vatAmt = round2(net * rate);
       return round2(sum + net + vatAmt);
     }, 0);
 
-  if (baseAmount == null && additionalCp === 0) return null;
-  return round2((baseAmount ?? 0) + additionalCp);
+  if (fromCharges) {
+    const quotedAlreadyIncludesBalance = request.quotedAmount != null;
+    const additionalCp = grossOf(
+      closeProtectionItems.filter((item) => !quotedAlreadyIncludesBalance || item.billing !== "balance"),
+    );
+    if (baseAmount == null && additionalCp === 0) return null;
+    return round2((baseAmount ?? 0) + additionalCp);
+  }
+
+  const storedCp = storedCpInPrice(request.priceEstimate);
+  const previewCp = grossOf(closeProtectionItems);
+  if (baseAmount == null && previewCp === 0) return null;
+  const baseWithoutBookingCp = baseAmount != null ? round2(Math.max(0, baseAmount - storedCp.grossCents / 100)) : 0;
+  return round2(baseWithoutBookingCp + previewCp);
 }
 
-/** The booking's route as Google's map knows it (see lib/fleet/map.ts), with the words around it */
 export type RouteMapProps = {
   embed: string | null;
   open: string;
@@ -248,6 +379,7 @@ export function AutoPricingGateway({
   activity = [],
   bookingLink,
   initialCloseProtection,
+  closeProtectionRates,
   onCloseProtectionSaved,
   children,
 }: {
@@ -262,6 +394,7 @@ export function AutoPricingGateway({
   activity?: { id: string; text: string; at: string; by: string | null }[];
   bookingLink?: string;
   initialCloseProtection?: CloseProtectionEntry[];
+  closeProtectionRates?: CloseProtectionRateOverrides;
   onCloseProtectionSaved?: (items: CloseProtectionEntry[]) => void;
   children?: React.ReactNode;
 }) {
@@ -275,25 +408,60 @@ export function AutoPricingGateway({
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const toastTimer = useRef<number | null>(null);
 
-  // Close Protection form & persisted items state
-  const [cpItems, setCpItems] = useState<CloseProtectionEntry[]>(() =>
-    initialCloseProtection && initialCloseProtection.length > 0
-      ? initialCloseProtection
-      : extractStoredCloseProtection(request),
-  );
-  const [cpDescription, setCpDescription] = useState("Close protection");
-  const [cpAmountInput, setCpAmountInput] = useState("");
-  const [cpEmailCustomer, setCpEmailCustomer] = useState(true);
+  const hasActiveCharges = Boolean(initialCloseProtection && initialCloseProtection.length > 0);
+  const initialExtracted = extractStoredCloseProtection(request, closeProtectionRates);
+  const initialList = hasActiveCharges ? initialCloseProtection! : initialExtracted.items;
+  const initialPkg =
+    matchCloseProtectionPackage(initialList[0]?.tier) ??
+    matchCloseProtectionPackage(initialList[0]?.packageKey) ??
+    matchCloseProtectionPackage(initialList[0]?.description);
 
-  useEffect(() => {
-    const synced =
-      initialCloseProtection && initialCloseProtection.length > 0
-        ? initialCloseProtection
-        : extractStoredCloseProtection(request);
-    if (synced.length > 0) {
-      setCpItems(synced);
+  const [cpChecked, setCpChecked] = useState<boolean>(Boolean(hasActiveCharges || initialExtracted.selected));
+  const [cpItems, setCpItems] = useState<CloseProtectionEntry[]>(initialList);
+  const [cpTierState, setCpTierState] = useState<CloseProtectionTierKey | null>(
+    initialList[0]?.tier ?? initialPkg?.key ?? null,
+  );
+  const [cpDescription, setCpDescription] = useState<string>(
+    initialList[0]?.description ?? "One Close Protection Officer 8 Hours",
+  );
+  const [cpAmountInput, setCpAmountInput] = useState<string>(
+    initialList[0] && initialList[0].amountExclVat > 0 ? initialList[0].amountExclVat.toFixed(2) : "",
+  );
+  const [cpPriceError, setCpPriceError] = useState<string | null>(null);
+  const [cpEmailCustomer, setCpEmailCustomer] = useState(true);
+  const [receiptVersion, setReceiptVersion] = useState(1);
+  const [latestInvoiceUrl, setLatestInvoiceUrl] = useState<string | null>(
+    initialList.find((item) => item.invoiceUrl)?.invoiceUrl ?? null,
+  );
+
+  const syncSignature = JSON.stringify({
+    id: request.id,
+    updatedAt: request.updatedAt,
+    closeProtection: request.closeProtection,
+    priceEstimate: request.priceEstimate,
+    initialCloseProtection,
+  });
+  const [lastSyncSignature, setLastSyncSignature] = useState(syncSignature);
+  if (lastSyncSignature !== syncSignature) {
+    setLastSyncSignature(syncSignature);
+    if (initialExtracted.selected || initialList.length > 0) {
+      const first = initialList[0];
+      const pkg =
+        matchCloseProtectionPackage(first?.tier) ??
+        matchCloseProtectionPackage(first?.packageKey) ??
+        matchCloseProtectionPackage(first?.description);
+      setCpChecked(true);
+      setCpItems(initialList);
+      setCpTierState(first?.tier ?? pkg?.key ?? null);
+      if (first?.description) setCpDescription(first.description);
+      setCpAmountInput(first && first.amountExclVat > 0 ? first.amountExclVat.toFixed(2) : "");
+      const foundUrl = initialList.find((item) => item.invoiceUrl)?.invoiceUrl;
+      if (foundUrl) setLatestInvoiceUrl(foundUrl);
+    } else {
+      setCpChecked(false);
+      setCpItems([]);
     }
-  }, [request, initialCloseProtection]);
+  }
 
   function showNotice(message: string, ok: boolean) {
     setToast({ message, ok });
@@ -304,8 +472,56 @@ export function AutoPricingGateway({
   const [showAuditModal, setShowAuditModal] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
 
-  const fare = fareRows(request.priceEstimate, copy, addOnNames, cpItems);
-  const grandTotal = computeGrandTotal(request, cpItems);
+  const matchedPkg =
+    matchCloseProtectionPackage(cpTierState) ??
+    matchCloseProtectionPackage(cpDescription) ??
+    matchCloseProtectionPackage(cpItems[0]?.packageKey) ??
+    matchCloseProtectionPackage(cpItems[0]?.tier);
+
+  const isOnRequest =
+    cpChecked &&
+    Boolean(
+      matchedPkg?.onRequest ||
+        cpTierState === "cp_24h_2officers" ||
+        cpItems[0]?.isOnRequest ||
+        String(cpItems[0]?.tier ?? "").toLowerCase().includes("24h") ||
+        String(cpItems[0]?.tier ?? "").toLowerCase().includes("request") ||
+        cpDescription.toLowerCase().includes("24 hour"),
+    );
+
+  const parsedInputAmount = Number(cpAmountInput.trim().replace(",", "."));
+  const hasValidEnteredAmount = Number.isFinite(parsedInputAmount) && parsedInputAmount > 0;
+  const activeTier = cpTierState ?? matchedPkg?.key ?? cpItems[0]?.tier ?? null;
+  const activeNetAmount = hasValidEnteredAmount
+    ? round2(parsedInputAmount)
+    : round2(cpItems[0]?.amountExclVat ?? matchedPkg?.defaultExclVat ?? 0);
+
+  // Mandatory gate: when Close Protection is selected and on request, admin must enter a price > 0.
+  const cpPriceRequiredAndMissing = isOnRequest && !hasValidEnteredAmount;
+
+  const effectivePreviewItems: CloseProtectionEntry[] = cpChecked
+    ? [
+        {
+          id: cpItems[0]?.id,
+          tier: activeTier,
+          packageKey: matchedPkg?.key ?? cpItems[0]?.packageKey ?? null,
+          rateLabel: matchedPkg?.rateLabel ?? cpItems[0]?.rateLabel,
+          isOnRequest,
+          description: cpDescription.trim() || "Close protection",
+          amountExclVat: activeNetAmount,
+          vatRate: cpItems[0]?.vatRate ?? CLOSE_PROTECTION_VAT_RATE,
+          billing: cpItems[0]?.billing ?? (hasActiveCharges ? "separate" : "balance"),
+          emailCustomer: cpEmailCustomer,
+          invoiceSent: cpItems[0]?.invoiceSent,
+          invoiceUrl: cpItems[0]?.invoiceUrl ?? latestInvoiceUrl,
+          receiptId: cpItems[0]?.receiptId,
+        },
+        ...cpItems.slice(1),
+      ]
+    : [];
+
+  const fare = fareRows(request.priceEstimate, copy, addOnNames, effectivePreviewItems);
+  const grandTotal = computeGrandTotal(request, effectivePreviewItems, hasActiveCharges);
 
   const collection = request.collection ?? "—";
   const destination =
@@ -317,10 +533,133 @@ export function AutoPricingGateway({
     .filter((stop) => stop.place);
   const pickup = typeof request.pickupAt === "string" && request.pickupAt ? pickupParts(request.pickupAt) : null;
 
-  // Saves the Status menu choice via authorise, then emails when that status has a letter.
+  async function handleSaveCloseProtectionAndSync(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cpChecked) {
+      setCpPriceError(null);
+      return;
+    }
+    const cleaned = cpAmountInput.trim().replace(",", ".");
+    const parsedAmt = Number(cleaned);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      const msg = isOnRequest
+        ? "Mandatory: Close Protection Officer 24 Hour Coverage is On Request — enter the Close Protection price (€ excl. VAT) first."
+        : "Enter a valid Close Protection amount in EUR greater than 0.";
+      setCpPriceError(msg);
+      showNotice(msg, false);
+      return;
+    }
+
+    setCpPriceError(null);
+
+    const nextEntry: CloseProtectionEntry = {
+      id: cpItems[0]?.id ?? `cp-${request.id}-v${receiptVersion}`,
+      tier: activeTier,
+      packageKey: matchedPkg?.key ?? cpItems[0]?.packageKey ?? null,
+      rateLabel: matchedPkg?.rateLabel ?? cpItems[0]?.rateLabel,
+      isOnRequest,
+      description: cpDescription.trim() || "Close protection",
+      amountExclVat: round2(parsedAmt),
+      vatRate: CLOSE_PROTECTION_VAT_RATE,
+      billing: "separate",
+      emailCustomer: cpEmailCustomer,
+      invoiceSent: false,
+    };
+
+    const nextItems = [nextEntry, ...cpItems.slice(1)];
+    setCpSaving(true);
+    try {
+      const res = await fetch(`/api/admin/requests/${request.id}/authorise`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          status: status === "paid" ? undefined : status,
+          closeProtectionSelected: true,
+          closeProtection: nextItems,
+          regenerateReceipt: true,
+          sendMail: cpEmailCustomer,
+          sendInvoiceLink: cpEmailCustomer,
+        }),
+      });
+
+      let data: {
+        error?: unknown;
+        warning?: unknown;
+        emailed?: boolean | null;
+        invoiceUrl?: unknown;
+        receiptId?: unknown;
+      } = {};
+      try {
+        data = (await res.json()) as typeof data;
+      } catch {
+        data = {};
+      }
+
+      if (!res.ok) {
+        showNotice(
+          typeof data.error === "string" ? data.error : "Could not save Close Protection update.",
+          false,
+        );
+        return;
+      }
+
+      const returnedInvoiceUrl =
+        typeof data.invoiceUrl === "string" && data.invoiceUrl.trim()
+          ? data.invoiceUrl.trim()
+          : `${bookingLink ?? `/en/booking?ref=${encodeURIComponent(request.reference)}`}&receipt=v${receiptVersion + 1}`;
+      const returnedReceiptId =
+        typeof data.receiptId === "string" && data.receiptId.trim()
+          ? data.receiptId.trim()
+          : `${request.reference}-RCP-${receiptVersion + 1}`;
+
+      const updatedItems = nextItems.map((item, idx) =>
+        idx === 0
+          ? {
+              ...item,
+              invoiceSent: Boolean(data.emailed) || cpEmailCustomer,
+              invoiceUrl: returnedInvoiceUrl,
+              receiptId: returnedReceiptId,
+            }
+          : item,
+      );
+
+      setCpItems(updatedItems);
+      setCpChecked(true);
+      setLatestInvoiceUrl(returnedInvoiceUrl);
+      setReceiptVersion((v) => v + 1);
+      onCloseProtectionSaved?.(updatedItems);
+
+      try {
+        refreshOnce(router, true);
+      } catch (refreshError) {
+        console.error("[close-protection] refresh failed", refreshError);
+      }
+
+      if (cpEmailCustomer) {
+        showNotice(
+          `Receipt v${receiptVersion + 1} generated with Close Protection and emailed with invoice link (${returnedInvoiceUrl}).`,
+          true,
+        );
+      } else {
+        showNotice(`Receipt v${receiptVersion + 1} generated with updated Close Protection.`, true);
+      }
+    } catch (err) {
+      console.error("[close-protection] save error:", err);
+      showNotice("Failed to save Close Protection and regenerate receipt.", false);
+    } finally {
+      setCpSaving(false);
+    }
+  }
+
   async function handleSend() {
     if (status === "paid") {
       showNotice(MANUAL_PAYMENT_TOAST, false);
+      return;
+    }
+    if (cpPriceRequiredAndMissing && (status === "confirmed" || status === "quoted")) {
+      const msg = "Mandatory: enter the Close Protection price above before confirming or quoting this On Request booking.";
+      setCpPriceError(msg);
+      showNotice(msg || CUSTOM_CLOSE_PROTECTION_ALERT, false);
       return;
     }
     setLoading(true);
@@ -332,12 +671,15 @@ export function AutoPricingGateway({
         body: JSON.stringify({
           status,
           sendMail: true,
+          closeProtectionSelected: cpChecked,
+          closeProtection: effectivePreviewItems,
+          ...(latestInvoiceUrl ? { invoiceUrl: latestInvoiceUrl } : {}),
           ...(status === "cancelled" ? { sendCancellationEmail: true } : {}),
         }),
       });
-      let data: { error?: unknown; warning?: unknown; emailed?: boolean | null } = {};
+      let data: { error?: unknown; warning?: unknown; emailed?: boolean | null; invoiceUrl?: unknown } = {};
       try {
-        data = (await res.json()) as { error?: unknown; warning?: unknown; emailed?: boolean | null };
+        data = (await res.json()) as { error?: unknown; warning?: unknown; emailed?: boolean | null; invoiceUrl?: unknown };
       } catch {
         data = {};
       }
@@ -350,13 +692,24 @@ export function AutoPricingGateway({
         return;
       }
 
+      if (typeof data.invoiceUrl === "string" && data.invoiceUrl.trim()) {
+        setLatestInvoiceUrl(data.invoiceUrl.trim());
+      }
+
       try {
         refreshOnce(router, true);
       } catch (refreshError) {
         console.error("[notify] page refresh failed", refreshError);
       }
       if (data.emailed === true) {
-        showNotice(status === "cancelled" ? "Cancellation email dispatched." : "The client was notified.", true);
+        showNotice(
+          status === "cancelled"
+            ? "Cancellation email dispatched."
+            : latestInvoiceUrl
+              ? `Client notified with invoice link: ${latestInvoiceUrl}`
+              : "The client was notified.",
+          true,
+        );
       } else if (data.emailed === false || data.warning) {
         showNotice(
           typeof data.warning === "string" ? data.warning : "Status saved, but the client email could not be sent.",
@@ -386,7 +739,7 @@ export function AutoPricingGateway({
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Ecram Execs booking ${esc(request.reference)}</title>
+<title>Ecram Execs booking ${esc(request.reference)} (Receipt v${receiptVersion})</title>
 <style>
   @page { size: A4 portrait; margin: 18mm; }
   * { box-sizing: border-box; }
@@ -411,7 +764,8 @@ export function AutoPricingGateway({
 <body>
   <p class="brand">Ecram Execs</p>
   <h1>${esc(copy.quoteHeading)}</h1>
-  <p class="ref">${esc(copy.reference)} ${esc(request.reference)} · ${esc(issued)}</p>
+  <p class="ref">${esc(copy.reference)} ${esc(request.reference)} · Receipt v${receiptVersion} · ${esc(issued)}</p>
+  ${latestInvoiceUrl ? `<p class="ref">Invoice Link: ${esc(latestInvoiceUrl)}</p>` : ""}
   <div class="meta">
     <div>
       <p class="k">Client</p>
@@ -464,9 +818,13 @@ export function AutoPricingGateway({
   }
 
   function handleWhatsappLink() {
+    if (cpPriceRequiredAndMissing) {
+      showNotice("Mandatory: enter the Close Protection price above before sharing payment or approval links.", false);
+      return;
+    }
     const waNumber = request.phone.replace(/[^\d]/g, "");
     const text = encodeURIComponent(
-      `Dear ${request.name}, your Ecram Execs booking (${request.reference}) of ${formatEuro(grandTotal)} is ready.${bookingLink ? ` Your booking: ${bookingLink}` : ""}`,
+      `Dear ${request.name}, your Ecram Execs booking (${request.reference}) of ${formatEuro(grandTotal)} is ready.${bookingLink ? ` Your booking: ${bookingLink}` : ""}${latestInvoiceUrl ? ` Invoice: ${latestInvoiceUrl}` : ""}`,
     );
     if (waNumber.length >= 8) {
       window.open(`https://wa.me/${waNumber}?text=${text}`, "_blank");
@@ -561,7 +919,7 @@ export function AutoPricingGateway({
         </div>
       )}
 
-      {/* Branded quote modal */}
+      {/* Branded quote / receipt modal */}
       {showPdfModal &&
         createPortal(
           <div id="official-quote">
@@ -585,8 +943,16 @@ export function AutoPricingGateway({
                   <p className="font-display text-xs font-bold tracking-[0.4em] text-emerald-800 uppercase">Ecram Execs</p>
                   <h2 className="mt-3 text-xl font-bold tracking-tight text-zinc-950">{copy.quoteHeading}</h2>
                   <p className="mt-2 font-mono text-xs text-zinc-600">
-                    {copy.reference} {request.reference}
+                    {copy.reference} {request.reference} · Receipt v{receiptVersion}
                   </p>
+                  {latestInvoiceUrl ? (
+                    <p className="mt-1 font-mono text-xs text-emerald-800">
+                      Invoice Link:{" "}
+                      <a href={latestInvoiceUrl} target="_blank" rel="noreferrer" className="underline">
+                        {latestInvoiceUrl}
+                      </a>
+                    </p>
+                  ) : null}
                 </header>
 
                 <div className="grid grid-cols-1 gap-6 border-b border-zinc-200 py-6 text-sm sm:grid-cols-2">
@@ -657,9 +1023,191 @@ export function AutoPricingGateway({
         <div className="box-border flex h-full max-h-[560px] w-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-zinc-200/80 bg-white shadow-card lg:max-h-none">
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {children}
+
+            {/* Close Protection Selection Indicator, Mandatory On-Request Price & Receipt/Invoice Sync */}
+            <div className="border-t border-zinc-100 px-5 py-4">
+              {cpChecked && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50/80 px-3 py-2 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-red-900">
+                    <ShieldIcon size={14} className="shrink-0 text-red-600" />
+                    <span>Close protection: {cpDescription}</span>
+                  </div>
+                  <span className="rounded-full bg-white px-2.5 py-0.5 font-mono text-[11px] font-semibold text-red-900 border border-red-200">
+                    {matchedPkg?.rateLabel ?? (activeNetAmount > 0 ? formatEuro(activeNetAmount) : "On Request")}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-900">
+                  <input
+                    id="admin-close-protection-checkbox"
+                    type="checkbox"
+                    checked={cpChecked}
+                    onChange={(e) => {
+                      const nextChecked = e.target.checked;
+                      setCpChecked(nextChecked);
+                      if (!nextChecked) setCpPriceError(null);
+                    }}
+                    className="h-4 w-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-600"
+                  />
+                  <span>Close Protection</span>
+                </label>
+
+                <div className="flex items-center gap-1.5">
+                  {cpChecked && (
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                      {isOnRequest ? "Selected · On Request" : "Selected on Booking"}
+                    </span>
+                  )}
+                  <span className="rounded-full bg-zinc-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-700">
+                    Receipt v{receiptVersion}
+                  </span>
+                </div>
+              </div>
+
+              {cpChecked && (
+                <form onSubmit={handleSaveCloseProtectionAndSync} className="mt-3 space-y-2.5 text-xs">
+                  {isOnRequest && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] text-amber-950"
+                    >
+                      <span className="font-bold uppercase">Mandatory Close Protection Price:</span>{" "}
+                      This booking selected Close Protection Officer 24 Hour Coverage (On Request). Enter the price (€ excl. VAT) below before saving or approving.
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[11px] font-medium text-zinc-600" htmlFor="cp-package">
+                        Private Security Package
+                      </label>
+                      <select
+                        id="cp-package"
+                        value={matchedPkg?.key ?? "custom"}
+                        onChange={(e) => {
+                          const key = e.target.value;
+                          if (key === "custom") {
+                            setCpTierState(null);
+                            return;
+                          }
+                          const selectedPkg = matchCloseProtectionPackage(key);
+                          if (!selectedPkg) return;
+                          setCpTierState(selectedPkg.key);
+                          setCpDescription(selectedPkg.title);
+                          setCpPriceError(null);
+                          if (selectedPkg.onRequest) {
+                            setCpAmountInput("");
+                          } else {
+                            const override = closeProtectionRateCents(selectedPkg.key, closeProtectionRates);
+                            const net = override != null ? override / 100 : selectedPkg.defaultExclVat;
+                            if (net != null) setCpAmountInput(net.toFixed(2));
+                          }
+                        }}
+                        className="h-8 w-full cursor-pointer rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                      >
+                        {CLOSE_PROTECTION_PACKAGES.map((pkg) => (
+                          <option key={pkg.key} value={pkg.key}>
+                            {pkg.title} — {pkg.rateLabel}
+                          </option>
+                        ))}
+                        <option value="custom">Custom Close Protection Package</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-zinc-600" htmlFor="cp-desc">
+                        Security Package Label
+                      </label>
+                      <input
+                        id="cp-desc"
+                        type="text"
+                        value={cpDescription}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCpDescription(val);
+                          const hit = matchCloseProtectionPackage(val);
+                          if (hit) {
+                            setCpTierState(hit.key);
+                            if (hit.defaultExclVat != null && !cpAmountInput.trim()) {
+                              setCpAmountInput(hit.defaultExclVat.toFixed(2));
+                            }
+                          }
+                        }}
+                        className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-zinc-600" htmlFor="cp-amount">
+                        Close Protection Price (€ excl. VAT){isOnRequest ? " *" : ""}
+                      </label>
+                      <input
+                        id="cp-amount"
+                        type="text"
+                        inputMode="decimal"
+                        required={isOnRequest}
+                        placeholder={
+                          matchedPkg?.rateLabel ??
+                          (activeTier
+                            ? formatCloseProtectionBadgeEuro(
+                                closeProtectionRateCents(activeTier, closeProtectionRates) ?? 0,
+                              )
+                            : "e.g. 600.00")
+                        }
+                        value={cpAmountInput}
+                        onChange={(e) => {
+                          setCpAmountInput(e.target.value);
+                          if (cpPriceError) setCpPriceError(null);
+                        }}
+                        className={`h-8 w-full rounded-lg border px-2.5 font-mono text-xs text-zinc-950 focus:bg-white focus:outline-none ${
+                          cpPriceError || cpPriceRequiredAndMissing
+                            ? "border-red-500 bg-red-50/40 focus:border-red-600"
+                            : "border-zinc-200 bg-zinc-50 focus:border-zinc-950"
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {(cpPriceError || cpPriceRequiredAndMissing) && (
+                    <p role="alert" className="m-0 text-[11px] font-semibold text-red-700">
+                      {cpPriceError ?? "Enter a Close Protection price (€ excl. VAT) greater than 0."}
+                    </p>
+                  )}
+
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700">
+                    <input
+                      type="checkbox"
+                      checked={cpEmailCustomer}
+                      onChange={(e) => setCpEmailCustomer(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <span>Send email with new receipt &amp; invoice link</span>
+                  </label>
+
+                  {latestInvoiceUrl ? (
+                    <p className="m-0 truncate font-mono text-[11px] text-emerald-800">
+                      Invoice link:{" "}
+                      <a href={latestInvoiceUrl} target="_blank" rel="noreferrer" className="underline">
+                        {latestInvoiceUrl}
+                      </a>
+                    </p>
+                  ) : null}
+
+                  <button
+                    type="submit"
+                    disabled={cpSaving || (isOnRequest && !hasValidEnteredAmount)}
+                    className="w-full cursor-pointer rounded-lg bg-zinc-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {cpSaving
+                      ? "Generating new receipt & sending..."
+                      : "Save Close Protection, Generate Receipt & Send Invoice"}
+                  </button>
+                </form>
+              )}
+            </div>
           </div>
 
-          {/* Authorisation & Dispatch — same box as the rate card */}
+          {/* Authorisation & Dispatch */}
           <div className={children ? "shrink-0 border-t border-zinc-100 px-5 py-5" : "shrink-0 px-5 py-5"}>
             <h3 className="text-sm font-semibold text-zinc-900 uppercase tracking-wider mb-2.5">{copy.authTitle}</h3>
 
@@ -672,15 +1220,32 @@ export function AutoPricingGateway({
               </p>
             )}
 
+            {cpPriceRequiredAndMissing && (
+              <div role="alert" className="mb-3 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+                <p className="m-0 font-bold tracking-wide text-amber-900 uppercase">
+                  ACTION REQUIRED: MANDATORY CLOSE PROTECTION PRICE
+                </p>
+                <p className="m-0 mt-0.5 leading-4">
+                  Close Protection Officer 24 Hour Coverage (On Request) is selected. Enter the Close Protection price above to unlock approval or payment links.
+                </p>
+              </div>
+            )}
+
             <div className="space-y-2">
               <button
                 type="button"
-                disabled={loading}
+                disabled={loading || (cpPriceRequiredAndMissing && (status === "confirmed" || status === "quoted"))}
+                title={cpPriceRequiredAndMissing ? "Enter mandatory Close Protection price above first." : undefined}
                 onClick={handleSend}
-                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs shadow-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs shadow-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {loading ? copy.saving : statusDirty ? `Save · ${statuses[status]}` : copy.notifyClient}
               </button>
+              {cpPriceRequiredAndMissing && (
+                <p className="m-0 text-[11px] font-medium text-amber-800">
+                  Mandatory: set Close Protection price above to unlock approval.
+                </p>
+              )}
 
               <button
                 type="button"
@@ -705,15 +1270,18 @@ export function AutoPricingGateway({
                   <span className="text-[11px] text-zinc-800 font-semibold">{copy.pdfQuote}</span>
                 </div>
 
-                <div
+                <button
+                  type="button"
+                  disabled={cpPriceRequiredAndMissing}
                   onClick={handleWhatsappLink}
-                  className="bg-white hover:bg-zinc-50 border border-emerald-200 rounded-xl p-2.5 text-center shadow-2xs cursor-pointer transition group flex flex-col items-center justify-center gap-1.5"
+                  title={cpPriceRequiredAndMissing ? "Enter mandatory Close Protection price above first." : undefined}
+                  className="bg-white hover:bg-zinc-50 border border-emerald-200 rounded-xl p-2.5 text-center shadow-2xs cursor-pointer transition group flex flex-col items-center justify-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <div className="size-7 rounded-full bg-emerald-50 flex items-center justify-center text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white transition-colors">
                     <ChatIcon size={12} />
                   </div>
                   <span className="text-[11px] text-zinc-800 font-semibold">{copy.whatsappPay}</span>
-                </div>
+                </button>
               </div>
             </div>
           </div>

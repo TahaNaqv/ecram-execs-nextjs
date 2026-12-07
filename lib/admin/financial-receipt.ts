@@ -89,7 +89,16 @@ function rateCardLines(price: Price, gross: number, words: ReceiptWords, names: 
   try {
     const items = receiptLineItems(price, words, (price.extras ?? []).map((line) => extraName(names, line)));
     if (!items) return null;
-    return items.map((item) => ({ label: item.label, value: formatCents(item.cents, "nl") }));
+    return items.map((item) => ({
+      label: item.section ? `${item.section} — ${item.label}${item.detail ? ` (${item.detail})` : ""}` : item.label,
+      value: item.onRequest
+        ? (names.closeProtectionOnRequest ?? "On Request")
+        : item.fromRate
+          ? `${names.closeProtectionFromPrefix ?? "From"} ${formatCents(item.cents, "nl")}`
+          : item.vatCents != null
+            ? `${formatCents(item.cents, "nl")} (+ 21% VAT: ${formatCents(item.vatCents, "nl")})`
+            : formatCents(item.cents, "nl"),
+    }));
   } catch {
     return null;
   }
@@ -157,7 +166,11 @@ export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, loca
     vehicle: vehicleLine(row),
     passengers: partyText(row, copy.bookingWords),
     lines,
-    total: formatCurrency(totalWithSeparate),
+    total: price?.onRequest
+      ? `${formatCurrency(totalWithSeparate)} (${copy.extras.closeProtectionOnRequest ?? "On Request"})`
+      : price && !price.exact
+        ? `${copy.extras.closeProtectionFromPrefix ?? "From"} ${formatCurrency(totalWithSeparate)}`
+        : formatCurrency(totalWithSeparate),
   });
 }
 

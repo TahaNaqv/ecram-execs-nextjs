@@ -1,33 +1,284 @@
 import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { can } from "@/lib/admin/access";
 import { MANUAL_PAID_BLOCKED, setBookingStatus } from "@/lib/admin/approve";
+import { chargesFor } from "@/lib/admin/charges";
+import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { requireAdmin } from "@/lib/auth/session";
-import { invoiceBlocksStatus } from "@/lib/moneybird/sync";
+import { db, schema } from "@/lib/db";
+import { confirmToClient, emailEnquiryStatus, emailPartnerBooking } from "@/lib/email";
+import { mollieConfigured } from "@/lib/mollie/config";
+import { getInvoiceUrl, invoiceBlocksStatus, liveInvoice, syncBooking } from "@/lib/moneybird/sync";
+import { planFor } from "@/lib/payments/schedule";
+import {
+  CUSTOM_CLOSE_PROTECTION_ALERT,
+  closeProtectionPackageTitle,
+  closeProtectionVatCents,
+  matchCloseProtectionPackage,
+  normalizeCloseProtectionTier,
+} from "@/lib/pricing/close-protection";
+import {
+  applyCustomCloseProtectionRate,
+  removeCloseProtectionFromPrice,
+  storedQuoteEuros,
+} from "@/lib/pricing/rates";
 import { ACTIVE_STATUSES } from "@/lib/quotes/constants";
 
+type IncomingCpEntry = {
+  tier?: unknown;
+  packageKey?: unknown;
+  description?: unknown;
+  amountExclVat?: unknown;
+  isOnRequest?: unknown;
+};
+
 /**
- * The admin's status menu and Approve. The amount in the body is ignored: confirming, completing, cancelling or resending
- * the email never reprices the booking (lib/admin/approve.ts keeps the amount already stored).
+ * The admin's status menu, Approve, and Close Protection receipt/invoice sync.
  */
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const admin = await requireAdmin();
-    if (!can(admin.role, admin.permissions, "bookings")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!can(admin.role, admin.permissions, "bookings")) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { id } = await params;
-    const body = await req.json().catch(() => ({}));
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const sendMail = body.sendMail !== false;
-    const parsedStatus = z.enum(ACTIVE_STATUSES).safeParse(body.status ?? "confirmed");
+    const regenerateReceipt = body.regenerateReceipt === true;
+
+    const [before] = await db
+      .select()
+      .from(schema.quoteRequests)
+      .where(eq(schema.quoteRequests.id, id))
+      .limit(1);
+    if (!before) return NextResponse.json({ error: "Request not found" }, { status: 404 });
+
+    const requestedStatus =
+      body.status === undefined && regenerateReceipt
+        ? before.status
+        : (body.status ?? "confirmed");
+
+    // Paid is set only by the payment webhook — never from the admin status menu or Notify Client.
+    if (body.status !== undefined && requestedStatus === "paid") {
+      return NextResponse.json({ error: MANUAL_PAID_BLOCKED }, { status: 400 });
+    }
+    if (String(requestedStatus) === "payment") {
+      return NextResponse.json({ error: "Unknown status" }, { status: 400 });
+    }
+
+    const keepPaidForReceipt = regenerateReceipt && before.status === "paid" && body.status === undefined;
+    const parsedStatus = keepPaidForReceipt
+      ? ({ success: true, data: "confirmed" as const } as const)
+      : z.enum(ACTIVE_STATUSES).safeParse(requestedStatus);
     if (!parsedStatus.success) return NextResponse.json({ error: "Unknown status" }, { status: 400 });
     const newStatus = parsedStatus.data;
 
-    // Paid is set only by the payment webhook — never from the admin status menu or Notify Client.
-    if (newStatus === "paid") {
+    if (!keepPaidForReceipt && newStatus === "paid") {
       return NextResponse.json({ error: MANUAL_PAID_BLOCKED }, { status: 400 });
     }
-    if ((newStatus as string) === "payment") {
-      return NextResponse.json({ error: "Unknown status" }, { status: 400 });
+
+    const hasCpPayload =
+      body.closeProtectionSelected !== undefined || Array.isArray(body.closeProtection);
+
+    if (hasCpPayload) {
+      const cpSelected = Boolean(body.closeProtectionSelected);
+      const entries = (Array.isArray(body.closeProtection) ? body.closeProtection : []) as IncomingCpEntry[];
+      const primary = entries[0];
+      const activeCharges = await chargesFor(id).then((rows) => rows.filter((c) => c.status === "active"));
+
+      if (cpSelected && primary) {
+        const tier =
+          normalizeCloseProtectionTier(primary.tier ?? primary.packageKey ?? primary.description) ??
+          matchCloseProtectionPackage(primary.description)?.key ??
+          before.priceEstimate?.closeProtectionTier ??
+          null;
+        const label =
+          String(primary.description ?? "").trim() ||
+          (tier ? closeProtectionPackageTitle(tier) : "Close protection");
+        const isOnRequestPkg = Boolean(
+          primary.isOnRequest ||
+            tier === "cp_24h_2officers" ||
+            matchCloseProtectionPackage(label)?.onRequest,
+        );
+        const rawAmount = Number(primary.amountExclVat);
+        const hasAmount = Number.isFinite(rawAmount) && rawAmount > 0;
+
+        if (isOnRequestPkg && !hasAmount && (newStatus === "confirmed" || newStatus === "quoted" || regenerateReceipt)) {
+          return NextResponse.json({ error: CUSTOM_CLOSE_PROTECTION_ALERT }, { status: 400 });
+        }
+
+        if (hasAmount) {
+          const existingNetCents =
+            typeof before.priceEstimate?.customSecurityCents === "number"
+              ? before.priceEstimate.customSecurityCents
+              : before.priceEstimate?.closeProtectionRateCents ?? null;
+          const existingTier = before.priceEstimate?.closeProtectionTier ?? null;
+          const existingLabel = before.priceEstimate?.closeProtectionLabel ?? "";
+          const netCents = Math.round(rawAmount * 100);
+          const cpChanged =
+            !before.closeProtection ||
+            existingNetCents !== netCents ||
+            existingTier !== tier ||
+            existingLabel !== label;
+
+          if (cpChanged || regenerateReceipt) {
+            if (!can(admin.role, admin.permissions, "approve")) {
+              return NextResponse.json(
+                { error: "Only staff who can approve bookings can update close protection pricing." },
+                { status: 403 },
+              );
+            }
+            if (netCents < 100 || netCents > 10_000_000) {
+              return NextResponse.json(
+                { error: "Enter a Close Protection amount from €1 to €100,000, excluding VAT." },
+                { status: 400 },
+              );
+            }
+
+            const balanceCents = activeCharges
+              .filter((c) => c.billing === "balance")
+              .reduce((sum, c) => sum + c.amountCents, 0);
+            const updatedPrice = before.priceEstimate
+              ? applyCustomCloseProtectionRate(before.priceEstimate, netCents, {
+                  tier,
+                  label,
+                  closeProtection: entries,
+                })
+              : null;
+            const grossCents = updatedPrice ? updatedPrice.total : netCents + closeProtectionVatCents(netCents);
+            const newQuotedAmount = ((grossCents + balanceCents) / 100).toFixed(2);
+            const paymentPlan =
+              before.paymentPlan ?? (mollieConfigured() ? planFor(before.pickupAt, amsterdamToday()) : null);
+
+            await db.transaction(async (tx) => {
+              await tx
+                .update(schema.quoteRequests)
+                .set({
+                  closeProtection: true,
+                  priceEstimate: updatedPrice,
+                  quotedAmount: newQuotedAmount,
+                  paymentPlan,
+                  updatedAt: new Date(),
+                })
+                .where(eq(schema.quoteRequests.id, id));
+              if (before.quotedAmount !== newQuotedAmount) {
+                await tx.insert(schema.requestEvents).values({
+                  requestId: id,
+                  adminId: admin.id,
+                  event: "changes",
+                  params: {
+                    changes: [{ kind: "quote", from: before.quotedAmount, to: newQuotedAmount }],
+                  },
+                });
+              }
+            });
+          }
+        }
+      } else if (body.closeProtectionSelected === false && activeCharges.length === 0 && before.closeProtection) {
+        if (!can(admin.role, admin.permissions, "approve")) {
+          return NextResponse.json(
+            { error: "Only staff who can approve bookings can remove close protection." },
+            { status: 403 },
+          );
+        }
+        const updatedPrice = before.priceEstimate ? removeCloseProtectionFromPrice(before.priceEstimate) : null;
+        const newQuotedAmount = updatedPrice ? storedQuoteEuros(updatedPrice) : before.quotedAmount;
+        await db.transaction(async (tx) => {
+          await tx
+            .update(schema.quoteRequests)
+            .set({
+              closeProtection: false,
+              priceEstimate: updatedPrice,
+              quotedAmount: newQuotedAmount,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.quoteRequests.id, id));
+          if (before.quotedAmount !== newQuotedAmount) {
+            await tx.insert(schema.requestEvents).values({
+              requestId: id,
+              adminId: admin.id,
+              event: "changes",
+              params: {
+                changes: [{ kind: "quote", from: before.quotedAmount, to: newQuotedAmount }],
+              },
+            });
+          }
+        });
+      }
+    }
+
+    if (regenerateReceipt && (keepPaidForReceipt || newStatus === before.status)) {
+      const [latest] = await db
+        .select()
+        .from(schema.quoteRequests)
+        .where(eq(schema.quoteRequests.id, id))
+        .limit(1);
+      if (!latest) return NextResponse.json({ error: "Request not found" }, { status: 404 });
+
+      if (latest.status === "confirmed" || latest.status === "completed") {
+        await syncBooking(latest.id, { deliver: sendMail ? "Email" : "Manual" }).catch((err) => {
+          console.error(`[authorise] moneybird sync failed for ${latest.reference}`, err);
+        });
+      }
+      const inv = await liveInvoice(latest.id).catch(() => null);
+      const invoiceUrl = getInvoiceUrl(inv);
+
+      let emailed: boolean | null = sendMail ? false : null;
+      if (sendMail) {
+        try {
+          if (latest.status === "new") {
+            await confirmToClient(latest);
+            emailed = true;
+          } else if (latest.corporateContactId && latest.source !== "website-corporate") {
+            const [partner] = await db
+              .select({
+                email: schema.corporateContacts.email,
+                name: schema.corporateContacts.name,
+                locale: schema.corporateContacts.locale,
+              })
+              .from(schema.corporateContacts)
+              .where(eq(schema.corporateContacts.id, latest.corporateContactId))
+              .limit(1);
+            if (partner) {
+              const kind =
+                latest.status === "paid"
+                  ? "confirmed"
+                  : (latest.status as "contacted" | "quoted" | "confirmed" | "completed" | "cancelled");
+              const sent = await emailPartnerBooking({ request: latest, to: partner, kind });
+              emailed = sent !== false;
+            } else {
+              emailed = null;
+            }
+          } else {
+            const kind =
+              latest.status === "paid"
+                ? "confirmed"
+                : (latest.status as "contacted" | "quoted" | "confirmed" | "completed" | "cancelled");
+            const sent = await emailEnquiryStatus({ request: latest, kind });
+            emailed = sent !== false;
+          }
+        } catch (err) {
+          emailed = false;
+          console.error(`[authorise] receipt email failed for ${latest.reference}`, err);
+        }
+      }
+
+      revalidatePath("/admin/corporate");
+      revalidatePath("/admin");
+      revalidatePath("/admin/requests");
+      revalidatePath(`/admin/requests/${id}`);
+      revalidatePath("/admin/financials");
+      if (latest.corporateContactId) revalidatePath(`/admin/corporate/${latest.corporateContactId}`);
+
+      return NextResponse.json({
+        ok: true,
+        emailed,
+        receiptId: `${latest.reference}-RCP`,
+        ...(invoiceUrl ? { invoiceUrl } : {}),
+        ...(emailed === false ? { warning: "Receipt saved, but the client email could not be sent." } : {}),
+      });
     }
 
     // Once Moneybird has sent the invoice the booking stays confirmed, is completed, or is cancelled (and then credited)
@@ -50,9 +301,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       );
     }
     const { emailed } = await result.followUp();
+    const inv = await liveInvoice(id).catch(() => null);
+    const invoiceUrl = getInvoiceUrl(inv);
 
     revalidatePath("/admin/corporate");
     revalidatePath("/admin");
+    revalidatePath("/admin/requests");
     revalidatePath(`/admin/requests/${id}`);
     revalidatePath("/admin/financials");
     if (result.request.corporateContactId) revalidatePath(`/admin/corporate/${result.request.corporateContactId}`);
@@ -60,6 +314,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({
       ok: true,
       emailed,
+      receiptId: `${result.request.reference}-RCP`,
+      ...(invoiceUrl ? { invoiceUrl } : {}),
       ...(emailed === false ? { warning: "Status saved, but the client email could not be sent." } : {}),
     });
   } catch (err: unknown) {

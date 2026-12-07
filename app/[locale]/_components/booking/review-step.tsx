@@ -29,7 +29,9 @@ import { DateTimeField, type DateTimeCopy } from "@/components/date-time-field";
 import { GuestsPicker, guestsText, partyLine } from "./guests-picker";
 import { hourlyDurations } from "@/lib/quotes/constants";
 import { MAX_STOPS } from "@/lib/quotes/stops";
-import { MIN_HOURS, type RateOverrides } from "@/lib/pricing/rates";
+import { MIN_HOURS, type Price, type RateOverrides } from "@/lib/pricing/rates";
+import { type CloseProtectionRateOverrides } from "@/lib/pricing/close-protection";
+import { receiptLineItems } from "@/lib/pricing/receipt-lines";
 import { adjacentPlaceTexts, carsCapacityProblem, involvesAirport, MAX_PER_CAR, normalizeTrip, samePlace, type Place, type Stop, type Trip } from "./trip";
 import { cleanPhoneInput } from "@/lib/phone";
 import { isBeforeLead, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
@@ -251,10 +253,20 @@ function savedReceipt(reference: string): string | null {
   }
 }
 
-function openReviewReceipt(reference: string, locale: string, paidLabel: string) {
+function openReviewReceipt(reference: string, locale: string, paidLabel: string, copy: BookingCopy) {
   const raw = savedReceipt(reference);
   if (!raw) return;
-  let receipt: { passengerName?: string; pickup?: string; dropoff?: string; when?: string; vehicle?: string } = {};
+  let receipt: {
+    passengerName?: string;
+    pickup?: string;
+    dropoff?: string;
+    when?: string;
+    vehicle?: string;
+    price?: Price | null;
+    extraNames?: string[];
+    onRequestLabel?: string;
+    fromPrefix?: string;
+  } = {};
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return;
@@ -262,17 +274,39 @@ function openReviewReceipt(reference: string, locale: string, paidLabel: string)
   } catch {
     return;
   }
-  const rows = [
+  const euro = (cents: number) => formatCents(cents, locale);
+  const priceItems = receipt.price ? receiptLineItems(receipt.price, copy, receipt.extraNames ?? []) : null;
+  const rows: [string, string][] = [
     ["Reference", reference],
-    ["Status", paidLabel],
+    ["Status", receipt.price?.onRequest ? copy.receiptManualStatus : paidLabel],
     ["Passenger", receipt?.passengerName ?? ""],
     ["Collection", receipt?.pickup ?? ""],
     ["Destination", receipt?.dropoff ?? ""],
     ["When", receipt?.when ?? ""],
     ["Vehicle", receipt?.vehicle ?? ""],
-  ].filter((row) => row[1]);
+  ].filter((row): row is [string, string] => Boolean(row[1]));
+  if (priceItems && receipt.price) {
+    for (const item of priceItems) {
+      const displayLabel = item.section
+        ? `${item.section} — ${item.label}${item.detail ? ` (${item.detail})` : ""}`
+        : item.label;
+      const value = item.onRequest
+        ? (receipt.onRequestLabel ?? copy.priceFromWord)
+        : item.fromRate
+          ? `${receipt.fromPrefix ?? copy.priceFromWord} ${euro(item.cents)}`
+          : item.vatCents != null
+            ? `${euro(item.cents)} (+ 21% BTW: ${euro(item.vatCents)})`
+            : euro(item.cents);
+      rows.push([displayLabel, value]);
+    }
+    const totalValue = receipt.price.exact
+      ? euro(receipt.price.total)
+      : `${receipt.fromPrefix ?? copy.priceFromWord} ${euro(receipt.price.total)}`;
+    rows.push([copy.priceTotal, totalValue]);
+    if (receipt.price.onRequest) rows.push([copy.receiptStatus, copy.closeProtectionManualNote]);
+  }
   const html = `<!DOCTYPE html><html lang="${locale}"><head><meta charset="utf-8"><title>${reference}</title></head><body style="font-family:Georgia,serif;margin:32px;color:#0a1942"><h1>${reference}</h1><table>${rows
-    .map(([label, value]) => `<tr><th align="left" style="padding:6px 16px 6px 0">${label}</th><td>${String(value).replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"))}</td></tr>`)
+    .map(([label, value]) => `<tr><th align="left" style="padding:6px 16px 6px 0">${String(label).replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"))}</th><td>${String(value).replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"))}</td></tr>`)
     .join("")}</table></body></html>`;
   const blob = new Blob([html], { type: "text/html" });
   const url = URL.createObjectURL(blob);
@@ -308,6 +342,7 @@ export function ReviewStep({
   gallery,
   vehicles = FLEET,
   rateOverrides,
+  closeProtectionRates,
   messages,
   dateTimeCopy,
   onEdit,
@@ -339,6 +374,7 @@ export function ReviewStep({
   gallery: GalleryCopy;
   vehicles?: readonly OfferedVehicle[];
   rateOverrides?: RateOverrides;
+  closeProtectionRates?: CloseProtectionRateOverrides;
   messages: TripMessages;
   dateTimeCopy: DateTimeCopy;
   onEdit: (step: BookingStep) => void;
@@ -659,7 +695,17 @@ export function ReviewStep({
   const segment = segmentOf(variant);
   const drive = estimate && estimate !== "pending" ? estimate : null;
   const waits = tripWaitMinutes(trip);
-  const price = tripPrice(trip, segment, drive?.seconds ?? null, drive?.meters ?? null, waitingMinutes, minHours, rateOverrides, vehicles);
+  const price = tripPrice(
+    trip,
+    segment,
+    drive?.seconds ?? null,
+    drive?.meters ?? null,
+    waitingMinutes,
+    minHours,
+    rateOverrides,
+    vehicles,
+    closeProtectionRates,
+  );
   const timing = payOnline && price && price.total > 0 ? launchSchedule(trip.at, amsterdamDay(), price.total, price) : null;
   const payPlan = timing?.plan ?? null;
   const payLead = leadNotice(trip.at, amsterdamDay());
@@ -712,7 +758,7 @@ export function ReviewStep({
   if (listed) ride.push([t.reviewVehicle, listed]);
   else if (convoy) ride.push([t.reviewVehicle, convoy]);
 
-  const extras = extrasLine(addOns, trip.extras);
+  const extras = extrasLine(addOns, trip.extras, trip.closeProtectionTier);
   if (extras) ride.push([t.reviewExtras, extras]);
 
   const activeSingleVehicle = picks.length === 1 ? vehicleByKey(picks[0].key) : undefined;
@@ -1302,7 +1348,7 @@ export function ReviewStep({
                   <button
                     type="button"
                     disabled={!referenceOk}
-                    onClick={() => openReviewReceipt(reference, locale, t.payLivePaid)}
+                    onClick={() => openReviewReceipt(reference, locale, t.payLivePaid, t)}
                     className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center rounded-lg border-0 bg-ink-950 px-5 text-[13px] font-semibold tracking-wide text-white hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
                   >
                     {savedReceipt(reference) ? t.payLiveReceipt : t.payLivePaid}

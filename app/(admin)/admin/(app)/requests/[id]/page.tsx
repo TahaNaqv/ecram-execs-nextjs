@@ -55,12 +55,15 @@ import { chargesFor } from "@/lib/admin/charges";
 import { getInvoiceUrl, moneybirdConfigured } from "@/lib/moneybird/config";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { CloseProtectionCharges } from "./close-protection-card";
+import { OnRequestSecurityBanner } from "./on-request-cp-banner";
 import { PaymentCard } from "./payment-card";
 import { MAX_PER_CAR } from "@/app/[locale]/_components/booking/trip";
 import { guestUrl } from "@/lib/quotes/guest-link";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { browserMapKey, routeMapLinks } from "@/lib/fleet/map";
 import { AutoPricingGateway } from "../../../_components/auto-pricing-gateway";
+import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
+import { hasPendingOnRequestCloseProtection } from "@/lib/pricing/close-protection";
 import { bookingTotalEuros, formatCurrency, formatCurrencyEn, hasHighRateExtras, legSpansDays, lineDay, type Price, VAT_RATE, vatByRate, storedQuoteEuros } from "@/lib/pricing/rates";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { extraName, extrasLine, type ExtraNames } from "@/lib/pricing/extras";
@@ -154,7 +157,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     events: Array<{ id: string; event: string; params: Record<string, string | number | null>; createdAt: Date; by: string | null }> 
   };
   const totalCents = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
-  const [chatId, invoiceOpen, paidOnline, linked, conflict, paidSoFar, trailerGaps, cpCharges] = await Promise.all([
+  const [chatId, invoiceOpen, paidOnline, linked, conflict, paidSoFar, trailerGaps, cpCharges, cpRates] = await Promise.all([
     chatForRequest(r.id),
     invoiceBlocksDelete(r.id),
     paymentBlocksDelete(r.id),
@@ -164,6 +167,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     // Trailer bookings: a linked driver without BE / Code 96 (the client, 28 Nov 2026)
     r.status === "cancelled" || r.status === "completed" ? Promise.resolve([] as string[]) : trailerLicenceGaps(r, parseInstant(r.pickupAt)),
     chargesFor(r.id),
+    closeProtectionRateOverrides().catch(() => ({})),
   ]);
   const activeCpCharges = cpCharges.filter((c) => c.status === "active");
   const initialCloseProtection = activeCpCharges.map((c) => {
@@ -195,6 +199,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
   const guestName = typeof r.name === "string" && r.name.trim() ? r.name : "—";
   const history = Array.isArray(events) ? events : [];
   const price = r.priceEstimate && typeof r.priceEstimate === "object" ? r.priceEstimate : null;
+  const cpPendingQuote = hasPendingOnRequestCloseProtection(r, activeCpCharges.length);
   const feeOnly = paidSoFar?.kind === "fee";
   // Badge follows receipts only — Status "Paid" (quoted) must not look like PAID while money is still pending.
   const paymentBadgeStatus = feeOnly
@@ -241,6 +246,11 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
 
   return (
     <div className="mt-4 animate-fade-in">
+      {cpPendingQuote ? (
+        <div className="mb-4">
+          <OnRequestSecurityBanner requestId={r.id} canEdit={can(admin.role, admin.permissions, "approve")} cancelLabel={d.admin.review.cancel} />
+        </div>
+      ) : null}
       {/* Header */}
       <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
         <div className="flex min-w-0 items-start gap-4">
@@ -355,6 +365,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
             pay={paidSoFar}
             fulfilment={conflict ? { ok: false, reference: conflict.reference, pending: conflict.pending, trailer: conflict.trailer } : { ok: true }}
             canApprove={can(admin.role, admin.permissions, "approve")}
+            cpPendingQuote={cpPendingQuote}
           />
         </div>
       )}
@@ -368,9 +379,10 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           routeMap={routeMap}
           routeLabel={d.booking.reviewDistance}
           routeLine={routeLine}
-          addOns={extrasLine(d.addOns, r.extras)}
+          addOns={extrasLine(d.addOns, r.extras, r.priceEstimate?.closeProtectionTier) ?? r.priceEstimate?.closeProtectionLabel ?? null}
           addOnNames={d.addOns}
           initialCloseProtection={initialCloseProtection}
+          closeProtectionRates={cpRates}
           bookingLink={
             r.corporateContactId
               ? `${process.env.SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", r.locale)}?ref=${encodeURIComponent(r.reference)}`
@@ -384,6 +396,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
               status={r.status}
               quotedAmount={r.quotedAmount}
               priced={ratePriced(r)}
+              cpPendingQuote={cpPendingQuote}
               internalNotes={r.internalNotes}
               statusLabels={d.admin.statuses}
               copy={{

@@ -17,6 +17,14 @@ import {
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
 import { receiptLineItems, type ReceiptLine } from "@/lib/pricing/receipt-lines";
+import {
+  closeProtectionPackageTitle,
+  closeProtectionRateCents,
+  normalizeCloseProtectionTier,
+  type CloseProtectionRateOverrides,
+  type CloseProtectionTierKey,
+} from "@/lib/pricing/close-protection";
+import { CloseProtectionPicker } from "./close-protection-picker";
 import { amsterdamDay, checkoutSettlement, type CheckoutSettlement } from "@/lib/payments/schedule";
 import {
   customerHourly,
@@ -48,6 +56,13 @@ import { buildReceiptPdf, downloadReceiptPdf } from "./receipt-pdf";
 import { bookingsSent } from "./sent";
 import { VehicleDetails, type FleetDictionary } from "./vehicle-details";
 import { ExtrasStep } from "./extras-step";
+
+function resolveSecurityPackageTitle(tier: CloseProtectionTierKey | null | undefined): string {
+  if (!tier) return "";
+  const normalized = normalizeCloseProtectionTier(tier);
+  if (normalized) return closeProtectionPackageTitle(normalized);
+  return String(tier).replace(/_/g, " ");
+}
 
 function numberedStops(trip: Trip, t: BookingCopy, shorten = false): string[] {
   const label = (text: string) => {
@@ -90,13 +105,13 @@ export type DetailDefaults = {
 
 const JOURNEY_FIELDS = ["collection", "destination", "pickupAt", "durationHours", "flightNumber", "passengers", "luggage", "service"];
 const CAR_FIELDS = ["vehicle"];
-const EXTRAS_FIELDS = ["extras"];
+const EXTRAS_FIELDS = ["extras", "closeProtectionTier"];
 const DETAILS_FIELDS = ["name", "email", "phone", "phoneCountry", "passengerName", "passengerPhone", "passengerPhoneCountry", "entity", "entityKvk", "notes"];
 
 export type DetailsEntry = { who: "me" | "other"; purpose: "business" | "private"; fields: [string, string][] };
 
 const PASSENGER_FIELDS = ["passengerName", "passengerPhone", "passengerPhoneCountry"];
-const TICK_BOXES = ["closeProtection", "marketingConsent"];
+const TICK_BOXES = ["marketingConsent"];
 const COMPANY_FIELDS = ["entity", "entityKvk"];
 
 export function sentFields(entry: DetailsEntry, _variant: "public" | "portal"): [string, string][] {
@@ -231,6 +246,7 @@ export function BookingFlow({
   vehicleAdvise,
   vehicles: offered,
   rateOverrides,
+  closeProtectionRates,
   initialTrip: givenTrip,
   initialStep,
   result,
@@ -263,6 +279,7 @@ export function BookingFlow({
   vehicleAdvise: string;
   vehicles: OfferedVehicle[];
   rateOverrides?: RateOverrides;
+  closeProtectionRates?: CloseProtectionRateOverrides;
   initialTrip: Trip;
   initialStep: BookingStep;
   result: BookingResult;
@@ -311,6 +328,8 @@ export function BookingFlow({
   const [ready, setReady] = useState(false);
   const seed = useRef(initialTrip);
   const sealed = useRef<string | null>(null);
+  const hydratedKey = useRef<string | null>(null);
+  const initCore = `${persistKey}|${journeyCore(givenTrip)}|${initialStep}`;
 
   useLayoutEffect(() => {
     if (!sealedHref || sealed.current === sealedHref) return;
@@ -327,13 +346,17 @@ export function BookingFlow({
   useEffect(() => {
     if (sealedHref) {
       clearBookingDraft(persistKey);
+      hydratedKey.current = initCore;
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setReady(true);
       return;
     }
+    if (hydratedKey.current === initCore) return;
+    hydratedKey.current = initCore;
+    seed.current = initialTrip;
     const saved = readDraft(persistKey);
     if (saved && searchSupplied(initialTrip) && journeyCore(saved.trip) !== journeyCore(initialTrip)) {
-      const fresh = { ...initialTrip, vehicle: "", cars: [], extras: [] };
+      const fresh: Trip = { ...initialTrip, vehicle: "", cars: [], extras: [], closeProtectionTier: null, closeProtection: false };
       setTrip(fresh);
       setDraft(fresh);
       setEntered(null);
@@ -350,7 +373,7 @@ export function BookingFlow({
       focused.current = saved.step;
     }
     setReady(true);
-  }, [sealedHref, persistKey, initialTrip, initialStep]);
+  }, [sealedHref, persistKey, initCore, initialTrip, initialStep]);
 
   useEffect(() => {
     if (!ready || sealedHref || result.pending) return;
@@ -414,6 +437,16 @@ export function BookingFlow({
     setEditingJourney(false);
     setCarNotice(null);
     go(origin && origin !== "journey" ? origin : "car");
+  };
+
+  const handleCloseProtectionSelect = (closeProtectionTier: CloseProtectionTierKey | null) => {
+    setTrip((current) =>
+      normalizeTrip({
+        ...current,
+        closeProtectionTier,
+        closeProtection: Boolean(closeProtectionTier),
+      }),
+    );
   };
 
   if (!ready) return null;
@@ -531,12 +564,15 @@ export function BookingFlow({
         <ExtrasStep
           headingRef={heading}
           extras={trip.extras}
+          closeProtectionTier={trip.closeProtectionTier ?? null}
+          closeProtectionRates={closeProtectionRates}
           locale={locale}
           segment={segmentOf(variant)}
           trailerBlocked={trailerBlockReason(trip, t)}
           copy={t}
           names={addOns}
           onChange={(extras) => setTrip((current) => normalizeTrip({ ...current, extras }))}
+          onCloseProtectionChange={handleCloseProtectionSelect}
           onBack={() => go("car")}
           onNext={() => go("details")}
         />
@@ -548,6 +584,7 @@ export function BookingFlow({
           variant={variant}
           trip={trip}
           copy={t}
+          addOns={addOns}
           locale={locale}
           chosen={chosen}
           vehicleAdvise={vehicleAdvise}
@@ -560,6 +597,8 @@ export function BookingFlow({
           messages={messages}
           gallery={galleryCopy(fleetDict)}
           vehicles={vehicles}
+          closeProtectionRates={closeProtectionRates}
+          onCloseProtectionChange={handleCloseProtectionSelect}
           onDraft={setEntered}
           onBack={() => go("extras")}
           onReview={(entry) => {
@@ -586,6 +625,7 @@ export function BookingFlow({
           gallery={galleryCopy(fleetDict)}
           vehicles={vehicles}
           rateOverrides={rateOverrides}
+          closeProtectionRates={closeProtectionRates}
           messages={messages}
           dateTimeCopy={dateTimeCopy}
           leadMinutes={leadMinutes}
@@ -604,10 +644,20 @@ export function BookingFlow({
           onSend={(quoted, shown) => {
             if (sealedHref && sealed.current !== sealedHref) return;
             try {
-              rememberRideReceipt(buildRideReceipt({ trip, entered, booker, quoted, copy: t, addOns, locale }));
+              rememberRideReceipt(
+                buildRideReceipt({ trip, entered, booker, quoted, copy: t, addOns, locale, closeProtectionRates }),
+              );
               const data = new FormData();
               for (const [k, v] of sentFields(entered, variant)) data.append(k, v);
               for (const [k, v] of tripFields(trip, entered.purpose)) data.append(k, v);
+              const cpTier = trip.closeProtectionTier ?? quoted?.closeProtectionTier ?? null;
+              const cpTitle = resolveSecurityPackageTitle(cpTier);
+              const cpRateCents = cpTier ? (closeProtectionRateCents(cpTier, closeProtectionRates) ?? 0) : 0;
+              data.set("closeProtectionTier", cpTier ?? "");
+              data.set("closeProtection", cpTier ? "1" : "0");
+              data.set("closeProtectionSelected", cpTier ? "true" : "false");
+              data.set("closeProtectionLabel", cpTitle);
+              data.set("closeProtectionRateCents", String(cpRateCents));
               data.set("locale", locale);
               data.set("consent", "1");
               if (shown) {
@@ -639,12 +689,10 @@ function galleryCopy(t: FleetDictionary): GalleryCopy {
   };
 }
 
-/** Most vehicles a single booking may combine (all car types together). */
 export const MAX_CARS_PER_BOOKING = 3;
 
 const carTotal = (cars: { count: number }[]) => cars.reduce((n, car) => n + (Number.isInteger(car.count) && car.count > 0 ? car.count : 0), 0);
 
-/** Trims a list of picks so the total never exceeds MAX_CARS_PER_BOOKING. */
 function capCars(cars: Trip["cars"]): Trip["cars"] {
   let room = MAX_CARS_PER_BOOKING;
   const kept: Trip["cars"] = [];
@@ -680,7 +728,6 @@ function withoutCars(trip: Trip, notBookable: OfferedVehicle[]): Trip {
   return { ...trip, vehicle: blocked(trip.vehicle) ? "" : trip.vehicle, cars: trip.cars.filter((car) => !blocked(car.key)) };
 }
 
-// Not yet part of BookingCopy; move these into the dictionaries when convenient.
 const MULTI_CAR_TEXT = {
   nl: {
     combine: "Combineer maximaal {max} voertuigen om {party} te vervoeren.",
@@ -710,10 +757,6 @@ const MULTI_CAR_TEXT = {
 
 type CarCapacity = { key: string; seats: number; bags: number };
 
-/**
- * Smallest combination (fewest cars, then least spare seats, then fewest types)
- * of at most `maxCars` vehicles that carries `pax` guests and `bags` suitcases.
- */
 function suggestMix(options: CarCapacity[], pax: number, bags: number, maxCars: number): Trip["cars"] | null {
   const found: { mix: Trip["cars"]; cars: number; spare: number }[] = [];
   const walk = (i: number, left: number, mix: Trip["cars"], seats: number, boots: number) => {
@@ -865,7 +908,6 @@ function CarStep({
         ? interpolate(t.carsFitLuggage, { bags: luggage })
         : null;
 
-  // Every car stays visible. When no single car fits the group, recommend a combination instead.
   const capacities: CarCapacity[] = cars.flatMap((car) => (car.seats !== null ? [{ key: car.vehicle.key, seats: car.seats, bags: car.bags }] : []));
   const fitting = cars.filter((car) => (car.seats ?? 0) >= trip.pax);
   const recommendation = suggestVehicle((fitting.length > 0 ? fitting : cars).map((c) => c.vehicle), { pax: trip.pax, bags: trip.bags });
@@ -885,7 +927,6 @@ function CarStep({
         : interpolate(text.needMore, { n: missingCars, party })
       : null;
 
-  // Combined hourly rate of everything selected, per day.
   const combinedRates =
     totalCars > 1
       ? days.flatMap((day) => {
@@ -1213,6 +1254,7 @@ function DetailsStep({
   variant,
   trip,
   copy: t,
+  addOns,
   locale,
   chosen,
   vehicleAdvise,
@@ -1225,6 +1267,8 @@ function DetailsStep({
   messages,
   gallery,
   vehicles,
+  closeProtectionRates,
+  onCloseProtectionChange,
   onDraft,
   onBack,
   onReview,
@@ -1233,6 +1277,7 @@ function DetailsStep({
   variant: "public" | "portal";
   trip: Trip;
   copy: BookingCopy;
+  addOns: AddOnsCopy;
   locale: Locale;
   chosen: FleetVehicle | undefined;
   vehicleAdvise: string;
@@ -1245,6 +1290,8 @@ function DetailsStep({
   messages: TripMessages;
   gallery: GalleryCopy;
   vehicles: OfferedVehicle[];
+  closeProtectionRates?: CloseProtectionRateOverrides;
+  onCloseProtectionChange: (tier: CloseProtectionTierKey | null) => void;
   onDraft: (entry: DetailsEntry) => void;
   onBack: () => void;
   onReview: (entry: DetailsEntry) => void;
@@ -1582,17 +1629,20 @@ function DetailsStep({
               </div>,
             )}
 
+          <CloseProtectionPicker
+            value={trip.closeProtectionTier ?? null}
+            names={addOns}
+            manualNote={t.closeProtectionManualNote}
+            closeProtectionRates={closeProtectionRates}
+            onChange={onCloseProtectionChange}
+          />
+
           {!portal && (
             <label className="flex items-start gap-2 text-[13px] text-ink-800">
               <input type="checkbox" name="marketingConsent" defaultChecked={typed("marketingConsent") === "on"} className="mt-1" />
               <span>{t.marketingConsent}</span>
             </label>
           )}
-
-          <label className="flex items-start gap-2 text-[13px] text-ink-800">
-            <input type="checkbox" name="closeProtection" defaultChecked={typed("closeProtection") === "on"} className="mt-1" />
-            <span>{t.closeProtection}</span>
-          </label>
 
           {!portal && (
             <div aria-hidden="true" className="absolute -left-[10000px] h-px w-px overflow-hidden">
@@ -1776,9 +1826,16 @@ export type RideReceipt = {
   stops: string[];
   price: Price | null;
   extraNames?: string[];
+  onRequestLabel?: string;
+  fromPrefix?: string;
   vehicle?: string;
   passengers?: string;
   settlement?: CheckoutSettlement;
+  closeProtection?: "1" | "0";
+  closeProtectionSelected?: "true" | "false";
+  closeProtectionTier?: CloseProtectionTierKey | null;
+  closeProtectionLabel?: string;
+  closeProtectionRateCents?: number;
 };
 
 const detailValue = (entry: DetailsEntry, key: string) => (entry.fields.find(([name]) => name === key)?.[1] ?? "").trim();
@@ -1799,6 +1856,13 @@ const storedPrice = (quoted: (Price & { suggested?: boolean }) | null): Price | 
     fee: quoted.fee,
     feeVat: quoted.feeVat,
     ...(quoted.extras ? { extras: quoted.extras, extrasVat: quoted.extrasVat } : {}),
+    ...(quoted.closeProtectionTier ? { closeProtectionTier: quoted.closeProtectionTier } : {}),
+    ...(quoted.closeProtectionSelected ? { closeProtectionSelected: quoted.closeProtectionSelected } : {}),
+    ...(quoted.closeProtectionLabel ? { closeProtectionLabel: quoted.closeProtectionLabel } : {}),
+    ...(quoted.closeProtectionRateCents !== undefined ? { closeProtectionRateCents: quoted.closeProtectionRateCents } : {}),
+    ...(quoted.onRequest ? { onRequest: true } : {}),
+    ...(quoted.pricePending ? { pricePending: true } : {}),
+    ...(quoted.requiresManualQuote ? { requiresManualQuote: true } : {}),
     total: quoted.total,
     exact: quoted.exact,
   };
@@ -1812,6 +1876,7 @@ function buildRideReceipt({
   copy: t,
   addOns,
   locale,
+  closeProtectionRates,
 }: {
   trip: Trip;
   entered: DetailsEntry;
@@ -1820,6 +1885,7 @@ function buildRideReceipt({
   copy: BookingCopy;
   addOns: AddOnsCopy;
   locale: Locale;
+  closeProtectionRates?: CloseProtectionRateOverrides;
 }): RideReceipt {
   const hourly = trip.mode === "hourly";
   const lead =
@@ -1832,6 +1898,17 @@ function buildRideReceipt({
           .join(" · ")
       : t.reviewSameAsBooker;
 
+  const cpTier = normalizeCloseProtectionTier(trip.closeProtectionTier ?? quoted?.closeProtectionTier);
+  const cpLabel = cpTier ? resolveSecurityPackageTitle(cpTier) : "";
+  const cpRateCents = cpTier ? (closeProtectionRateCents(cpTier, closeProtectionRates) ?? 0) : 0;
+  const effectivePrice = storedPrice(quoted);
+  if (effectivePrice && cpTier) {
+    effectivePrice.closeProtectionTier = effectivePrice.closeProtectionTier ?? cpTier;
+    effectivePrice.closeProtectionSelected = true;
+    effectivePrice.closeProtectionLabel = effectivePrice.closeProtectionLabel ?? cpLabel;
+    effectivePrice.closeProtectionRateCents = effectivePrice.closeProtectionRateCents ?? cpRateCents;
+  }
+
   return {
     passengerName: (booker?.name ?? detailValue(entered, "name")).trim(),
     passengerEmail: (booker?.email ?? detailValue(entered, "email")).trim(),
@@ -1842,11 +1919,18 @@ function buildRideReceipt({
     when: trip.at ? pretty(trip.at, locale) : "",
     hourly,
     stops: hourly ? [] : trip.stops.map((s) => s.place.trim()).filter(Boolean),
-    price: storedPrice(quoted),
+    price: effectivePrice,
     extraNames: (quoted?.extras ?? []).map((line) => extraName(addOns, line)),
+    onRequestLabel: addOns.closeProtectionOnRequest,
+    fromPrefix: addOns.closeProtectionFromPrefix,
     vehicle: receiptVehicle(trip, t),
     passengers: partyLine(t, trip.pax, trip.bags, trip.small),
     settlement: quoted && quoted.total > 0 ? (checkoutSettlement(trip.at, amsterdamDay(), quoted.total, quoted) ?? undefined) : undefined,
+    closeProtection: cpTier ? "1" : "0",
+    closeProtectionSelected: cpTier ? "true" : "false",
+    closeProtectionTier: cpTier,
+    closeProtectionLabel: cpLabel,
+    closeProtectionRateCents: cpRateCents,
   };
 }
 
@@ -1946,7 +2030,6 @@ export function BookingStatusBadge({ label, tone = "neutral" }: { label: string;
   return (
     <span
       className={`inline-flex w-fit items-center gap-2 rounded-full px-3.5 py-1.5 text-[11px] font-semibold tracking-[0.18em] uppercase ${
-        // Literal #fff: navy theme remaps `text-white` to ink, which made CONFIRMED unreadable on emerald.
         confirmed ? "bg-emerald-700 text-[#ffffff] [-webkit-text-fill-color:#ffffff]" : "bg-ink-950 text-white"
       }`}
     >
@@ -2033,26 +2116,43 @@ export function DownloadableReceiptCard({
   }, [isOpen]);
 
   const quoted = receipt?.price ?? null;
+  const isOnRequest = Boolean(quoted?.onRequest);
+  const effectiveStatus = isOnRequest && status !== t.payLivePaid ? t.receiptManualStatus : status;
   const totalAmount = price?.total ?? quoted?.total ?? 0;
   const euro = (cents: number) => formatCents(cents, locale);
   const settlement = readSettlement(receipt?.settlement);
   const settlementLines = settlementRows(settlement, t, locale, euro);
-  const lines = receiptLines(quoted, price?.total ?? null, receipt?.extraNames ?? [], t).map(({ label, cents, divider }) => ({
-    label,
-    value: euro(cents),
-    divider,
-  }));
-  const total = euro(totalAmount);
+  const lines = receiptLines(quoted, price?.total ?? null, receipt?.extraNames ?? [], t).map(
+    ({ label, cents, divider, section, detail, vatCents, onRequest, fromRate }) => ({
+      label: section ? `${section} — ${label}${detail ? ` (${detail})` : ""}` : label,
+      value: onRequest
+        ? (receipt?.onRequestLabel ?? t.priceFromWord)
+        : fromRate
+          ? `${receipt?.fromPrefix ?? t.priceFromWord} ${euro(cents)}`
+          : vatCents != null
+            ? `${euro(cents)} (+ 21% VAT)`
+            : euro(cents),
+      divider,
+    }),
+  );
+  const total = quoted && !quoted.exact ? `${receipt?.fromPrefix ?? t.priceFromWord} ${euro(totalAmount)}` : euro(totalAmount);
   const clientName = receipt?.passengerName || name;
   const route = receipt ? `${receipt.pickup} → ${receipt.dropoff}` : "";
 
   const onDownload = () => {
     const safe = reference.replace(/[^\w.-]+/g, "") || "receipt";
+    const pdfLines = [
+      ...lines,
+      ...settlementLines.map((line) => ({ label: line.label, value: line.value || "—" })),
+      ...(isOnRequest && settlementLines.length === 0
+        ? [{ label: t.receiptStatus, value: t.receiptManualStatus }]
+        : []),
+    ];
     downloadReceiptPdf(
       `ecram-execs-receipt-${safe}.pdf`,
       buildReceiptPdf({
         reference,
-        status,
+        status: effectiveStatus,
         clientName,
         clientEmail: receipt?.passengerEmail ?? "",
         clientPhone: receipt?.passengerPhone ?? "",
@@ -2063,7 +2163,7 @@ export function DownloadableReceiptCard({
         dropoff: receipt?.dropoff ? `${t.reviewDropoff}: ${receipt.dropoff}` : undefined,
         vehicle: receipt?.vehicle,
         passengers: receipt?.passengers,
-        lines: [...lines, ...settlementLines.map((line) => ({ label: line.label, value: line.value || "—" }))],
+        lines: pdfLines,
         total,
       }),
     );
@@ -2166,6 +2266,12 @@ export function DownloadableReceiptCard({
                     </div>
                   ))}
                 </div>
+              )}
+
+              {isOnRequest && settlementLines.length === 0 && (
+                <p className="mt-3 rounded-xl bg-[#fef3c7] px-3.5 py-2.5 text-[12.5px] leading-snug font-medium text-[#78350f]">
+                  {t.closeProtectionManualNote}
+                </p>
               )}
 
               <p className="m-0 mt-3 text-center text-[11px] text-zinc-400">Ecram Execs · Amsterdam, Netherlands</p>

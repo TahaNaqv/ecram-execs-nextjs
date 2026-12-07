@@ -1,7 +1,14 @@
 import "server-only";
 import { bookingRules, DEFAULT_BOOKING_RULES, minHoursFrom } from "@/lib/admin/booking-rules";
+import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { cachedDriveEstimate } from "@/lib/fleet/estimate";
 import { carsToPrice, customKmFromOffered } from "./booking";
+import {
+  closeProtectionPackageTitle,
+  matchCloseProtectionPackage,
+  normalizeCloseProtectionTier,
+  type CloseProtectionTierKey,
+} from "./close-protection";
 import { cleanExtras } from "./extras";
 import { bookableFleet, customRates, liveRateOverrides } from "@/lib/fleet/catalog";
 import { priceBooking, type Price, type Segment } from "./rates";
@@ -22,6 +29,7 @@ type Priced = {
   vehicle?: string | null;
   vehicles?: unknown;
   extras?: unknown;
+  closeProtectionTier?: unknown;
 };
 
 /**
@@ -36,12 +44,13 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
   try {
     const hourly = b.service === "hourly" && Boolean(b.durationHours);
     const stops = (b.destinations ?? []).map(clean).filter(Boolean);
-    const [found, rates, rateOverrides, offered, rules] = await Promise.all([
+    const [found, rates, rateOverrides, closeProtectionRates, offered, rules] = await Promise.all([
       !hourly && b.collection && b.destination
         ? cachedDriveEstimate(clean(b.collection), clean(b.destination), stops).catch(() => null)
         : Promise.resolve(null),
       customRates(),
       liveRateOverrides(),
+      closeProtectionRateOverrides().catch(() => ({})),
       bookableFleet().catch(() => undefined),
       bookingRules().catch(() => null),
     ]);
@@ -64,6 +73,8 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
       cars,
       suggested,
       extras: cleanExtras(b.extras),
+      closeProtection: normalizeCloseProtectionTier(b.closeProtectionTier),
+      closeProtectionRates,
       customRates: rates,
       customKm: customKmFromOffered(offered),
       rateOverrides,
@@ -72,4 +83,39 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
     console.error("[pricing] could not price a booking", err);
     return null;
   }
+}
+
+/** Resolves submitted Close Protection fields and stamps package metadata onto the server-priced snapshot. */
+export function resolveSubmittedCloseProtection(input: {
+  closeProtection?: boolean;
+  closeProtectionSelected?: boolean;
+  closeProtectionTier?: CloseProtectionTierKey | string | null;
+  closeProtectionLabel?: string | null;
+  closeProtectionRateCents?: number | null;
+}) {
+  const tier =
+    normalizeCloseProtectionTier(input.closeProtectionTier) ??
+    matchCloseProtectionPackage(input.closeProtectionLabel)?.key ??
+    null;
+  const selected = Boolean(input.closeProtection || input.closeProtectionSelected || tier);
+  const label = input.closeProtectionLabel?.trim() || (tier ? closeProtectionPackageTitle(tier) : "");
+  return { tier, selected, label, rateCents: input.closeProtectionRateCents ?? undefined };
+}
+
+export function applySubmittedCloseProtectionMetadata(
+  priceEstimate: Price | null,
+  cp: ReturnType<typeof resolveSubmittedCloseProtection>,
+): Price | null {
+  if (!priceEstimate || !cp.selected) return priceEstimate;
+  return {
+    ...priceEstimate,
+    closeProtectionSelected: true,
+    ...(cp.tier ? { closeProtectionTier: priceEstimate.closeProtectionTier ?? cp.tier } : {}),
+    ...(cp.label ? { closeProtectionLabel: cp.label } : {}),
+    ...(priceEstimate.closeProtectionRateCents !== undefined
+      ? {}
+      : cp.rateCents !== undefined
+        ? { closeProtectionRateCents: cp.rateCents }
+        : {}),
+  };
 }

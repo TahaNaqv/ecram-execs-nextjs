@@ -1,13 +1,15 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { bookingRules } from "@/lib/admin/booking-rules";
+import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { quickLinks } from "@/lib/admin/quick-links";
 import { requireArea } from "@/lib/auth/session";
 import { DEFAULT_LOCALE } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
 import { Card, CardHeader, PageBody, PageHeader } from "../../_components/ui";
-import { saveBookingRules } from "./actions";
+import { saveBookingRules, saveCloseProtectionRates } from "./actions";
 import { BookingRulesForm } from "./booking-rules-form";
+import { CloseProtectionRatesForm } from "./close-protection-rates-form";
 import { LegalEditor } from "./legal-editor";
 import { QuickLinksEditor } from "../quick-links/quick-links-editor";
 import { SITE_ADDRESS, appVersion, emailProvider, legalVersions, moneybirdConnected, paymentsMode, platformCounts } from "./platform";
@@ -51,7 +53,15 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 
 async function Desk() {
   await requireArea("/admin/desk");
-  const [rules, terms, privacy, counts, version, links] = await Promise.all([bookingRules(), legalVersions("terms"), legalVersions("privacy"), platformCounts(), appVersion(), quickLinks()]);
+  const [rules, closeProtectionRates, terms, privacy, counts, version, links] = await Promise.all([
+    bookingRules(),
+    closeProtectionRateOverrides(),
+    legalVersions("terms"),
+    legalVersions("privacy"),
+    platformCounts(),
+    appVersion(),
+    quickLinks(),
+  ]);
   const payments = paymentsMode();
   const email = emailProvider();
   const moneybird = moneybirdConnected();
@@ -114,6 +124,10 @@ async function Desk() {
           <Card>
             <CardHeader title="Booking rules" description="Checked when a booking is made." />
             <BookingRulesForm rules={rules} action={saveBookingRules} />
+          </Card>
+          <Card>
+            <CardHeader title="Private Security & Close Protection" description="Package rates (excl. 21% BTW / VAT) used in the booking calculator and receipts." />
+            <CloseProtectionRatesForm overrides={closeProtectionRates} action={saveCloseProtectionRates} />
           </Card>
           {/* Edited here, not on the Quick Links page, so nobody changes a link by mistake (the client, 28 Nov 2026) */}
           <div id="quick-links" className="scroll-mt-6">

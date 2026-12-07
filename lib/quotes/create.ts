@@ -37,7 +37,11 @@ type NewEvent = Omit<typeof schema.requestEvents.$inferInsert, "id" | "requestId
 export async function createQuoteRequest(input: NewQuoteRequest, events: NewEvent[] = [{ event: "received" }]): Promise<QuoteRequest> {
   // The amount is the rate-card total from this request, and later status updates leave it alone.
   // A quote the team typed on their own form is kept as they typed it.
-  const seeded = input.quotedAmount == null ? { ...input, quotedAmount: storedQuoteEuros(input.priceEstimate) } : input;
+  // On-Request custom security bookings stay unquoted (`quotedAmount: null`) until Admin sets the security fare.
+  const seeded =
+    input.quotedAmount == null
+      ? { ...input, quotedAmount: input.priceEstimate?.onRequest ? null : storedQuoteEuros(input.priceEstimate) }
+      : input;
   const hold = seeded.status === "confirmed" ? await routeHold(seeded) : null;
   const values = hold
     ? { ...seeded, blockMinutes: seeded.blockMinutes ?? hold.blockMinutes, driveBackMinutes: seeded.driveBackMinutes ?? hold.driveBackMinutes }

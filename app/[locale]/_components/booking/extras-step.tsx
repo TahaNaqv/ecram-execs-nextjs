@@ -4,7 +4,13 @@ import { useId, useState } from "react";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
 import { formatCents, type Segment } from "@/lib/pricing/rates";
+import {
+  priceCloseProtection,
+  type CloseProtectionRateOverrides,
+  type CloseProtectionTierKey,
+} from "@/lib/pricing/close-protection";
 import { CHOCOLATE_OPTIONS, cleanExtras, EXTRA_KEYS, EXTRAS, MAX_PER_EXTRA, TRAILER_KEY, type ExtraKey, type ExtraPick } from "@/lib/pricing/extras";
+import { CloseProtectionPicker, formatCloseProtectionOptionText } from "./close-protection-picker";
 import type { AddOnsCopy, BookingCopy } from "./copy";
 import { Check } from "./parts";
 
@@ -32,9 +38,25 @@ const PHOTO_SCALE: Partial<Record<ExtraKey, string>> = {
  * The step after the car: the luggage trailer first (by the hour, only with a car), then champagne, chocolates, flowers
  * and newspapers, waiting in the car. All optional.
  */
-export function ExtrasStep({ headingRef, extras, locale, segment, trailerBlocked, copy: t, names, onChange, onBack, onNext }: {
+export function ExtrasStep({
+  headingRef,
+  extras,
+  closeProtectionTier = null,
+  closeProtectionRates,
+  locale,
+  segment,
+  trailerBlocked,
+  copy: t,
+  names,
+  onChange,
+  onCloseProtectionChange,
+  onBack,
+  onNext,
+}: {
   headingRef: React.RefObject<HTMLHeadingElement | null>;
   extras: ExtraPick[];
+  closeProtectionTier?: CloseProtectionTierKey | null;
+  closeProtectionRates?: CloseProtectionRateOverrides;
   locale: Locale;
   /** Which hourly rate the trailer shows: corporate partners have their own */
   segment: Segment;
@@ -43,6 +65,7 @@ export function ExtrasStep({ headingRef, extras, locale, segment, trailerBlocked
   copy: BookingCopy;
   names: AddOnsCopy;
   onChange: (extras: ExtraPick[]) => void;
+  onCloseProtectionChange?: (tier: CloseProtectionTierKey | null) => void;
   onBack: () => void;
   onNext: () => void;
 }) {
@@ -59,8 +82,11 @@ export function ExtrasStep({ headingRef, extras, locale, segment, trailerBlocked
     const rest = extras.filter((e) => e.key !== key);
     onChange(cleanExtras(count > 0 ? [...rest, { key, count, ...(option ? { option } : {}) }] : rest));
   };
-  // The fixed-price add-ons, before VAT. The trailer is priced on the review step, from the ride's hours: here its minimum
-  const subtotal = extras.filter((e) => !EXTRAS[e.key].hourly).reduce((sum, e) => sum + EXTRAS[e.key].unit * e.count, 0);
+  const cpLine = priceCloseProtection(closeProtectionTier, closeProtectionRates);
+  // The fixed-price add-ons + selected Close Protection tier, before VAT. The trailer is priced on review from hours.
+  const subtotal =
+    extras.filter((e) => !EXTRAS[e.key].hourly).reduce((sum, e) => sum + EXTRAS[e.key].unit * e.count, 0) +
+    (cpLine?.amount ?? 0);
   const trailerSpec = EXTRAS[TRAILER_KEY].hourly!;
   const trailerMinimum = trailerSpec.gross[segment] * trailerSpec.minHours;
   const trailerPicked = Boolean(picked(TRAILER_KEY));
@@ -185,10 +211,21 @@ export function ExtrasStep({ headingRef, extras, locale, segment, trailerBlocked
       <p className="m-0 mt-2 max-w-[640px] text-[14px] text-ink-600">{t.extrasIntro}</p>
       <ul className="m-0 mt-6 grid list-none grid-cols-1 gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">{EXTRA_KEYS.map(card)}</ul>
 
+      <div className="mt-6">
+        <CloseProtectionPicker
+          value={closeProtectionTier ?? null}
+          names={names}
+          manualNote={t.closeProtectionManualNote}
+          closeProtectionRates={closeProtectionRates}
+          onChange={(tier) => onCloseProtectionChange?.(tier)}
+        />
+      </div>
+
       <div className="sticky bottom-0 z-10 mt-8 -mx-5 border-t border-solid border-ink-150 bg-white/95 px-5 pt-3.5 pb-[calc(14px+env(safe-area-inset-bottom,0px))] backdrop-blur md:-mx-6 md:px-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <p aria-live="polite" className="m-0 flex flex-col text-[14px] font-medium text-ink-700 tabular-nums">
             {subtotal > 0 && <span>{interpolate(t.extrasSubtotal, { price: euro(subtotal) })}</span>}
+            {cpLine?.onRequest && <span>{formatCloseProtectionOptionText("cp_24h_2officers", names, closeProtectionRates)}</span>}
             {trailerPicked && <span>{interpolate(t.extrasTrailerFrom, { price: euro(trailerMinimum) })}</span>}
           </p>
           <div className="ml-auto flex w-full gap-2.5 md:w-auto">
@@ -197,7 +234,7 @@ export function ExtrasStep({ headingRef, extras, locale, segment, trailerBlocked
               {t.back}
             </button>
             <button type="button" onClick={onNext} className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center rounded-lg border-0 bg-ink-950 px-5 text-[13px] font-semibold tracking-wide text-white hover:bg-ink-800 md:flex-none">
-              {extras.length > 0 ? t.extrasContinue : t.extrasSkip}
+              {extras.length > 0 || cpLine ? t.extrasContinue : t.extrasSkip}
             </button>
           </div>
         </div>

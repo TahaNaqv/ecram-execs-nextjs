@@ -19,6 +19,7 @@ import { REQUEST_STATUSES, type RequestStatus } from "@/lib/quotes/constants";
 import { LOCALES } from "@/lib/i18n/config";
 import type { RequestEventChange } from "@/lib/admin/events";
 import { storedQuoteEuros } from "@/lib/pricing/rates";
+import { CUSTOM_CLOSE_PROTECTION_ALERT, hasPendingOnRequestCloseProtection } from "@/lib/pricing/close-protection";
 import { syncAfter } from "@/lib/moneybird/after";
 import { invoiceBlocksDelete, invoiceBlocksStatus } from "@/lib/moneybird/sync";
 import { forgetCustomer, paymentBlocksDelete } from "@/lib/mollie/pay";
@@ -131,6 +132,16 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   // Paid is webhook-only — refuse a transition into Paid before any DB write or Moneybird sync.
   if (status === "paid" && before.status !== "paid") {
     return { error: MANUAL_PAID_BLOCKED };
+  }
+  // 24-Hour Close Protection (On Request) must have its custom security fare entered before confirming.
+  if (status === "confirmed") {
+    const activeCpCharges = await db
+      .select({ id: schema.bookingCharges.id })
+      .from(schema.bookingCharges)
+      .where(and(eq(schema.bookingCharges.requestId, id), eq(schema.bookingCharges.status, "active")));
+    if (hasPendingOnRequestCloseProtection(before, activeCpCharges.length)) {
+      return { error: CUSTOM_CLOSE_PROTECTION_ALERT };
+    }
   }
   // "Awaiting payment" (quoted) is no longer a manual lifecycle step — payment shows via the PAID badge.
   if (status === "quoted" && before.status !== "quoted") {

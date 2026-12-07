@@ -138,7 +138,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
     hourly,
     stops: intermediates.map((s) => s.place),
     price: booking.priceEstimate,
-    extraNames: (booking.extras ?? []).map((pick) => extraName(d.addOns, pick)),
+    extraNames: (booking.priceEstimate?.extras ?? booking.extras ?? []).map((pick) => extraName(d.addOns, pick)),
     vehicle: cars ?? "",
     passengers: party,
   };
@@ -317,9 +317,9 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
                   </Fact>
                 </div>
               )}
-              {extrasLine(d.addOns, booking.extras) && (
+              {extrasLine(d.addOns, booking.extras, booking.priceEstimate?.closeProtectionTier) && (
                 <div className="sm:col-span-2">
-                  <Fact label={d.booking.reviewExtras}>{extrasLine(d.addOns, booking.extras)}</Fact>
+                  <Fact label={d.booking.reviewExtras}>{extrasLine(d.addOns, booking.extras, booking.priceEstimate?.closeProtectionTier)}</Fact>
                 </div>
               )}
             </dl>

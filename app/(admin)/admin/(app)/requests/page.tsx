@@ -5,6 +5,7 @@ import { formatEuro, formatRelative, formatTimestamp, isPast, pickupInstant, pic
 import { unseenPartnerMessages } from "@/lib/admin/portal";
 import { EXTRA_FILTERS, listRequests, PAGE_SIZE, requestStats, statusCounts } from "@/lib/admin/queries";
 import { cleanExtras, TRAILER_KEY } from "@/lib/pricing/extras";
+import { hasPendingOnRequestCloseProtection, requestHasCloseProtection } from "@/lib/pricing/close-protection";
 import { LIST_FILTER_STATUSES } from "@/lib/quotes/constants";
 import { bookingServiceName, isCorporateBooking } from "@/lib/quotes/audience";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
@@ -98,11 +99,15 @@ function ExtrasChips({ request, labels }: { request: QuoteRequest; labels: { cp:
   const picks = cleanExtras(request.extras);
   const trailer = picks.some((p) => p.key === TRAILER_KEY);
   const inCar = picks.filter((p) => p.key !== TRAILER_KEY);
-  if (!request.closeProtection && !trailer && inCar.length === 0) return null;
+  const hasCp = requestHasCloseProtection(request);
+  if (!hasCp && !trailer && inCar.length === 0) return null;
   const chip = "inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset";
   return (
     <span className="mt-1.5 flex flex-wrap gap-1 xl:mt-0">
-      {request.closeProtection ? <span className={`${chip} bg-red-50 text-red-800 ring-red-200`}>{labels.cp}</span> : null}
+      {hasCp ? <span className={`${chip} bg-red-50 text-red-800 ring-red-200`}>{labels.cp}</span> : null}
+      {hasPendingOnRequestCloseProtection(request) ? (
+        <span className={`${chip} bg-amber-50 text-amber-900 ring-amber-300`}>Quote required</span>
+      ) : null}
       {trailer ? <span className={`${chip} bg-sky-50 text-sky-900 ring-sky-200`}>{labels.trailer}</span> : null}
       {inCar.map((p, i) => (
         <span key={`${p.key}-${i}`} className={`${chip} bg-amber-50 text-amber-900 ring-amber-200`}>

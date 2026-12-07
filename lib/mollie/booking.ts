@@ -17,7 +17,7 @@ import { recordConsent, startPayment } from "./pay";
  * programme is quoted by hand).
  */
 export function planForNewBooking(pickupAt: string | null | undefined, price: Price | null | undefined): { paymentPlan: PaymentPlan } | Record<string, never> {
-  if (!mollieConfigured() || !price || !(price.total > 0)) return {};
+  if (!mollieConfigured() || !price || !(price.total > 0) || price.onRequest) return {};
   const plan = planFor(pickupAt, amsterdamDay());
   return plan ? { paymentPlan: plan } : {};
 }

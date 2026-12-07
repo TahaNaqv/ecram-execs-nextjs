@@ -12,7 +12,7 @@ import { unknownFleetKeys } from "@/lib/fleet/catalog";
 import { allocationFor } from "@/lib/fleet/vehicles";
 import { routeHold } from "@/lib/fleet/route";
 import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
-import { priceForRequest } from "@/lib/pricing/quote";
+import { applySubmittedCloseProtectionMetadata, priceForRequest, resolveSubmittedCloseProtection } from "@/lib/pricing/quote";
 import { LOCALES, type Locale } from "@/lib/i18n/config";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { visitor } from "@/lib/request-meta";
@@ -47,7 +47,8 @@ const FIELDS = [
   "pickupPlaceId", "destinationPlaceId", "phoneCountry", "phone", "passengerName", "passengerPhoneCountry", "passengerPhone",
   "vehicle", "vehicles", "extras", "notes", "locale", "entity", "entityKvk",
   // Same ticks as the public booking form (lib/quotes/actions.ts): close protection + newsletter consent
-  "closeProtection", "marketingConsent",
+  "closeProtection", "closeProtectionSelected", "closeProtectionTier", "closeProtectionLabel", "closeProtectionRateCents",
+  "marketingConsent",
 ] as const;
 
 /** A new booking request from inside the portal: the partner's own details, the usual trip fields. */
@@ -106,12 +107,19 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
 
     const fleet = allocationFor(parsed.data);
     const route = { destinations: stops.length > 0 ? stops : null, destinationWaits: stops.length > 0 ? destinationWaits : null };
-    const priceEstimate = await priceForRequest({ ...parsed.data, ...route }, "corporate");
+    const cp = resolveSubmittedCloseProtection(parsed.data);
+    const rawEstimate = await priceForRequest({ ...parsed.data, ...route, closeProtectionTier: cp.tier }, "corporate");
+    const priceEstimate = applySubmittedCloseProtectionMetadata(rawEstimate, cp);
     if (priceEstimate) priceEstimate.purpose = String(formData.get("tripPurpose") ?? "") === "private" ? "private" : "business";
+    const requestFields = { ...parsed.data };
+    delete requestFields.closeProtectionTier;
+    delete requestFields.closeProtectionSelected;
+    delete requestFields.closeProtectionLabel;
+    delete requestFields.closeProtectionRateCents;
     const request = await createQuoteRequest({
-      ...parsed.data,
+      ...requestFields,
       marketingConsent: Boolean(parsed.data.marketingConsent),
-      closeProtection: Boolean(parsed.data.closeProtection),
+      closeProtection: cp.selected,
       ...(fleet.vehicle ? { vehicle: fleet.vehicle } : {}),
       ...route,
       priceEstimate,

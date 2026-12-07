@@ -1,4 +1,14 @@
 import { isTrailerKey, normalizeVehicleKey, VEHICLE_KEYS, type VehicleKey } from "../fleet/vehicles.ts";
+import {
+  CLOSE_PROTECTION_VAT_RATE,
+  closeProtectionPackageTitle,
+  closeProtectionVatCents,
+  isCloseProtectionExtraLine,
+  normalizeCloseProtectionTier,
+  priceCloseProtection,
+  type CloseProtectionRateOverrides,
+  type CloseProtectionTierKey,
+} from "./close-protection.ts";
 import { priceExtras, type ExtraLine, type ExtraPick } from "./extras.ts";
 
 export const RATE_CARD_VERSION = "2027-02";
@@ -247,6 +257,15 @@ export type Price = {
   feeVat?: number;
   extras?: ExtraLine[];
   extrasVat?: number;
+  closeProtectionTier?: CloseProtectionTierKey;
+  closeProtectionSelected?: boolean;
+  closeProtectionLabel?: string;
+  closeProtectionRateCents?: number;
+  closeProtection?: unknown;
+  onRequest?: boolean;
+  pricePending?: boolean;
+  requiresManualQuote?: boolean;
+  customSecurityCents?: number;
   total: number;
   purpose?: "business" | "private";
   exact: boolean;
@@ -268,6 +287,8 @@ export type PriceInput = {
   rateOverrides?: RateOverrides;
   suggested?: boolean;
   extras?: ExtraPick[];
+  closeProtection?: CloseProtectionTierKey | string | null;
+  closeProtectionRates?: CloseProtectionRateOverrides | null;
   minHours?: number;
 };
 
@@ -307,7 +328,24 @@ export function priceBooking(input: PriceInput): Price | null {
   const vat = vatOnRides(input.segment, rides, legs);
   const fee = SERVICE_FEE_CENTS;
   const feeVat = Math.round(fee * SERVICE_FEE_VAT_RATE);
-  const extras = priceExtras(input.extras ?? [], { segment: input.segment, legHours: legs.map((leg) => leg.hours) });
+  const cpTier = normalizeCloseProtectionTier(input.closeProtection);
+  const cpLine = priceCloseProtection(cpTier, input.closeProtectionRates);
+  const baseExtras = priceExtras(input.extras ?? [], { segment: input.segment, legHours: legs.map((leg) => leg.hours) });
+  const extras: ExtraLine[] = cpLine
+    ? [
+        ...baseExtras,
+        {
+          key: cpLine.key,
+          count: 1,
+          unit: cpLine.amount,
+          amount: cpLine.amount,
+          vatRate: cpLine.vatRate,
+          vat: cpLine.vat,
+          ...(cpLine.fromRate ? { fromRate: true } : {}),
+          ...(cpLine.onRequest ? { onRequest: true } : {}),
+        },
+      ]
+    : baseExtras;
   const extrasNet = extras.reduce((sum, line) => sum + line.amount, 0);
   const extrasVat = extras.reduce((sum, line) => sum + line.vat, 0);
   return {
@@ -319,8 +357,17 @@ export function priceBooking(input: PriceInput): Price | null {
     fee,
     feeVat,
     ...(extras.length > 0 ? { extras, extrasVat } : {}),
+    ...(cpTier
+      ? {
+          closeProtectionTier: cpTier,
+          closeProtectionSelected: true,
+          closeProtectionLabel: closeProtectionPackageTitle(cpTier),
+          closeProtectionRateCents: cpLine?.amount ?? 0,
+        }
+      : {}),
+    ...(cpLine?.onRequest ? { onRequest: true, pricePending: true, requiresManualQuote: true } : {}),
     total: rides + vat + fee + feeVat + extrasNet + extrasVat,
-    exact: timed !== null && !input.suggested && (hourly || distance !== null),
+    exact: timed !== null && !input.suggested && (hourly || distance !== null) && !cpLine?.fromRate && !cpLine?.onRequest,
     ...(!hourly && input.distanceMeters && Number.isFinite(input.distanceMeters) && input.distanceMeters > 0 ? { distanceMeters: input.distanceMeters } : {}),
     ...(!hourly && input.driveSeconds && Number.isFinite(input.driveSeconds) && input.driveSeconds > 0 ? { driveSeconds: input.driveSeconds } : {}),
   };
@@ -384,15 +431,113 @@ export function priceNet(p: Price): number {
   return p.total - p.vat - (p.feeVat ?? 0) - (p.extrasVat ?? 0);
 }
 
-const extraLines = (p: { extras?: unknown } | null | undefined): { vatRate?: number; vat?: unknown }[] =>
-  (Array.isArray(p?.extras) ? p.extras : []).filter((line): line is { vatRate?: number; vat?: unknown } => !!line && typeof line === "object");
+const extraLines = (p: { extras?: unknown } | null | undefined): { vatRate?: number; vat?: unknown; amount?: unknown }[] =>
+  (Array.isArray(p?.extras) ? p.extras : []).filter((line): line is { vatRate?: number; vat?: unknown; amount?: unknown } => !!line && typeof line === "object");
 
 export function vatByRate(p: Price): { low: number; high: number } {
   const low = extraLines(p).filter((line) => line.vatRate === VAT_RATE).reduce((sum, line) => sum + (centsOf(line.vat) ?? 0), 0);
   return { low: (centsOf(p?.vat) ?? 0) + low, high: (centsOf(p?.feeVat) ?? 0) + (centsOf(p?.extrasVat) ?? 0) - low };
 }
 
-export const hasHighRateExtras = (p: Price) => extraLines(p).some((line) => line.vatRate === SERVICE_FEE_VAT_RATE);
+export const hasHighRateExtras = (p: Price) =>
+  extraLines(p).some((line) => line.vatRate === SERVICE_FEE_VAT_RATE && (centsOf(line.amount) ?? 0) > 0);
+
+/**
+ * Applies an Admin-entered custom Close Protection net amount (cents excl. 21% VAT) onto a booking's
+ * price breakdown, recalculating extras VAT and grand total and clearing manual-quote lock flags.
+ */
+export function applyCustomCloseProtectionRate(
+  price: Price,
+  customNetCents: number,
+  options?: { tier?: CloseProtectionTierKey | null; label?: string; closeProtection?: unknown },
+): Price {
+  const net = Math.max(0, Math.round(customNetCents));
+  const vatAmount = closeProtectionVatCents(net);
+  const tier: CloseProtectionTierKey = options?.tier ?? price.closeProtectionTier ?? "cp_24h_2officers";
+  const label = options?.label?.trim() || price.closeProtectionLabel || closeProtectionPackageTitle(tier);
+  const existingExtras = Array.isArray(price.extras) ? price.extras : [];
+  let replaced = false;
+  const updatedExtras: ExtraLine[] = existingExtras.map((line) => {
+    if (isCloseProtectionExtraLine(line) || line.key === tier || line.onRequest) {
+      replaced = true;
+      return {
+        key: tier,
+        count: 1,
+        unit: net,
+        amount: net,
+        vatRate: CLOSE_PROTECTION_VAT_RATE,
+        vat: vatAmount,
+      };
+    }
+    return line;
+  });
+  if (!replaced) {
+    updatedExtras.push({
+      key: tier,
+      count: 1,
+      unit: net,
+      amount: net,
+      vatRate: CLOSE_PROTECTION_VAT_RATE,
+      vat: vatAmount,
+    });
+  }
+  const extrasNet = updatedExtras.reduce((sum, line) => sum + (centsOf(line.amount) ?? 0), 0);
+  const extrasVat = updatedExtras.reduce((sum, line) => sum + (centsOf(line.vat) ?? 0), 0);
+  const rides = centsOf(price.rides) ?? 0;
+  const ridesVat = centsOf(price.vat) ?? 0;
+  const fee = centsOf(price.fee) ?? SERVICE_FEE_CENTS;
+  const feeVat = centsOf(price.feeVat) ?? Math.round(fee * SERVICE_FEE_VAT_RATE);
+  return {
+    ...price,
+    extras: updatedExtras,
+    extrasVat,
+    closeProtectionTier: tier,
+    closeProtectionSelected: true,
+    closeProtectionLabel: label,
+    closeProtectionRateCents: net,
+    ...(options?.closeProtection !== undefined ? { closeProtection: options.closeProtection } : {}),
+    customSecurityCents: net,
+    onRequest: false,
+    pricePending: false,
+    requiresManualQuote: false,
+    exact: true,
+    total: rides + ridesVat + fee + feeVat + extrasNet + extrasVat,
+  };
+}
+
+/** Removes booking-level Close Protection line items and recalculates totals. */
+export function removeCloseProtectionFromPrice(price: Price): Price {
+  const remainingExtras = (Array.isArray(price.extras) ? price.extras : []).filter(
+    (line) => !isCloseProtectionExtraLine(line) && !line.onRequest,
+  );
+  const extrasNet = remainingExtras.reduce((sum, line) => sum + (centsOf(line.amount) ?? 0), 0);
+  const extrasVat = remainingExtras.reduce((sum, line) => sum + (centsOf(line.vat) ?? 0), 0);
+  const rides = centsOf(price.rides) ?? 0;
+  const ridesVat = centsOf(price.vat) ?? 0;
+  const fee = centsOf(price.fee) ?? SERVICE_FEE_CENTS;
+  const feeVat = centsOf(price.feeVat) ?? Math.round(fee * SERVICE_FEE_VAT_RATE);
+  const next: Price = {
+    ...price,
+    total: rides + ridesVat + fee + feeVat + extrasNet + extrasVat,
+  };
+  if (remainingExtras.length > 0) {
+    next.extras = remainingExtras;
+    next.extrasVat = extrasVat;
+  } else {
+    delete next.extras;
+    delete next.extrasVat;
+  }
+  delete next.closeProtectionTier;
+  delete next.closeProtectionSelected;
+  delete next.closeProtectionLabel;
+  delete next.closeProtectionRateCents;
+  delete next.closeProtection;
+  delete next.customSecurityCents;
+  delete next.onRequest;
+  delete next.pricePending;
+  delete next.requiresManualQuote;
+  return next;
+}
 
 export function centsOf(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;

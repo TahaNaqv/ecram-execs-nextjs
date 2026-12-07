@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useActionState, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DateTimeCopy } from "@/components/date-time-field";
+import type { CloseProtectionRateOverrides } from "@/lib/pricing/close-protection";
 import type { RateOverrides } from "@/lib/pricing/rates";
 import { normalizeVehicleKey } from "@/lib/fleet/vehicles";
 import type { Locale } from "@/lib/i18n/config";
@@ -52,6 +53,7 @@ type Props = {
   vehicleAdvise: string;
   vehicles: OfferedVehicle[];
   rateOverrides?: RateOverrides;
+  closeProtectionRates?: CloseProtectionRateOverrides;
   bookPath: string;
   privacyHref: string;
   homeHref: string;
@@ -81,14 +83,19 @@ export function PublicBooking(props: Props) {
   return <Run key={`${search}#${round}`} search={search} onAgain={() => setRound((r) => r + 1)} {...props} />;
 }
 
-function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, rateOverrides, privacyHref, homeHref, payOnline, leadMinutes, leadError, waitingMinutes, cancellationHours, minHours }: Props & { search: string; onAgain: () => void }) {
+function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, rateOverrides, closeProtectionRates, privacyHref, homeHref, payOnline, leadMinutes, leadError, waitingMinutes, cancellationHours, minHours }: Props & { search: string; onAgain: () => void }) {
   const router = useRouter();
   const [state, action, pending] = useActionState<QuoteFormState, FormData>(submitQuote, { status: "idle" });
   const trip = useMemo(() => tripFromParams(new URLSearchParams(search)), [search]);
   const [initialStep] = useState<BookingStep>(() => (startsAtCar(trip) ? "car" : "journey"));
 
   // Cars the team has switched off and live rate/km overrides are kept fresh (asked here, not in the homepage hero)
-  const { vehicles: liveVehicles, rateOverrides: liveOverrides, unavailable } = useLiveFleetRates(vehicles, rateOverrides);
+  const {
+    vehicles: liveVehicles,
+    rateOverrides: liveOverrides,
+    closeProtectionRates: liveCloseProtectionRates,
+    unavailable,
+  } = useLiveFleetRates(vehicles, rateOverrides, closeProtectionRates);
 
   // Counted once per sent booking, so the booking bar on the home page and the next visit to /book start empty. Then the
   // visitor goes to the booking's own page, where they follow the review by hand (the client, 8 Nov 2026)
@@ -157,6 +164,7 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
       vehicleAdvise={vehicleAdvise}
       vehicles={liveVehicles.filter((v) => !unavailable.has(normalizeVehicleKey(v.key) ?? v.key))}
       rateOverrides={liveOverrides}
+      closeProtectionRates={liveCloseProtectionRates}
       initialTrip={trip}
       initialStep={initialStep}
       sealedHref={sentReference || null}

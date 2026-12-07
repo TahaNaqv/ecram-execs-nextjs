@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useActionState, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DateTimeCopy } from "@/components/date-time-field";
 import type { Locale } from "@/lib/i18n/config";
+import type { CloseProtectionRateOverrides } from "@/lib/pricing/close-protection";
 import type { RateOverrides } from "@/lib/pricing/rates";
 import { createBooking } from "@/lib/corporate/portal-actions";
 import type { PortalState } from "@/lib/corporate/portal-state";
@@ -47,6 +48,7 @@ export function PortalBooking({
   vehicleAdvise,
   vehicles,
   rateOverrides,
+  closeProtectionRates,
   booker,
   defaultPhone,
   initialTrip,
@@ -72,6 +74,7 @@ export function PortalBooking({
   vehicleAdvise: string;
   vehicles: OfferedVehicle[];
   rateOverrides?: RateOverrides;
+  closeProtectionRates?: CloseProtectionRateOverrides;
   booker: { name: string; email: string; companyName?: string | null };
   defaultPhone?: { country: string; number: string };
   initialTrip: Trip;
@@ -87,7 +90,12 @@ export function PortalBooking({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { vehicles: liveVehicles, rateOverrides: liveOverrides, unavailable } = useLiveFleetRates(vehicles, rateOverrides);
+  const {
+    vehicles: liveVehicles,
+    rateOverrides: liveOverrides,
+    closeProtectionRates: liveCloseProtectionRates,
+    unavailable,
+  } = useLiveFleetRates(vehicles, rateOverrides, closeProtectionRates);
   const [state, action, pending] = useActionState<PortalState, FormData>(createBooking, { status: "idle" });
   const locked = state.status === "locked";
   // A sent booking opens its page once. The tab keeps that result, so a later visit must not follow it again.
@@ -171,6 +179,7 @@ export function PortalBooking({
         vehicleAdvise={vehicleAdvise}
         vehicles={liveVehicles.filter((v) => !unavailable.has(normalizeVehicleKey(v.key) ?? v.key))}
         rateOverrides={liveOverrides}
+        closeProtectionRates={liveCloseProtectionRates}
         initialTrip={initialTrip}
         initialStep="journey"
         result={{

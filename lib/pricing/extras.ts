@@ -1,4 +1,10 @@
 import type { Segment } from "./rates.ts";
+import {
+  closeProtectionLineLabel,
+  isCloseProtectionTier,
+  type CloseProtectionNames,
+  type CloseProtectionTierKey,
+} from "./close-protection.ts";
 
 /**
  * The add-ons a booking can include (the client's list, November 2026): waiting in the car when the guests get in. Each has
@@ -64,7 +70,18 @@ export type ExtraPick = { key: ExtraKey; option?: string; count: number };
  * One add-on as priced: `unit` and `amount` before VAT, `vat` at the add-on's own rate. For the hourly trailer `hours` is
  * what was billed over all rides and `unit` the hourly price before VAT (amount / hours, rounded: amount is exact).
  */
-export type ExtraLine = ExtraPick & { unit: number; amount: number; vatRate: number; vat: number; hours?: number };
+export type ExtraLine = {
+  key: ExtraKey | CloseProtectionTierKey;
+  option?: string;
+  count: number;
+  unit: number;
+  amount: number;
+  vatRate: number;
+  vat: number;
+  hours?: number;
+  fromRate?: boolean;
+  onRequest?: boolean;
+};
 
 const isKey = (k: unknown): k is ExtraKey => typeof k === "string" && (EXTRA_KEYS as readonly string[]).includes(k);
 
@@ -136,17 +153,25 @@ export type ExtraNames = {
   newspapers: string;
   chocolatesClassic: string;
   chocolatesDairyFree: string;
-};
+} & CloseProtectionNames;
 
-/** "Van Soest Luxury Chocolate Box (dairy-free selection)". */
-export function extraName(names: ExtraNames, pick: Pick<ExtraPick, "key" | "option">): string {
+/** "Van Soest Luxury Chocolate Box (dairy-free selection)" or "Private Security: 8 Hours - One Close Protection Officer". */
+export function extraName(names: ExtraNames, pick: { key: ExtraKey | CloseProtectionTierKey; option?: string }): string {
+  if (isCloseProtectionTier(pick.key)) return closeProtectionLineLabel(pick.key, names);
   const name = names[pick.key] ?? pick.key;
   if (pick.key !== "chocolates" || !pick.option) return name;
   return `${name} (${pick.option === "dairy_free" ? names.chocolatesDairyFree : names.chocolatesClassic})`;
 }
 
+/** Format an already-priced ExtraLine cleanly without duplicating "1 ×" on Close Protection tiers. */
+export function extraLineDisplayLabel(names: ExtraNames, line: Pick<ExtraLine, "key" | "option" | "count">): string {
+  const name = extraName(names, line);
+  return isCloseProtectionTier(line.key) ? name : `${line.count} × ${name}`;
+}
+
 /** "2 × Moët & Chandon Brut Impérial (75cl), 1 × Financial Newspaper Bundle (FT & FD)", or null for none. */
-export function extrasLine(names: ExtraNames, raw: unknown): string | null {
-  const picks = cleanExtras(raw);
-  return picks.length > 0 ? picks.map((p) => `${p.count} × ${extraName(names, p)}`).join(", ") : null;
+export function extrasLine(names: ExtraNames, raw: unknown, closeProtectionTier?: unknown): string | null {
+  const parts = cleanExtras(raw).map((p) => `${p.count} × ${extraName(names, p)}`);
+  if (isCloseProtectionTier(closeProtectionTier)) parts.push(closeProtectionLineLabel(closeProtectionTier, names));
+  return parts.length > 0 ? parts.join(", ") : null;
 }

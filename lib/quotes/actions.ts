@@ -12,7 +12,7 @@ import { browserMapKey, routeMapLinks, type RouteMapLinks } from "@/lib/fleet/ma
 import { visitor } from "@/lib/request-meta";
 import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
 import { bookingRules, currentTerms, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
-import { priceForRequest } from "@/lib/pricing/quote";
+import { applySubmittedCloseProtectionMetadata, priceForRequest, resolveSubmittedCloseProtection } from "@/lib/pricing/quote";
 import { createQuoteRequest, NoVehicleError } from "./create";
 import { confirmIfAutomatic, consentFromForm, markAnnounced, payAtBooking, planForNewBooking } from "@/lib/mollie/booking";
 import { guestPath } from "./guest-link";
@@ -59,7 +59,8 @@ const FIELDS = [
   "pickupPlaceId", "destinationPlaceId", "name", "email", "phoneCountry", "phone", "passengerName", "passengerPhoneCountry",
   "passengerPhone", "vehicle", "vehicles", "extras", "notes", "hearAbout", "locale", "entity", "entityKvk",
   // The two tick boxes: without them here, close protection and newsletter consent were dropped (the client, 29 Nov 2026)
-  "closeProtection", "marketingConsent",
+  "closeProtection", "closeProtectionSelected", "closeProtectionTier", "closeProtectionLabel", "closeProtectionRateCents",
+  "marketingConsent",
 ] as const;
 const RATE_LIMIT = { max: 5, windowMinutes: 15 };
 
@@ -136,14 +137,21 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
     try {
       const fleet = allocationFor(parsed.data);
       const stops = { destinations: destinations.length > 0 ? destinations : null, destinationWaits: destinations.length > 0 ? destinationWaits : null };
+      const cp = resolveSubmittedCloseProtection(parsed.data);
       // The website's rates: a corporate partner books (at the corporate rates) from the portal
-      const priceEstimate = await priceForRequest({ ...parsed.data, ...stops }, "public");
+      const rawEstimate = await priceForRequest({ ...parsed.data, ...stops, closeProtectionTier: cp.tier }, "public");
+      const priceEstimate = applySubmittedCloseProtectionMetadata(rawEstimate, cp);
       if (priceEstimate) priceEstimate.purpose = tripPurpose === "private" ? "private" : "business";
       const terms = await currentTerms();
+      const requestFields = { ...parsed.data };
+      delete requestFields.closeProtectionTier;
+      delete requestFields.closeProtectionSelected;
+      delete requestFields.closeProtectionLabel;
+      delete requestFields.closeProtectionRateCents;
       request = await createQuoteRequest({
-        ...parsed.data,
+        ...requestFields,
         marketingConsent: Boolean(parsed.data.marketingConsent),
-        closeProtection: Boolean(parsed.data.closeProtection),
+        closeProtection: cp.selected,
         termsVersion: terms.version,
         ...(fleet.vehicle ? { vehicle: fleet.vehicle } : {}),
         ...stops,

@@ -6,6 +6,7 @@ import { carsTowTrailer, normalizeVehicleKey } from "@/lib/fleet/vehicles";
 import { LOCALES } from "@/lib/i18n/config";
 import { phoneLengthOk } from "@/lib/phone";
 import { cleanExtras, hasTrailer, TRAILER_SUITCASES } from "@/lib/pricing/extras";
+import { CLOSE_PROTECTION_TIER_KEYS, normalizeCloseProtectionTier } from "@/lib/pricing/close-protection";
 import { amsterdamWallOffset, isBeforeLead, isBeyondHorizon, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
 
 /** Current wall-clock time in the Netherlands as "YYYY-MM-DDTHH:mm". `offsetMinutes` moves a real instant, then reads that clock. */
@@ -165,7 +166,23 @@ export const quoteSchema = (
     notes: z.string().trim().max(2000, t.notesTooLong).optional(),
     hearAbout: z.string().trim().max(120).optional(),
     marketingConsent: z.preprocess((value) => value === "on" || value === "true" || value === true, z.boolean()).optional(),
-    closeProtection: z.preprocess((value) => value === "on" || value === "true" || value === true, z.boolean()).optional(),
+    closeProtection: z.preprocess(
+      (value) => value === "1" || value === "on" || value === "true" || value === true,
+      z.boolean(),
+    ).optional(),
+    closeProtectionSelected: z.preprocess(
+      (value) => value === "1" || value === "on" || value === "true" || value === true,
+      z.boolean(),
+    ).optional(),
+    closeProtectionTier: z.preprocess(
+      (value) => normalizeCloseProtectionTier(value) ?? undefined,
+      z.enum(CLOSE_PROTECTION_TIER_KEYS).optional(),
+    ),
+    closeProtectionLabel: z.preprocess(blank, z.string().trim().max(200).optional()),
+    closeProtectionRateCents: z.preprocess(
+      (value) => (value == null || value === "" ? undefined : Number(value)),
+      z.number().int().min(0).max(100_000_000).optional(),
+    ),
     // `next/root-params` is unavailable in Server Actions, so the form carries the locale.
     locale: z.enum(LOCALES).catch("en"),
   }).superRefine((v, ctx) => {

@@ -2,27 +2,31 @@
 
 import { useEffect, useState } from "react";
 import type { OfferedVehicle } from "@/lib/fleet/vehicles";
+import type { CloseProtectionRateOverrides } from "@/lib/pricing/close-protection";
 import type { RateOverrides } from "@/lib/pricing/rates";
 
 type RatesResponse = {
   vehicles?: OfferedVehicle[];
   rateOverrides?: RateOverrides;
+  closeProtectionRates?: CloseProtectionRateOverrides;
   unavailable?: string[];
 };
 
 const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
 
 /**
- * Keeps booking fleet, unavailable flags, and rate/km overrides in sync with Admin edits using uncached fetches on
- * mount and whenever the tab regains focus.
+ * Keeps booking fleet, unavailable flags, rate/km overrides, and Close Protection rates in sync with Admin edits using
+ * uncached fetches on mount and whenever the tab regains focus.
  */
 export function useLiveFleetRates(
   initialVehicles: OfferedVehicle[],
   initialRateOverrides: RateOverrides | undefined,
+  initialCloseProtectionRates?: CloseProtectionRateOverrides,
 ) {
   const [live, setLive] = useState<{
     vehicles?: OfferedVehicle[];
     rateOverrides?: RateOverrides;
+    closeProtectionRates?: CloseProtectionRateOverrides;
     unavailable: ReadonlySet<string>;
   } | null>(null);
 
@@ -41,6 +45,10 @@ export function useLiveFleetRates(
           setLive((prev) => ({
             vehicles: Array.isArray(data.vehicles) ? data.vehicles : prev?.vehicles,
             rateOverrides: data.rateOverrides && typeof data.rateOverrides === "object" ? data.rateOverrides : prev?.rateOverrides,
+            closeProtectionRates:
+              data.closeProtectionRates && typeof data.closeProtectionRates === "object"
+                ? data.closeProtectionRates
+                : prev?.closeProtectionRates,
             unavailable: Array.isArray(data.unavailable) ? new Set(data.unavailable) : (prev?.unavailable ?? EMPTY_UNAVAILABLE),
           }));
         })
@@ -66,6 +74,7 @@ export function useLiveFleetRates(
   return {
     vehicles: live?.vehicles ?? initialVehicles,
     rateOverrides: live?.rateOverrides ?? initialRateOverrides,
+    closeProtectionRates: live?.closeProtectionRates ?? initialCloseProtectionRates,
     unavailable: live?.unavailable ?? EMPTY_UNAVAILABLE,
   };
 }

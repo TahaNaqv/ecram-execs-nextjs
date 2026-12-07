@@ -2926,7 +2926,19 @@
     "flowersNote": "Een vers seizoensboeket, klaar in de auto. Vaas niet inbegrepen.",
     "newspapersNote": "De Financial Times en Het Financieele Dagblad van vandaag.",
     "trailer": "Bagageaanhanger (Debon Roadster 255)",
-    "trailerNote": "Tot 15 ruimbagagekoffers, plus kledinghoezen of handbagage. Volledig zwart, gesloten en afsluitbaar."
+    "trailerNote": "Tot 15 ruimbagagekoffers, plus kledinghoezen of handbagage. Volledig zwart, gesloten en afsluitbaar.",
+    "closeProtectionTitle": "Persoonsbeveiliging / Close Protection Services",
+    "closeProtectionPrefix": "Persoonsbeveiliging",
+    "closeProtectionNote": "Discrete directiebeveiliging afgestemd op het reisschema van uw chauffeur.",
+    "closeProtectionSelectLabel": "Pakket persoonsbeveiliging",
+    "closeProtectionNone": "Geen",
+    "closeProtectionFromPrefix": "Vanaf",
+    "closeProtectionOnRequest": "Op aanvraag",
+    "cp_8h_1officer": "Eén persoonsbeveiliger (8 uur)",
+    "cp_12h_1officer": "Eén persoonsbeveiliger (12 uur)",
+    "cp_24h_2officers": "Persoonsbeveiliger (24-uursbeveiliging)",
+    "cp_advance_risk": "Twee persoonsbeveiligers (8 uur)",
+    "cp_risk_assessment_addon": "Security Advance Planning & Risicoanalyse"
   },
   "booking": {
     "pageTitle": "Boek uw chauffeur",
@@ -3237,7 +3249,9 @@
     "trailerHeading": "Meer ruimte voor bagage nodig?",
     "carComingSoon": "Binnenkort",
     "carExpected": "Verwacht {when}",
-    "carNotYetBookable": "Nog niet te boeken."
+    "carNotYetBookable": "Nog niet te boeken.",
+    "closeProtectionManualNote": "Handmatige bevestiging vereist (op aanvraag) — de betaling blijft in afwachting totdat ons team het maatwerktarief voor 24-uursbeveiliging bevestigt.",
+    "receiptManualStatus": "Handmatige bevestiging vereist (betaling in afwachting)"
   },
   "guestBooking": {
     "metaTitle": "Uw boeking",

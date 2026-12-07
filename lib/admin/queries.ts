@@ -48,7 +48,9 @@ export type ExtraFilter = (typeof EXTRA_FILTERS)[number];
 export function extraCondition(extra: string | undefined): SQL | undefined {
   // Empty add-ons are stored as null, sometimes as []; never call jsonb_array_length on a non-array
   if (extra === "addons") return sql`(jsonb_typeof(${q.extras}) = 'array' and ${q.extras} <> '[]'::jsonb)`;
-  if (extra === "cp") return eq(q.closeProtection, true);
+  if (extra === "cp") {
+    return sql`(${q.closeProtection} = true or (${q.priceEstimate}->>'closeProtectionTier') is not null or (${q.priceEstimate}->>'closeProtectionSelected') = 'true')`;
+  }
   if (extra === "trailer") return sql`${q.extras} @> ${JSON.stringify([{ key: "trailer" }])}::jsonb`;
   return undefined;
 }

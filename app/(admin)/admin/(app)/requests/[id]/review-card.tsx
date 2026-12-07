@@ -9,6 +9,7 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { AlertIcon, CheckIcon } from "../../../_components/icons";
 import { btn, Card, CardHeader, field, fieldLabel } from "../../../_components/ui";
 import { pushToast } from "../../../_components/action-feedback";
+import { OnRequestSecurityBanner, UNLOCK_APPROVAL_SUBTEXT } from "./on-request-cp-banner";
 import { discussBooking, type DiscussState } from "./portal-actions";
 import { declineAction, type PaymentActionState } from "./payment-actions";
 import { removeTrailer, type CarsState } from "./cars-actions";
@@ -33,6 +34,7 @@ export function ReviewCard({
   pay,
   fulfilment,
   canApprove = true,
+  cpPendingQuote = false,
 }: {
   requestId: string;
   status: string;
@@ -40,6 +42,7 @@ export function ReviewCard({
   pay?: PayState;
   fulfilment?: FulfilmentView | null;
   canApprove?: boolean;
+  cpPendingQuote?: boolean;
 }) {
   const [trailerState, trailerAction, trailerPending] = useActionState<CarsState, FormData>(removeTrailer, {});
   const router = useRouter();
@@ -129,12 +132,22 @@ export function ReviewCard({
                 : interpolate(t.payFee, { amount: pay.paid, rest: pay.rest ?? "" })}
           </p>
         )}
-        <div className="flex flex-wrap items-center gap-3">
-          {canApprove && (
-            <button type="button" onClick={() => setAskApprove(true)} disabled={approving || approved} className={`${btn.base} ${btn.md} bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60`}>
-              <CheckIcon size={14} /> {approving ? t.approving : t.approve}
-            </button>
-          )}
+        {cpPendingQuote && (
+          <OnRequestSecurityBanner requestId={requestId} canEdit={canApprove} cancelLabel={t.cancel} />
+        )}
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            {canApprove && (
+              <button
+                type="button"
+                onClick={() => setAskApprove(true)}
+                disabled={approving || approved || cpPendingQuote}
+                title={cpPendingQuote ? UNLOCK_APPROVAL_SUBTEXT : undefined}
+                className={`${btn.base} ${btn.md} bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                <CheckIcon size={14} /> {approving ? t.approving : t.approve}
+              </button>
+            )}
           {!discussing && (
             <button type="button" onClick={() => setDiscussing(true)} disabled={approved} className={`${btn.base} ${btn.secondary} ${btn.md}`}>
               {t.discuss}
@@ -147,12 +160,16 @@ export function ReviewCard({
           )}
           <span aria-live="polite" className="text-[13px]">
             {declined.ok && <span className="text-zinc-700">{t.declined}</span>}
-            {approved && (
-              <span className="inline-flex items-center gap-1.5 text-emerald-700">
-                <CheckIcon size={14} /> {t.approved}
-              </span>
-            )}
-          </span>
+              {approved && (
+                <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                  <CheckIcon size={14} /> {t.approved}
+                </span>
+              )}
+            </span>
+          </div>
+          {cpPendingQuote && canApprove && (
+            <p className="m-0 text-xs font-medium text-amber-800">{UNLOCK_APPROVAL_SUBTEXT}</p>
+          )}
         </div>
         {askApprove && !approved && (
           <div className="flex flex-col gap-3 rounded-lg bg-emerald-50/70 p-4 ring-1 ring-inset ring-emerald-200" role="dialog" aria-modal="true" aria-labelledby="approve-title">

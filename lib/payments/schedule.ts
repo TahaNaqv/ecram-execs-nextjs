@@ -104,7 +104,7 @@ export function checkoutSettlement(
   pickupAt: string | null | undefined,
   today: string,
   totalCents: number,
-  price: Pick<Price, "fee" | "feeVat"> | null | undefined,
+  price: Pick<Price, "fee" | "feeVat" | "onRequest"> | null | undefined,
 ): CheckoutSettlement | null {
   const schedule = launchSchedule(pickupAt, today, totalCents, price);
   if (!schedule.plan || totalCents <= 0) return null;
@@ -165,9 +165,9 @@ export function launchSchedule(
   pickupAt: string | null | undefined,
   today: string,
   totalCents: number,
-  price: Pick<Price, "fee" | "feeVat"> | null | undefined,
+  price: Pick<Price, "fee" | "feeVat" | "onRequest"> | null | undefined,
 ): LaunchSchedule {
-  const plan = planFor(pickupAt, today);
+  const plan = price?.onRequest ? null : planFor(pickupAt, today);
   if (!plan) {
     return { plan: null, autoConfirmed: false, requiresManualApproval: true, upfrontCents: 0, scheduledBalanceCents: 0, scheduledBalanceDate: null };
   }

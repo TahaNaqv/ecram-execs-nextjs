@@ -263,6 +263,44 @@ export async function GET(request: NextRequest) {
         }).format(payment.paidAt)
       : "—";
 
+    const [{ extraName }, { receiptLineItems }] = await Promise.all([
+      import("@/lib/pricing/extras"),
+      import("@/lib/pricing/receipt-lines"),
+    ]);
+    const dict = await getDictionary(isDutch ? "nl" : "en");
+    const rateItems =
+      booking.priceEstimate
+        ? receiptLineItems(
+            booking.priceEstimate,
+            {
+              receiptRides: dict.booking.receiptRides,
+              receiptKm: dict.booking.receiptKm,
+              priceServiceFee: dict.booking.priceServiceFee,
+              priceVat: dict.booking.priceVat,
+              priceVatHigh: dict.booking.priceVatHigh,
+              priceFeeVat: dict.booking.priceFeeVat,
+            },
+            (booking.priceEstimate.extras ?? []).map((line) => extraName(dict.addOns, line)),
+          )
+        : null;
+    const rateLinesHtml = rateItems
+      ? rateItems
+          .map((item) => {
+            const displayLabel = item.section
+              ? `${item.section} — ${item.label}${item.detail ? ` (${item.detail})` : ""}`
+              : item.label;
+            const val = item.onRequest
+              ? (dict.addOns.closeProtectionOnRequest ?? "On Request")
+              : item.fromRate
+                ? `${dict.addOns.closeProtectionFromPrefix ?? "From"} ${formatEuro((item.cents / 100).toFixed(2))}`
+                : item.vatCents != null
+                  ? `${formatEuro((item.cents / 100).toFixed(2))} (+ 21% VAT)`
+                  : formatEuro((item.cents / 100).toFixed(2));
+            return `<tr><td>${esc(displayLabel)}</td><td class="num">${esc(val)}</td></tr>`;
+          })
+          .join("")
+      : "";
+
     const chargeLinesHtml = charges
       .map((c) => {
         const split = vatSplit(c.amountCents, c.vatBasisPoints);
@@ -333,6 +371,7 @@ export async function GET(request: NextRequest) {
           <td>Booking payment (${esc(payment.purpose)}) · ${esc(booking.collection ?? "Amsterdam")}${booking.destination ? ` → ${esc(booking.destination)}` : ""}</td>
           <td class="num">${esc(paidEuros)}</td>
         </tr>
+        ${rateLinesHtml}
         ${chargeLinesHtml}
         <tr class="total">
           <td>Total paid</td>

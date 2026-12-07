@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type { Locale } from "@/lib/i18n/config";
 import { formatPickup } from "@/lib/corporate/format";
 import { convoyTitle, vehicleByKey } from "@/lib/fleet/vehicles";
-import { extraName, type ExtraNames } from "@/lib/pricing/extras";
+import { extraLineDisplayLabel, type ExtraNames } from "@/lib/pricing/extras";
+import { closeProtectionHoursLabel, isCloseProtectionTier } from "@/lib/pricing/close-protection";
 import { bookingTotalEuros, centsOf, SERVICE_FEE_VAT_RATE, VAT_RATE, type Price } from "@/lib/pricing/rates";
 import { serviceLabel } from "@/lib/quotes/constants";
 import { vatOf } from "@/lib/admin/financials-vat";
@@ -91,7 +92,11 @@ function snapshotLines(p: Price, r: InvoiceBooking, labels: InvoiceLabels): Invo
     // An add-on at a rate the invoice does not know cannot be booked right: the amount is split by rate instead
     if (line.vatRate !== VAT_RATE && line.vatRate !== SERVICE_FEE_VAT_RATE) return null;
     const rate: Rate = line.vatRate === VAT_RATE ? "low" : "high";
-    lines.push({ description: `${line.count} × ${extraName(labels.addOns, line)}`, cents: amount + vat, rate, ledger: "extras" });
+    const baseDesc = extraLineDisplayLabel(labels.addOns, line);
+    const description = isCloseProtectionTier(line.key)
+      ? `Private Security Services · ${baseDesc} (${closeProtectionHoursLabel(line.key)})`
+      : baseDesc;
+    lines.push({ description, cents: amount + vat, rate, ledger: "extras" });
   }
   // A price stored before 4 Nov 2026 has no VAT on the fee; its total did not include any either, so the sum still holds
   lines.push({ description: words.fee, cents: fee + (centsOf(p.feeVat) ?? 0), rate: "high", ledger: "extras" });

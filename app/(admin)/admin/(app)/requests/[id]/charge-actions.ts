@@ -1,10 +1,16 @@
 "use server";
 
 import { refresh, revalidatePath } from "next/cache";
+import { eq } from "drizzle-orm";
 import { can } from "@/lib/admin/access";
 import { addCloseProtection, cancelCharge, type AddResult } from "@/lib/admin/charges";
 import { requireAdmin } from "@/lib/auth/session";
+import { db, schema } from "@/lib/db";
+import { mollieConfigured } from "@/lib/mollie/config";
 import { CLOSE_PROTECTION_VAT_BP, withVat } from "@/lib/payments/charges";
+import { amsterdamDay, planFor } from "@/lib/payments/schedule";
+import { closeProtectionVatCents } from "@/lib/pricing/close-protection";
+import { applyCustomCloseProtectionRate } from "@/lib/pricing/rates";
 
 const UUID = /^[0-9a-f-]{36}$/i;
 
@@ -44,4 +50,64 @@ export async function cancelChargeAction(formData: FormData): Promise<{ ok: true
     refresh();
   }
   return result;
+}
+
+/**
+ * Sets the custom security fare (excl. 21% VAT) on an "On Request" 24-Hour Close Protection booking,
+ * recalculating total + VAT so the booking unlocks for approval & payment links.
+ */
+export async function setCustomCloseProtectionQuoteAction(
+  formData: FormData,
+): Promise<{ ok: true; totalEuros: string } | { error: string }> {
+  const admin = await requireAdmin();
+  if (!can(admin.role, admin.permissions, "approve")) {
+    return { error: "Only staff who can approve bookings can set custom security rates." };
+  }
+  const requestId = String(formData.get("requestId") ?? "");
+  if (!UUID.test(requestId)) return { error: "This booking could not be found." };
+  const text = String(formData.get("amount") ?? "").trim().replace(/\s/g, "").replace(",", ".");
+  if (!/^\d{1,6}(\.\d{1,2})?$/.test(text)) {
+    return { error: "Enter the custom security rate in euros, excluding VAT (for example 1800 or 1800.00)." };
+  }
+  const netCents = Math.round(Number(text) * 100);
+  if (netCents < 100 || netCents > 10_000_000) {
+    return { error: "Enter an amount from €1 to €100,000, excluding VAT." };
+  }
+
+  const [before] = await db
+    .select()
+    .from(schema.quoteRequests)
+    .where(eq(schema.quoteRequests.id, requestId))
+    .limit(1);
+  if (!before) return { error: "This booking could not be found." };
+
+  const updatedPrice = before.priceEstimate ? applyCustomCloseProtectionRate(before.priceEstimate, netCents) : null;
+  const grossCents = updatedPrice ? updatedPrice.total : netCents + closeProtectionVatCents(netCents);
+  const newQuotedAmount = (grossCents / 100).toFixed(2);
+  const paymentPlan = before.paymentPlan ?? (mollieConfigured() ? planFor(before.pickupAt, amsterdamDay()) : null);
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(schema.quoteRequests)
+      .set({
+        priceEstimate: updatedPrice,
+        quotedAmount: newQuotedAmount,
+        closeProtection: true,
+        paymentPlan,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.quoteRequests.id, requestId));
+    await tx.insert(schema.requestEvents).values({
+      requestId,
+      adminId: admin.id,
+      event: "changes",
+      params: { changes: [{ kind: "quote", from: before.quotedAmount, to: newQuotedAmount }] },
+    });
+  });
+
+  revalidatePath("/admin");
+  revalidatePath("/admin/requests");
+  revalidatePath(`/admin/requests/${requestId}`);
+  refresh();
+  return { ok: true, totalEuros: newQuotedAmount };
 }

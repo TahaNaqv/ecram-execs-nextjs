@@ -11,7 +11,7 @@ import { db, schema } from "@/lib/db";
 import { allocationFor, carsTowTrailer, fleetPicks, normalizeVehicleKey } from "@/lib/fleet/vehicles";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { priceForRequest } from "@/lib/pricing/quote";
-import { storedQuoteEuros } from "@/lib/pricing/rates";
+import { applyCustomCloseProtectionRate, storedQuoteEuros, type Price } from "@/lib/pricing/rates";
 import { hasTrailer, TRAILER_KEY } from "@/lib/pricing/extras";
 
 export type CarsState = { ok?: boolean; error?: string };
@@ -20,6 +20,24 @@ const q = schema.quoteRequests;
 
 /** A booking's cars as one comparable line: "audi:2|range_rover:1", in fleet order. */
 const carsKey = (cars: readonly { key: string; count: number }[]) => cars.map((c) => `${c.key}:${c.count}`).join("|");
+
+function preserveCloseProtectionOnReprice(before: { priceEstimate?: Price | null }, next: Price | null): Price | null {
+  if (!next) return null;
+  const prev = before.priceEstimate;
+  if (!prev) return next;
+  let result = next;
+  if (prev.purpose) result = { ...result, purpose: prev.purpose };
+  if (typeof prev.customSecurityCents === "number" && prev.customSecurityCents > 0) {
+    result = applyCustomCloseProtectionRate(result, prev.customSecurityCents, {
+      tier: prev.closeProtectionTier,
+      label: prev.closeProtectionLabel,
+      closeProtection: prev.closeProtection,
+    });
+  } else if (prev.closeProtectionLabel) {
+    result = { ...result, closeProtectionLabel: prev.closeProtectionLabel };
+  }
+  return result;
+}
 
 /**
  * The booking manager changes a booking's cars while reviewing it (the client, 8 Nov 2026): "we can't give you five VLEs,
@@ -53,8 +71,11 @@ export async function updateCars(_prev: CarsState, formData: FormData): Promise<
   const fleet = allocationFor({ passengers: before.passengers, vehicle: cars[0].key, vehicles: cars });
   // Priced outside the transaction (the drive time may be looked up), at the rates the booking was made at
   const segment = before.priceEstimate?.segment ?? (before.corporateContactId ? "corporate" : "public");
-  const price = await priceForRequest({ ...before, vehicle: fleet.vehicle ?? null, vehicles: fleet.vehicles }, segment);
-  if (price && before.priceEstimate?.purpose) price.purpose = before.priceEstimate.purpose;
+  const rawPrice = await priceForRequest(
+    { ...before, vehicle: fleet.vehicle ?? null, vehicles: fleet.vehicles, closeProtectionTier: before.priceEstimate?.closeProtectionTier },
+    segment,
+  );
+  const price = preserveCloseProtectionOnReprice(before, rawPrice);
   // The rate card's own total follows the new price (with any close protection added on top); a typed total is kept
   const quotedAmount = repricedAmount({ quotedAmount: before.quotedAmount, snapshotEuros: storedQuoteEuros(before.priceEstimate) }, storedQuoteEuros(price), await balanceChargesCents(before.id));
 
@@ -95,8 +116,11 @@ export async function removeTrailer(_prev: CarsState, formData: FormData): Promi
 
   const extras = (before.extras ?? []).filter((e) => e.key !== TRAILER_KEY);
   const segment = before.priceEstimate?.segment ?? (before.corporateContactId ? "corporate" : "public");
-  const price = await priceForRequest({ ...before, extras }, segment);
-  if (price && before.priceEstimate?.purpose) price.purpose = before.priceEstimate.purpose;
+  const rawPrice = await priceForRequest(
+    { ...before, extras, closeProtectionTier: before.priceEstimate?.closeProtectionTier },
+    segment,
+  );
+  const price = preserveCloseProtectionOnReprice(before, rawPrice);
   // The rate card's own total follows the new price (with any close protection added on top); a typed total is kept
   const quotedAmount = repricedAmount({ quotedAmount: before.quotedAmount, snapshotEuros: storedQuoteEuros(before.priceEstimate) }, storedQuoteEuros(price), await balanceChargesCents(before.id));
 

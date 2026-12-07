@@ -10,7 +10,8 @@ import { convoyTitle, vehicleByKey } from "@/lib/fleet/vehicles";
 import { currentLocale, getDict, getDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath } from "@/lib/i18n/pathnames";
-import { bookingTotalEuros, formatCents, formatCentsEn } from "@/lib/pricing/rates";
+import { bookingTotalEuros, formatCents, formatCentsEn, storedQuoteEuros } from "@/lib/pricing/rates";
+import { closeProtectionLineLabel, normalizeCloseProtectionTier } from "@/lib/pricing/close-protection";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { getGuestBooking, guestMessages } from "@/lib/quotes/guest";
 import { customerInvoices, payable } from "@/lib/moneybird/customer";
@@ -98,11 +99,20 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
   const cars = convoyTitle(booking) ?? vehicleByKey(booking.vehicle)?.name ?? (booking.vehicle === "advise" ? d.quoteForm.vehicleAdvise : booking.vehicle);
   // The amount the booking manager set wins over the rate card's, as in the emails (bookingTotalEuros)
   const total = bookingTotalEuros(booking);
-  const price = booking.quotedAmount && total
-    ? formatCents(Math.round(Number(total) * 100), locale)
-    : booking.priceEstimate
-      ? `${booking.priceEstimate.exact ? "" : `${d.booking.priceFromWord} `}${formatCents(booking.priceEstimate.total, locale)}`
-      : null;
+  const rateTotal = storedQuoteEuros(booking.priceEstimate);
+  const fromWord =
+    booking.priceEstimate && !booking.priceEstimate.exact && (!booking.quotedAmount || Number(booking.quotedAmount) === Number(rateTotal))
+      ? `${d.booking.priceFromWord} `
+      : "";
+  const price = total
+    ? `${fromWord}${formatCents(Math.round(Number(total) * 100), locale)}`
+    : null;
+  const cpTier = normalizeCloseProtectionTier(booking.priceEstimate?.closeProtectionTier);
+  const cpFactValue = cpTier
+    ? `${closeProtectionLineLabel(cpTier, d.addOns)}${booking.priceEstimate?.onRequest ? ` (${d.booking.receiptManualStatus})` : ""}`
+    : booking.priceEstimate?.closeProtectionLabel
+      ? `${booking.priceEstimate.closeProtectionLabel}${booking.priceEstimate?.onRequest ? ` (${d.booking.receiptManualStatus})` : ""}`
+      : "";
   const routeLine = await savedRouteLine(
     booking,
     {
@@ -120,6 +130,10 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
     { label: t.labelRoute, value: route.join("\n") },
     { label: d.booking.reviewDistance, value: routeLine },
     { label: t.labelCars, value: cars ?? "" },
+    {
+      label: cp.cpLabel,
+      value: cpFactValue,
+    },
     { label: t.labelPrice, value: price ?? "" },
     ...activeCharges.map((charge) => ({
       label: cp.cpLabel,

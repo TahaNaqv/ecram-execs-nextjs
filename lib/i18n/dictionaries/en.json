@@ -2925,7 +2925,19 @@
     "flowersNote": "A fresh seasonal bouquet, ready in the car. Vase not included.",
     "newspapersNote": "Today's Financial Times and Het Financieele Dagblad.",
     "trailer": "Luggage Trailer (Debon Roadster 255)",
-    "trailerNote": "Up to 15 check-in suitcases, plus garment bags or cabin cases. All black, fully enclosed and lockable."
+    "trailerNote": "Up to 15 check-in suitcases, plus garment bags or cabin cases. All black, fully enclosed and lockable.",
+    "closeProtectionTitle": "Private Security / Close Protection Services",
+    "closeProtectionPrefix": "Private Security",
+    "closeProtectionNote": "Executive protection coordinated discreetly with your chauffeur schedule.",
+    "closeProtectionSelectLabel": "Close Protection package",
+    "closeProtectionNone": "None",
+    "closeProtectionFromPrefix": "From",
+    "closeProtectionOnRequest": "On Request",
+    "cp_8h_1officer": "One Close Protection Officer (8 Hours)",
+    "cp_12h_1officer": "One Close Protection Officer (12 Hours)",
+    "cp_24h_2officers": "Close Protection Officer (24 Hour Coverage)",
+    "cp_advance_risk": "Two Close Protection Officers (8 Hours)",
+    "cp_risk_assessment_addon": "Security Advance Planning & Risk Assessment"
   },
   "booking": {
     "pageTitle": "Book your chauffeur",
@@ -3236,7 +3248,9 @@
     "trailerHeading": "Need more room for luggage?",
     "carComingSoon": "Coming soon",
     "carExpected": "Expected {when}",
-    "carNotYetBookable": "Not available to book yet."
+    "carNotYetBookable": "Not available to book yet.",
+    "closeProtectionManualNote": "Manual confirmation required (On Request) — payment stays pending until our team confirms custom 24-hour Close Protection terms.",
+    "receiptManualStatus": "Manual confirmation required (pending payment)"
   },
   "guestBooking": {
     "metaTitle": "Your booking",

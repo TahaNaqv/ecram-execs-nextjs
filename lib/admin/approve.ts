@@ -9,6 +9,7 @@ import { routeHold } from "@/lib/fleet/route";
 import { syncBooking } from "@/lib/moneybird/sync";
 import { cancelOpenPayments, collectConfirmedCharge, flushPayments, revokeCard } from "@/lib/mollie/pay";
 import { storedQuoteEuros } from "@/lib/pricing/rates";
+import { CUSTOM_CLOSE_PROTECTION_ALERT, hasPendingOnRequestCloseProtection } from "@/lib/pricing/close-protection";
 import type { ActiveStatus } from "@/lib/quotes/constants";
 
 export type StatusChange =
@@ -50,6 +51,16 @@ export async function setBookingStatus(
   const [current] = await db.select().from(schema.quoteRequests).where(eq(schema.quoteRequests.id, id)).limit(1);
   if (!current) return { status: "missing" };
 
+  if (newStatus === "confirmed" || newStatus === "quoted") {
+    const activeCpCharges = await db
+      .select({ id: schema.bookingCharges.id })
+      .from(schema.bookingCharges)
+      .where(and(eq(schema.bookingCharges.requestId, id), eq(schema.bookingCharges.status, "active")));
+    if (hasPendingOnRequestCloseProtection(current, activeCpCharges.length)) {
+      return { status: "forbidden", error: CUSTOM_CLOSE_PROTECTION_ALERT };
+    }
+  }
+
   // Confirming also fixes how long the car is held: the route's length, asked for before the fleet lock is taken
   // (Google can be slow, and nobody else should wait on it). It is only ever an improvement on the estimate.
   const heldAlready = current.status === "confirmed" || current.status === "paid" || current.status === "completed";
@@ -61,19 +72,28 @@ export async function setBookingStatus(
     let length: number | null = null;
     let back: number | null = null;
     let basis = current;
-    if (newStatus === "confirmed") {
-      await lockFleet(tx);
-      // Read again under the lock: the car may have been changed, or the booking confirmed, meanwhile
+    if (newStatus === "confirmed" || newStatus === "quoted") {
+      if (newStatus === "confirmed") await lockFleet(tx);
+      // Read again: the car or close protection price may have changed meanwhile
       const [fresh] = await tx.select().from(schema.quoteRequests).where(eq(schema.quoteRequests.id, id)).limit(1);
       if (!fresh) return { missing: true } as const;
-      basis = fresh;
-      const alreadyHeld = fresh.status === "confirmed" || fresh.status === "paid" || fresh.status === "completed";
-      if (!alreadyHeld) {
-        length = fresh.blockMinutes ?? routed;
-        back = fresh.driveBackMinutes ?? hold?.driveBackMinutes ?? null;
+      const freshCharges = await tx
+        .select({ id: schema.bookingCharges.id })
+        .from(schema.bookingCharges)
+        .where(and(eq(schema.bookingCharges.requestId, id), eq(schema.bookingCharges.status, "active")));
+      if (hasPendingOnRequestCloseProtection(fresh, freshCharges.length)) {
+        return { forbidden: CUSTOM_CLOSE_PROTECTION_ALERT } as const;
       }
-      const clash = alreadyHeld ? null : await clashingReference(tx, { ...fresh, blockMinutes: length, driveBackMinutes: back });
-      if (clash) return { clash } as const;
+      basis = fresh;
+      if (newStatus === "confirmed") {
+        const alreadyHeld = fresh.status === "confirmed" || fresh.status === "paid" || fresh.status === "completed";
+        if (!alreadyHeld) {
+          length = fresh.blockMinutes ?? routed;
+          back = fresh.driveBackMinutes ?? hold?.driveBackMinutes ?? null;
+        }
+        const clash = alreadyHeld ? null : await clashingReference(tx, { ...fresh, blockMinutes: length, driveBackMinutes: back });
+        if (clash) return { clash } as const;
+      }
     }
     // Keep a final already stored on the row (the VAT-inclusive total, or one the team overrode); fill it from the
     // rate-card snapshot only when the row has none, so approving never reprices the booking
@@ -106,6 +126,7 @@ export async function setBookingStatus(
     return { updated: row } as const;
   });
   if ("clash" in result && result.clash) return { status: "clash", reference: result.clash };
+  if ("forbidden" in result && result.forbidden) return { status: "forbidden", error: result.forbidden };
   if (!("updated" in result) || !result.updated) return { status: "missing" };
   const updated = result.updated;
 

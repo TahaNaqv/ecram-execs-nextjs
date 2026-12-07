@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { vehicleByKey, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import { carsToPrice, customKmFromOffered } from "@/lib/pricing/booking";
 import { formatCents, hasHighRateExtras, legSpansDays, lineDay, priceBooking, VAT_RATE, vatByRate, type DayKind, type Price, type RateOverrides, type Segment } from "@/lib/pricing/rates";
+import { isCloseProtectionTier, type CloseProtectionRateOverrides } from "@/lib/pricing/close-protection";
 import { extraName } from "@/lib/pricing/extras";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
@@ -30,6 +31,7 @@ export function tripPrice(
   minHours = 4,
   rateOverrides?: RateOverrides,
   offered?: readonly OfferedVehicle[],
+  closeProtectionRates?: CloseProtectionRateOverrides,
 ): (Price & { suggested: boolean }) | null {
   if (!trip.at) return null;
   const { cars, suggested } = carsToPrice({ vehicles: trip.cars, vehicle: trip.vehicle, passengers: trip.pax, luggage: trip.bags }, offered);
@@ -53,6 +55,8 @@ export function tripPrice(
     cars,
     suggested,
     extras: trip.extras,
+    closeProtection: trip.closeProtectionTier ?? null,
+    closeProtectionRates,
     rateOverrides,
     customRates,
     customKm: customKmFromOffered(offered),
@@ -101,18 +105,27 @@ export function PriceBreakdown({
   // VAT as an invoice groups it, each rate's lines together with a line between them (the client, 11 Nov 2026): the rides
   // and the flowers, then the 9% VAT; the other add-ons and the service fee, then the 21% VAT
   const vat = vatByRate(price);
-  const extra = (line: NonNullable<Price["extras"]>[number], divider = false) =>
-    row(
+  const extra = (line: NonNullable<Price["extras"]>[number], divider = false) => {
+    const isCp = isCloseProtectionTier(line.key);
+    const amountLabel = line.onRequest
+      ? names.closeProtectionOnRequest
+      : line.fromRate
+        ? `${names.closeProtectionFromPrefix} ${euro(line.amount)}`
+        : euro(line.amount);
+    return row(
       `extra-${line.key}`,
       <span className="flex flex-col">
         <span className="text-ink-950">{extraName(names, line)}</span>
-        {/* The trailer is billed by the hour over the rides: its hours, not a count and an item price */}
-        <span className="text-[12px]">{line.hours ? `${line.hours} h` : `${line.count} × ${euro(line.unit)}`}</span>
+        {!isCp && (
+          /* The trailer is billed by the hour over the rides: its hours, not a count and an item price */
+          <span className="text-[12px]">{line.hours ? `${line.hours} h` : `${line.count} × ${euro(line.unit)}`}</span>
+        )}
       </span>,
-      euro(line.amount),
+      amountLabel,
       false,
       divider,
     );
+  };
   const lowExtras = (price.extras ?? []).filter((line) => line.vatRate === VAT_RATE);
   const highExtras = (price.extras ?? []).filter((line) => line.vatRate !== VAT_RATE);
 
@@ -154,6 +167,11 @@ export function PriceBreakdown({
         {row("fee", t.priceServiceFee, euro(price.fee), false, highExtras.length === 0)}
         {vat.high ? row("feeVat", hasHighRateExtras(price) ? t.priceVatHigh : t.priceFeeVat, euro(vat.high)) : null}
         {row("total", t.priceTotal, price.exact ? euro(price.total) : interpolate(t.priceFrom, { price: euro(price.total) }), true)}
+        {price.onRequest ? (
+          <p className="mt-2 rounded-lg border border-amber-300/60 bg-amber-50 px-3 py-2 text-[12.5px] leading-[1.45] text-amber-950">
+            {t.closeProtectionManualNote}
+          </p>
+        ) : null}
       </dl>
     </div>
   );

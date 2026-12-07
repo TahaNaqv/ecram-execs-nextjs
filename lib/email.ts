@@ -98,7 +98,7 @@ export async function notifyNewQuote(q: QuoteRequest) {
     ["Vehicle class", q.vehicleClass && (bespokeLabels.vehicleClasses as Record<string, string>)[q.vehicleClass]],
     ["Vehicle", q.vehicle && (vehicleByKey(q.vehicle)?.name ?? (q.vehicle === "advise" ? "Advise me" : q.vehicle))],
     ["Add-ons (ready in the car)", extrasLine(addOns, q.extras)],
-    ["Close protection", q.closeProtection ? "Requested — the team arranges it and follows up in private" : null],
+    ["Close protection", q.closeProtection ? (q.priceEstimate?.closeProtectionLabel || (q.priceEstimate?.closeProtectionTier ? extrasLine(addOns, null, q.priceEstimate.closeProtectionTier) : null) || "Requested — the team arranges it and follows up in private") : null],
     ["Itinerary & instructions", q.itinerary],
     ["Preferred contact", q.contactPreference && ({ whatsapp: "WhatsApp", email: "Email" }[q.contactPreference] ?? "Phone")],
     ["Name", q.name],
@@ -1064,7 +1064,7 @@ function destinationRows(q: QuoteRequest, t: EmailCopy, row: Row) {
 
 /** The booking flow's optional details, each only when given. */
 function extraRows(q: QuoteRequest, t: EmailCopy, row: Row, addOns: ExtraNames) {
-  const extras = extrasLine(addOns, q.extras);
+  const extras = extrasLine(addOns, q.extras, q.priceEstimate?.closeProtectionTier);
   return [
     q.returnAt ? row(t.fieldReturn, q.returnAt.slice(0, 16).replace("T", " ")) : "",
     q.flightNumber ? row(t.fieldFlight, q.flightNumber) : "",
