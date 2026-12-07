@@ -49,6 +49,12 @@ export type OfferedVehicle = {
   rates?: { weekday: number; saturday: number; sunday: number } | null;
   /** Corporate hourly rate in euro cents (excl. 9% VAT). */
   corporateRates?: { weekday: number; saturday: number; sunday: number } | null;
+  /** Included kilometres per booked hour (whole km). Null when non-applicable (e.g. luggage trailer). */
+  includedKmPerHour?: number | null;
+  /** Corporate extra-kilometre rate in euro cents per km. */
+  corporateRatePerKm?: number | null;
+  /** Public extra-kilometre rate in euro cents per km. */
+  publicRatePerKm?: number | null;
   /** Shown but not bookable yet: when it is expected ("Q2 2027"), as the team set it (lib/fleet/catalog.ts comingSoon) */
   expected?: string | null;
 };
@@ -359,9 +365,24 @@ const ID_ALIASES: Record<string, VehicleKey> = {
   hongqi_ehs9: "hongqi_e_hs9",
   hongqi_e_hs9: "hongqi_e_hs9",
   mercedes_benz_esprinter_420_rwd_pro: "mercedes_esprinter",
+  mercedes_benz_e_sprinter: "mercedes_esprinter",
+  mercedes_e_sprinter: "mercedes_esprinter",
   mercedes_esprinter_420: "mercedes_esprinter",
   esprinter: "mercedes_esprinter",
 };
+
+export function isTrailerKey(key: string | null | undefined): boolean {
+  if (!key) return false;
+  const s = slug(key);
+  return s === "trailer" || s === "luggage_trailer" || s.startsWith("luggage_trailer_") || s.endsWith("_luggage_trailer");
+}
+
+export function isTrailerVehicle(
+  row: { id?: string | null; modelKey?: string | null; name?: string | null } | null | undefined,
+): boolean {
+  if (!row) return false;
+  return isTrailerKey(row.modelKey) || isTrailerKey(row.id) || isTrailerKey(row.name);
+}
 
 export function normalizeVehicleKey(key: string | null | undefined): VehicleKey | undefined {
   if (!key) return undefined;

@@ -1,39 +1,36 @@
 "use server";
 
 import { db } from "@/lib/db";
-import { appSettings, quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
+import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
+import { quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { heldKeys } from "@/lib/fleet/held";
-import { normalizeVehicleKey, UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
+import { isTrailerKey, isTrailerVehicle, normalizeVehicleKey, UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
-import { revalidatePath, revalidateTag } from "next/cache";
+import { revalidatePath } from "next/cache";
+import { refresh } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
-import { FLEET_CACHE_TAG } from "@/lib/fleet/catalog";
+import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
-import { LOCALES } from "@/lib/i18n/config";
-import { localizedPath } from "@/lib/i18n/pathnames";
 import {
   applyOverallRateAdjustment,
-  RATE_OVERRIDES_KEY,
-  setRateOverrides,
   type DayKind,
-  type RateOverrides,
   type Segment,
 } from "@/lib/pricing/rates";
+import {
+  applyVehicleKmPatch,
+  applyVehicleRatePatch,
+  persistVehicleKmOverrides,
+  publishFleetRevalidation,
+  readStoredRateOverrides,
+  writeStoredRateOverrides,
+  type KmRatePatch,
+} from "@/lib/admin/vehicle-rates";
 
 const REGISTERABLE_MODEL_KEYS = new Set<string>([...VEHICLE_KEYS, ...UPCOMING.map((car) => car.key)]);
 
 function publishFleetChange() {
-  revalidatePath("/[locale]/admin", "layout");
-  revalidatePath("/[locale]/book", "page");
-  revalidatePath("/admin/vehicles");
-  revalidatePath("/admin");
-  revalidateTag(FLEET_CACHE_TAG, "max");
-  for (const locale of LOCALES) {
-    revalidatePath(localizedPath("/fleet", locale), "page");
-    revalidatePath(localizedPath("/book", locale), "page");
-    revalidatePath(localizedPath("/corporate-partner/account/new-booking", locale), "page");
-  }
+  publishFleetRevalidation(true);
 }
 
 function optionalText(formData: FormData, key: string): string | null {
@@ -92,57 +89,6 @@ function imageFiles(formData: FormData): File[] {
   return formData.getAll("images").filter((value): value is File => value instanceof File);
 }
 
-async function readStoredRateOverrides(): Promise<RateOverrides> {
-  const [row] = await db
-    .select({ value: appSettings.value })
-    .from(appSettings)
-    .where(eq(appSettings.key, RATE_OVERRIDES_KEY))
-    .limit(1);
-  if (!row?.value || typeof row.value !== "object") return {};
-  return structuredClone(row.value as RateOverrides);
-}
-
-async function writeStoredRateOverrides(adminId: string, overrides: RateOverrides): Promise<void> {
-  await db
-    .insert(appSettings)
-    .values({ key: RATE_OVERRIDES_KEY, value: overrides, updatedBy: adminId })
-    .onConflictDoUpdate({
-      target: appSettings.key,
-      set: { value: overrides, updatedBy: adminId, updatedAt: sql`now()` },
-    });
-  setRateOverrides(overrides);
-}
-
-function applyVehicleRatePatch(
-  overrides: RateOverrides,
-  vehicleKey: string,
-  segment: Segment,
-  patch: Partial<Record<DayKind, number | null>>,
-): void {
-  const existingSeg = { ...(overrides[vehicleKey]?.[segment] ?? {}) };
-  for (const day of ["weekday", "saturday", "sunday"] as const) {
-    if (!(day in patch)) continue;
-    const val = patch[day];
-    if (val == null) {
-      delete existingSeg[day];
-    } else {
-      existingSeg[day] = val;
-    }
-  }
-  const nextSeg = Object.keys(existingSeg).length > 0 ? existingSeg : undefined;
-  const nextVehicle: Partial<Record<Segment, Partial<Record<DayKind, number>>>> = {
-    ...(overrides[vehicleKey] ?? {}),
-  };
-  if (nextSeg) nextVehicle[segment] = nextSeg;
-  else delete nextVehicle[segment];
-
-  if (Object.keys(nextVehicle).length > 0) {
-    overrides[vehicleKey] = nextVehicle;
-  } else {
-    delete overrides[vehicleKey];
-  }
-}
-
 export async function addVehicle(formData: FormData): Promise<{ ok: boolean; error?: string }> {
   const admin = await requireArea("/admin/vehicles");
 
@@ -162,6 +108,14 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const modelText = optionalText(formData, "modelKey");
   const modelKey = modelText && REGISTERABLE_MODEL_KEYS.has(modelText) ? modelText : null;
   if (modelText && !modelKey) return { ok: false, error: "model" };
+  const trailer = isTrailerVehicle({ id: existingId, modelKey, name });
+  const rawAllowance = optionalText(formData, "includedKmPerHour");
+  const includedKmPerHour = trailer || rawAllowance === "—" ? null : optionalInt(formData, "includedKmPerHour", 0, 10000);
+  const rawCorpKm = optionalText(formData, "corporateRatePerKm");
+  const rawPubKm = optionalText(formData, "publicRatePerKm");
+  const corporateRatePerKm = rawCorpKm === "—" ? null : optionalCents(formData, "corporateRatePerKm");
+  const publicRatePerKm = rawPubKm === "—" ? null : optionalCents(formData, "publicRatePerKm");
+
   const evRangeKm = optionalInt(formData, "evRangeKm", 0, 2000);
   if (optionalText(formData, "evRangeKm") && evRangeKm == null) return { ok: false, error: "range" };
   if (optionalText(formData, "seats") && seats == null) return { ok: false, error: "seats" };
@@ -172,6 +126,9 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   if (optionalText(formData, "corpRateWeekday") && corpRateWeekday == null) return { ok: false, error: "rate" };
   if (optionalText(formData, "corpRateSaturday") && corpRateSaturday == null) return { ok: false, error: "rate" };
   if (optionalText(formData, "corpRateSunday") && corpRateSunday == null) return { ok: false, error: "rate" };
+  if (!trailer && rawAllowance && rawAllowance !== "—" && includedKmPerHour == null) return { ok: false, error: "kmAllowance" };
+  if (rawCorpKm && rawCorpKm !== "—" && corporateRatePerKm == null) return { ok: false, error: "kmRate" };
+  if (rawPubKm && rawPubKm !== "—" && publicRatePerKm == null) return { ok: false, error: "kmRate" };
 
   const today = amsterdamToday();
   const before = existingId
@@ -217,9 +174,12 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     corpRateWeekday != null ||
     corpRateSaturday != null ||
     corpRateSunday != null ||
+    includedKmPerHour != null ||
+    corporateRatePerKm != null ||
+    publicRatePerKm != null ||
     modelKey != null;
 
-  const catalog = {
+  const baseCatalog = {
     name,
     licensePlate: optionalText(formData, "licensePlate"),
     color: optionalText(formData, "color"),
@@ -237,17 +197,33 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     ...(saved.urls.length > 0 ? { images: saved.urls } : {}),
   };
 
-  try {
+  const catalog = {
+    ...baseCatalog,
+    includedKmPerHour,
+    corporateRatePerKm,
+    publicRatePerKm,
+  };
+
+  const writeVehicleRow = async (rowValues: typeof baseCatalog) => {
     if (existingId) {
       await db.transaction(async (tx) => {
-        await tx.update(vehicles).set(catalog).where(eq(vehicles.id, existingId));
+        await tx.update(vehicles).set(rowValues).where(eq(vehicles.id, existingId));
         if (modelKey && modelKey !== existingId) await rekeyBookings(tx, existingId, modelKey);
       });
     } else {
-      await db.insert(vehicles).values({ id, status: modelKey ? "available" : "unavailable", ...catalog });
+      await db.insert(vehicles).values({ id, status: modelKey ? "available" : "unavailable", ...rowValues });
+    }
+  };
+
+  try {
+    try {
+      await writeVehicleRow(catalog);
+    } catch (error) {
+      if (!isMissingColumnError(error)) throw error;
+      await writeVehicleRow(baseCatalog);
     }
 
-    const rateTargetKey = normalizeVehicleKey(modelKey ?? id) ?? id;
+    const rateTargetKey = trailer ? "trailer" : (normalizeVehicleKey(modelKey ?? id) ?? id);
     const overrides = await readStoredRateOverrides();
     applyVehicleRatePatch(overrides, rateTargetKey, "public", {
       weekday: rateWeekday,
@@ -259,6 +235,11 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
       saturday: corpRateSaturday,
       sunday: corpRateSunday,
     });
+    applyVehicleKmPatch(overrides, rateTargetKey, {
+      includedKmPerHour,
+      corporateRatePerKm,
+      publicRatePerKm,
+    });
     await writeStoredRateOverrides(admin.id, overrides);
   } catch (error) {
     console.error("Error saving vehicle:", error);
@@ -268,6 +249,49 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
 
   publishFleetChange();
   return { ok: true };
+}
+
+export async function saveKmRateCard(formData: FormData): Promise<{ ok?: boolean; error?: string }> {
+  const admin = await requireArea("/admin/vehicles");
+  const t = (await adminDictionary()).admin.vehicles;
+  const keys = formData
+    .getAll("key")
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+  if (keys.length === 0) return { error: t.formError };
+
+  const patches: KmRatePatch[] = [];
+  for (const key of keys) {
+    const trailer = isTrailerKey(key);
+    const rawAllowance = optionalText(formData, `includedKmPerHour:${key}`);
+    const includedKmPerHour =
+      trailer || rawAllowance === "—" ? null : optionalInt(formData, `includedKmPerHour:${key}`, 0, 10000);
+    if (!trailer && rawAllowance && rawAllowance !== "—" && includedKmPerHour == null) {
+      return { error: t.kmAllowanceInvalid };
+    }
+
+    const rawCorp = optionalText(formData, `corporateRatePerKm:${key}`);
+    const corporateRatePerKm = rawCorp === "—" ? null : optionalCents(formData, `corporateRatePerKm:${key}`);
+    if (rawCorp && rawCorp !== "—" && corporateRatePerKm == null) {
+      return { error: t.kmRateInvalid };
+    }
+
+    const rawPub = optionalText(formData, `publicRatePerKm:${key}`);
+    const publicRatePerKm = rawPub === "—" ? null : optionalCents(formData, `publicRatePerKm:${key}`);
+    if (rawPub && rawPub !== "—" && publicRatePerKm == null) {
+      return { error: t.kmRateInvalid };
+    }
+
+    patches.push({ key, includedKmPerHour, corporateRatePerKm, publicRatePerKm });
+  }
+
+  try {
+    await persistVehicleKmOverrides(admin.id, patches, { fromServerAction: true });
+    refresh();
+    return { ok: true };
+  } catch (error) {
+    console.error("Error saving km rate card:", error);
+    return { error: t.formError };
+  }
 }
 
 export async function adjustOverallPricing(formData: FormData): Promise<{ ok: boolean; error?: string }> {

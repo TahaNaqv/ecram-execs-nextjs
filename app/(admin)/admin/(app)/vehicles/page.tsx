@@ -4,12 +4,13 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { FleetComplianceSentinel } from "./compliance-sentinel";
-import { getAllVehicles, getFleetUsage, getUpcomingServices } from "@/lib/admin/live-queries";
+import { getAllVehicles, getFleetUsage, getKmRateCardRows, getUpcomingServices } from "@/lib/admin/live-queries";
 import { formatStamp } from "@/lib/corporate/format";
 import { fleetBaseSetting } from "@/lib/fleet/base-store";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { FleetBaseCard } from "./base-card";
 import { ComingSoonCard } from "./coming-soon-card";
+import { KmRateCard } from "./km-rate-card";
 import { catalogSoonModels, comingSoon, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
 
 
@@ -35,7 +36,14 @@ async function VehiclesContent() {
     description:
       "Manage luxury electric vehicle inventory, ILT compliance telemetry, and automated driver credential blocks.",
   };
-  const [vehicles, base, usage, services, soon] = await Promise.all([getAllVehicles(), fleetBaseSetting(), getFleetUsage(), getUpcomingServices(), comingSoon()]);
+  const [vehicles, base, usage, services, soon, kmRows] = await Promise.all([
+    getAllVehicles(),
+    fleetBaseSetting(),
+    getFleetUsage(),
+    getUpcomingServices(),
+    comingSoon(),
+    getKmRateCardRows(),
+  ]);
   const saved = base.updatedAt
     ? interpolate(base.updatedBy ? admin.vehicles.baseSavedBy : admin.vehicles.baseSavedAt, { name: base.updatedBy ?? "", when: formatStamp(base.updatedAt, me.locale) })
     : null;
@@ -43,9 +51,10 @@ async function VehiclesContent() {
   return (
     <div className="p-6 md:p-8 w-full space-y-8">
       <h1 className="text-2xl font-semibold tracking-tight text-zinc-950">{t.title}</h1>
-      <FleetBaseCard key={`${base.base?.address ?? ""}|${base.base?.placeId ?? ""}`} base={base.base} saved={saved} locale={me.locale} copy={admin.vehicles} />
+
       {/* Keyed on what is saved: after Save the form is rebuilt from the stored values (a form action resets its inputs) */}
       <ComingSoonCard key={JSON.stringify(soon)} models={catalogSoonModels(soon)} max={MAX_EXPECTED_LENGTH} copy={admin.vehicles} />
+      
       <FleetComplianceSentinel
         vehicles={vehicles}
         services={services}

@@ -1,4 +1,21 @@
 import { FLEET, fitConvoy, fleetPicks, normalizeVehicleKey, suggestVehicle, type OfferedVehicle } from "../fleet/vehicles.ts";
+import type { CustomKmRates } from "./rates.ts";
+
+/** Extract per-vehicle km allowance and €/km overrides from the offered fleet list for `priceBooking`. */
+export function customKmFromOffered(offered?: readonly OfferedVehicle[]): CustomKmRates | undefined {
+  if (!offered || offered.length === 0) return undefined;
+  const km: CustomKmRates = {};
+  for (const car of offered) {
+    if (car.includedKmPerHour !== undefined || car.corporateRatePerKm !== undefined || car.publicRatePerKm !== undefined) {
+      km[car.key] = {
+        ...(car.includedKmPerHour !== undefined ? { includedKmPerHour: car.includedKmPerHour } : {}),
+        ...(car.corporateRatePerKm !== undefined ? { corporateRatePerKm: car.corporateRatePerKm } : {}),
+        ...(car.publicRatePerKm !== undefined ? { publicRatePerKm: car.publicRatePerKm } : {}),
+      };
+    }
+  }
+  return Object.keys(km).length > 0 ? km : undefined;
+}
 
 /**
  * The cars a booking is priced for: the ones the visitor chose, or, when they leave the choice to the team, the car (or

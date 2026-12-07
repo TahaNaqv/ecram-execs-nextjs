@@ -40,12 +40,14 @@ export async function publicRateCard(locale: Locale, minHours = MIN_HOURS, overr
       return [`${formatCents(rate, locale)} ${per} ${dayWord(day, locale)}`];
     });
     const inclusive = customerHourly(car.key, "public", "weekday") != null;
-    const km = kmPerHour(car.key);
+    const km = kmPerHour(car.key, activeOverrides);
+    const corpKm = formatCents(extraKmRate("corporate", car.key, activeOverrides), locale);
+    const pubKm = formatCents(extraKmRate("public", car.key, activeOverrides), locale);
     const allowance =
       inclusive && km != null
         ? locale === "nl"
-          ? ` ${km} km inbegrepen per uur. Extra kilometers: zakelijk ${formatCents(extraKmRate("corporate"), locale)}/km, particulier ${formatCents(extraKmRate("public"), locale)}/km.`
-          : ` ${km} km included per hour. Extra kilometres: corporate ${formatCents(extraKmRate("corporate"), locale)}/km, public ${formatCents(extraKmRate("public"), locale)}/km.`
+          ? ` ${km} km inbegrepen per uur. Extra kilometers: zakelijk ${corpKm}/km, particulier ${pubKm}/km.`
+          : ` ${km} km included per hour. Extra kilometres: corporate ${corpKm}/km, public ${pubKm}/km.`
         : "";
     const included = inclusive ? (locale === "nl" ? " Inclusief 9% btw." : " Including 9% VAT.") : "";
     return `${car.name}: ${parts.join(", ")}. ${minimum}${included}${allowance}`;
@@ -68,13 +70,15 @@ export async function namedCarRateReply(
     return rate === null ? "" : formatCents(rate, locale);
   };
   const inclusive = customerHourly(car.key, "public", "weekday") != null;
-  const km = kmPerHour(car.key);
+  const km = kmPerHour(car.key, activeOverrides);
+  const corpKm = formatCents(extraKmRate("corporate", car.key, activeOverrides), locale);
+  const pubKm = formatCents(extraKmRate("public", car.key, activeOverrides), locale);
   const floor = floorHours(minHours);
   const allowance =
     inclusive && km != null
       ? locale === "nl"
-        ? ` ${km} km inbegrepen per uur. Extra kilometers: zakelijk ${formatCents(extraKmRate("corporate"), locale)}/km, particulier ${formatCents(extraKmRate("public"), locale)}/km.`
-        : ` ${km} km included per hour. Extra kilometres: corporate ${formatCents(extraKmRate("corporate"), locale)}/km, public ${formatCents(extraKmRate("public"), locale)}/km.`
+        ? ` ${km} km inbegrepen per uur. Extra kilometers: zakelijk ${corpKm}/km, particulier ${pubKm}/km.`
+        : ` ${km} km included per hour. Extra kilometres: corporate ${corpKm}/km, public ${pubKm}/km.`
       : "";
   if (locale === "nl") {
     const vat = inclusive

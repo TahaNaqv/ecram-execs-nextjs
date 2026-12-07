@@ -182,6 +182,12 @@ export const vehicles = pgTable("vehicles", {
   rateWeekday: integer("rate_weekday"),
   rateSaturday: integer("rate_saturday"),
   rateSunday: integer("rate_sunday"),
+  /** Included kilometres per booked hour (whole km). Null falls back to the model default (or N/A for trailer). */
+  includedKmPerHour: integer("included_km_per_hour"),
+  /** Extra-kilometre rate for corporate bookings, in euro cents per km. Null falls back to the model default. */
+  corporateRatePerKm: integer("corporate_rate_per_km"),
+  /** Extra-kilometre rate for public bookings, in euro cents per km. Null falls back to the model default. */
+  publicRatePerKm: integer("public_rate_per_km"),
   /**
    * The printed model (lib/fleet/vehicles.ts VEHICLE_KEYS) chosen when the car was registered: it counts as one more car
    * of that model, priced by the model's rate card. Null for a car typed in by hand, priced by its own rates.
@@ -196,6 +202,8 @@ export const vehicles = pgTable("vehicles", {
 }, (t) => [
   check("vehicles_battery_range", sql`${t.batterySoC} between 0 and 100`),
   check("vehicles_status_known", sql`${t.status} in ('available', 'unavailable', 'maintenance')`),
+  check("vehicles_included_km_nonneg", sql`${t.includedKmPerHour} is null or ${t.includedKmPerHour} >= 0`),
+  check("vehicles_km_rates_nonneg", sql`(${t.corporateRatePerKm} is null or ${t.corporateRatePerKm} >= 0) and (${t.publicRatePerKm} is null or ${t.publicRatePerKm} >= 0)`),
 ]);
 
 /** One cost record per battery-electric car: purchase, lease, energy, and the Dutch tax bases. */

@@ -9,6 +9,8 @@ import type { RateOverrides } from "@/lib/pricing/rates";
 import { createBooking } from "@/lib/corporate/portal-actions";
 import type { PortalState } from "@/lib/corporate/portal-state";
 import { BookingFlow, clearBookingDraft, type DetailDefaults, type OfferedVehicle } from "./booking-flow";
+import { normalizeVehicleKey } from "@/lib/fleet/vehicles";
+import { useLiveFleetRates } from "./use-live-rates";
 import type { BookingCopy, TripMessages } from "./copy";
 import { bookingsSent, markBookingSent, unmarkBookingSent, useResetAfterBooking } from "./sent";
 import type { Trip } from "./trip";
@@ -85,6 +87,7 @@ export function PortalBooking({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const { vehicles: liveVehicles, rateOverrides: liveOverrides, unavailable } = useLiveFleetRates(vehicles, rateOverrides);
   const [state, action, pending] = useActionState<PortalState, FormData>(createBooking, { status: "idle" });
   const locked = state.status === "locked";
   // A sent booking opens its page once. The tab keeps that result, so a later visit must not follow it again.
@@ -166,8 +169,8 @@ export function PortalBooking({
         messages={messages}
         fleetDict={fleetDict}
         vehicleAdvise={vehicleAdvise}
-        vehicles={vehicles}
-        rateOverrides={rateOverrides}
+        vehicles={liveVehicles.filter((v) => !unavailable.has(normalizeVehicleKey(v.key) ?? v.key))}
+        rateOverrides={liveOverrides}
         initialTrip={initialTrip}
         initialStep="journey"
         result={{

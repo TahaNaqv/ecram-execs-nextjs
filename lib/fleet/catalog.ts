@@ -1,8 +1,9 @@
 import "server-only";
 import { desc, eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { bagCapacity, FLEET, normalizeVehicleKey, UPCOMING, VEHICLE_KEYS, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
-import { hourlyRate, RATE_OVERRIDES_KEY, type DayKind, type RateOverrides } from "@/lib/pricing/rates";
+import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
+import { bagCapacity, FLEET, isTrailerVehicle, normalizeVehicleKey, UPCOMING, VEHICLE_KEYS, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import { extraKmRate, hourlyRate, kmPerHour, RATE_OVERRIDES_KEY, type DayKind, type RateOverrides } from "@/lib/pricing/rates";
 
 /** Printed website models the admin can mark coming soon (bookable fleet + announced upcoming). */
 export const CATALOG_SOON_KEYS = [...VEHICLE_KEYS, ...UPCOMING.map((car) => car.key)] as const;
@@ -25,6 +26,9 @@ type CatalogRow = {
   rateWeekday: number | null;
   rateSaturday: number | null;
   rateSunday: number | null;
+  includedKmPerHour: number | null;
+  corporateRatePerKm: number | null;
+  publicRatePerKm: number | null;
   listed: boolean;
   updatedAt: Date;
 };
@@ -41,23 +45,48 @@ function ratesOf(row: Pick<CatalogRow, "rateWeekday" | "rateSaturday" | "rateSun
 
 /** Live uncached query so edits made in Fleet Overview reflect immediately in user booking & pricing flows. */
 async function readAllVehicleCatalogRows(): Promise<CatalogRow[]> {
-  return db
-    .select({
-      id: schema.vehicles.id,
-      modelKey: schema.vehicles.modelKey,
-      name: schema.vehicles.name,
-      status: schema.vehicles.status,
-      images: schema.vehicles.images,
-      seats: schema.vehicles.seats,
-      luggage: schema.vehicles.luggage,
-      rateWeekday: schema.vehicles.rateWeekday,
-      rateSaturday: schema.vehicles.rateSaturday,
-      rateSunday: schema.vehicles.rateSunday,
-      listed: schema.vehicles.listed,
-      updatedAt: schema.vehicles.updatedAt,
-    })
-    .from(schema.vehicles)
-    .orderBy(desc(schema.vehicles.updatedAt));
+  try {
+    return await db
+      .select({
+        id: schema.vehicles.id,
+        modelKey: schema.vehicles.modelKey,
+        name: schema.vehicles.name,
+        status: schema.vehicles.status,
+        images: schema.vehicles.images,
+        seats: schema.vehicles.seats,
+        luggage: schema.vehicles.luggage,
+        rateWeekday: schema.vehicles.rateWeekday,
+        rateSaturday: schema.vehicles.rateSaturday,
+        rateSunday: schema.vehicles.rateSunday,
+        includedKmPerHour: schema.vehicles.includedKmPerHour,
+        corporateRatePerKm: schema.vehicles.corporateRatePerKm,
+        publicRatePerKm: schema.vehicles.publicRatePerKm,
+        listed: schema.vehicles.listed,
+        updatedAt: schema.vehicles.updatedAt,
+      })
+      .from(schema.vehicles)
+      .orderBy(desc(schema.vehicles.updatedAt));
+  } catch (error) {
+    if (!isMissingColumnError(error)) throw error;
+    const base = await db
+      .select({
+        id: schema.vehicles.id,
+        modelKey: schema.vehicles.modelKey,
+        name: schema.vehicles.name,
+        status: schema.vehicles.status,
+        images: schema.vehicles.images,
+        seats: schema.vehicles.seats,
+        luggage: schema.vehicles.luggage,
+        rateWeekday: schema.vehicles.rateWeekday,
+        rateSaturday: schema.vehicles.rateSaturday,
+        rateSunday: schema.vehicles.rateSunday,
+        listed: schema.vehicles.listed,
+        updatedAt: schema.vehicles.updatedAt,
+      })
+      .from(schema.vehicles)
+      .orderBy(desc(schema.vehicles.updatedAt));
+    return base.map((row) => ({ ...row, includedKmPerHour: null, corporateRatePerKm: null, publicRatePerKm: null }));
+  }
 }
 
 async function listedRows(): Promise<CatalogRow[]> {
@@ -100,8 +129,15 @@ export async function liveRateOverrides(): Promise<RateOverrides> {
       if (row.rateWeekday != null) pubPatch.weekday = row.rateWeekday;
       if (row.rateSaturday != null) pubPatch.saturday = row.rateSaturday;
       if (row.rateSunday != null) pubPatch.sunday = row.rateSunday;
+      const next = { ...(overrides[key] ?? {}) };
       if (Object.keys(pubPatch).length > 0) {
-        overrides[key] = { ...(overrides[key] ?? {}), public: pubPatch };
+        next.public = pubPatch;
+      }
+      if (!isTrailerVehicle(row) && row.includedKmPerHour != null) next.includedKmPerHour = row.includedKmPerHour;
+      if (row.corporateRatePerKm != null) next.corporateRatePerKm = row.corporateRatePerKm;
+      if (row.publicRatePerKm != null) next.publicRatePerKm = row.publicRatePerKm;
+      if (Object.keys(next).length > 0) {
+        overrides[key] = next;
       }
     }
 
@@ -206,6 +242,9 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
       saturday: hourlyRate(vehicle.key, "corporate", "saturday", overrides)!,
       sunday: hourlyRate(vehicle.key, "corporate", "sunday", overrides)!,
     },
+    includedKmPerHour: kmPerHour(vehicle.key, overrides),
+    corporateRatePerKm: extraKmRate("corporate", vehicle.key, overrides),
+    publicRatePerKm: extraKmRate("public", vehicle.key, overrides),
     expected: soon[vehicle.key] ?? null,
   }));
 
@@ -242,12 +281,16 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
         saturday: hourlyRate(known, "corporate", "saturday", overrides)!,
         sunday: hourlyRate(known, "corporate", "sunday", overrides)!,
       };
+      offer.includedKmPerHour = row.includedKmPerHour ?? kmPerHour(known, overrides);
+      offer.corporateRatePerKm = row.corporateRatePerKm ?? extraKmRate("corporate", known, overrides);
+      offer.publicRatePerKm = row.publicRatePerKm ?? extraKmRate("public", known, overrides);
       continue;
     }
 
     if (!row.listed || row.status !== "available") continue;
     const rates = ratesOf(row);
     const corpOv = overrides[row.id]?.corporate;
+    const trailer = isTrailerVehicle(row);
     offers.push({
       key: row.id,
       name: row.name,
@@ -263,6 +306,9 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
               sunday: corpOv.sunday ?? corpOv.weekday,
             }
           : null,
+      includedKmPerHour: trailer ? null : (row.includedKmPerHour ?? overrides[row.id]?.includedKmPerHour ?? 40),
+      corporateRatePerKm: row.corporateRatePerKm ?? overrides[row.id]?.corporateRatePerKm ?? extraKmRate("corporate", row.id, overrides),
+      publicRatePerKm: row.publicRatePerKm ?? overrides[row.id]?.publicRatePerKm ?? extraKmRate("public", row.id, overrides),
     });
   }
   return offers;

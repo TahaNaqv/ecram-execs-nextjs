@@ -789,6 +789,7 @@ function CarStep({
           seats: liveSeats,
           bags: liveBags,
           rates: (segment === "corporate" ? offer.corporateRates ?? offer.rates : offer.rates) ?? null,
+          includedKm: offer.includedKmPerHour ?? kmPerHour(known.key, rateOverrides),
         },
       ];
     }
@@ -817,6 +818,7 @@ function CarStep({
         seats,
         bags: offer.bags ?? seats ?? 1,
         rates: (segment === "corporate" ? offer.corporateRates ?? offer.rates : offer.rates) ?? null,
+        includedKm: offer.includedKmPerHour !== undefined ? offer.includedKmPerHour : (kmPerHour(offer.key, rateOverrides) ?? 40),
       },
     ];
   });
@@ -945,8 +947,8 @@ function CarStep({
                 {rate}
               </span>
             ))}
-            {(c.rates ? 40 : kmPerHour(c.vehicle.key)) !== null && (
-              <span className="px-1.5 pb-1 text-[12px] text-ink-600">{interpolate(t.carKmIncluded, { km: c.rates ? 40 : kmPerHour(c.vehicle.key)! })}</span>
+            {c.includedKm !== null && (
+              <span className="px-1.5 pb-1 text-[12px] text-ink-600">{interpolate(t.carKmIncluded, { km: c.includedKm })}</span>
             )}
             {recommended && (
               <span className="px-1.5 pt-0.5 pb-1 text-[13px] font-semibold text-emerald-600">

@@ -1,4 +1,4 @@
-import { normalizeVehicleKey, VEHICLE_KEYS, type VehicleKey } from "../fleet/vehicles.ts";
+import { isTrailerKey, normalizeVehicleKey, VEHICLE_KEYS, type VehicleKey } from "../fleet/vehicles.ts";
 import { priceExtras, type ExtraLine, type ExtraPick } from "./extras.ts";
 
 export const RATE_CARD_VERSION = "2027-02";
@@ -7,8 +7,21 @@ export const RATE_OVERRIDES_KEY = "rate_card_overrides_v1";
 export type Segment = "corporate" | "public";
 export type DayKind = "weekday" | "saturday" | "sunday";
 
-export type RateOverrides = Partial<
-  Record<string, Partial<Record<Segment, Partial<Record<DayKind, number>>>>>
+export type VehicleRateOverride = Partial<Record<Segment, Partial<Record<DayKind, number>>>> & {
+  includedKmPerHour?: number | null;
+  corporateRatePerKm?: number | null;
+  publicRatePerKm?: number | null;
+};
+
+export type RateOverrides = Partial<Record<string, VehicleRateOverride>>;
+
+export type CustomKmRates = Record<
+  string,
+  {
+    includedKmPerHour?: number | null;
+    corporateRatePerKm?: number | null;
+    publicRatePerKm?: number | null;
+  }
 >;
 
 /**
@@ -114,12 +127,54 @@ export function defaultRateCard(key: string, segment: Segment, day: DayKind): nu
   return vehicle ? RATES[vehicle][segment][day] : null;
 }
 
-export function kmPerHour(key: string): number | null {
+export function defaultKmPerHour(key: string): number | null {
+  if (isTrailerKey(key)) return null;
   const vehicle = normalizeVehicleKey(key);
   return vehicle ? KM_PER_HOUR[vehicle] : null;
 }
 
-export const extraKmRate = (segment: Segment) => EXTRA_KM_RATE[segment];
+export function kmPerHour(key: string, overrides: RateOverrides = activeOverrides): number | null {
+  if (isTrailerKey(key)) return null;
+  const vehicle = normalizeVehicleKey(key);
+  const direct = overrides[key]?.includedKmPerHour;
+  const mapped = vehicle ? overrides[vehicle]?.includedKmPerHour : undefined;
+  const overridden = mapped ?? direct;
+  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden >= 0) {
+    return Math.round(overridden);
+  }
+  return vehicle ? KM_PER_HOUR[vehicle] : null;
+}
+
+export function defaultExtraKmRate(segment: Segment, key?: string): number | null {
+  if (key && isTrailerKey(key)) return null;
+  return EXTRA_KM_RATE[segment];
+}
+
+export function extraKmRate(segment: Segment, key?: string, overrides: RateOverrides = activeOverrides): number {
+  if (key) {
+    const field = segment === "corporate" ? "corporateRatePerKm" : "publicRatePerKm";
+    const vehicle = normalizeVehicleKey(key);
+    const direct = overrides[key]?.[field];
+    const mapped = vehicle ? overrides[vehicle]?.[field] : undefined;
+    const overridden = mapped ?? direct;
+    if (typeof overridden === "number" && Number.isFinite(overridden) && overridden >= 0) {
+      return Math.round(overridden);
+    }
+  }
+  return EXTRA_KM_RATE[segment];
+}
+
+export function resolvedExtraKmRate(segment: Segment, key: string, overrides: RateOverrides = activeOverrides): number | null {
+  const field = segment === "corporate" ? "corporateRatePerKm" : "publicRatePerKm";
+  const vehicle = normalizeVehicleKey(key);
+  const direct = overrides[key]?.[field];
+  const mapped = vehicle ? overrides[vehicle]?.[field] : undefined;
+  const overridden = mapped ?? direct;
+  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden >= 0) {
+    return Math.round(overridden);
+  }
+  return isTrailerKey(key) ? null : EXTRA_KM_RATE[segment];
+}
 
 export function customerHourly(key: string, segment: Segment, day: DayKind): number | null {
   const vehicle = normalizeVehicleKey(key);
@@ -209,6 +264,7 @@ export type PriceInput = {
   distanceMeters?: number | null;
   cars: { key: string; count: number }[];
   customRates?: Record<string, Partial<Record<DayKind, number>>>;
+  customKm?: CustomKmRates;
   rateOverrides?: RateOverrides;
   suggested?: boolean;
   extras?: ExtraPick[];
@@ -222,7 +278,7 @@ export function priceBooking(input: PriceInput): Price | null {
   const hours = timed ?? Math.max(floor, Math.ceil((input.waitMinutes ?? 0) / 60));
   const hourly = Boolean(input.hours && input.hours > 0);
   const distance = !hourly && input.distanceMeters && Number.isFinite(input.distanceMeters) && input.distanceMeters > 0 ? Math.round(input.distanceMeters / 1000) : null;
-  const km = distance === null ? null : { distance, lines: kmLines(input.cars, hours, distance, input.segment, input.customRates) };
+  const km = distance === null ? null : { distance, lines: kmLines(input.cars, hours, distance, input.segment, overrides, input.customRates, input.customKm) };
   const legs: PriceLeg[] = [];
   for (const [leg, at] of [["outward", input.pickupAt], ["return", input.returnAt]] as const) {
     if (!at) continue;
@@ -285,17 +341,40 @@ function vatOnRides(segment: Segment, rides: number, legs: PriceLeg[]): number {
   return residual + Math.round((rides - covered) * VAT_RATE);
 }
 
-function kmLines(cars: PriceInput["cars"], hours: number, distance: number, segment: Segment, customRates?: PriceInput["customRates"]): KmLine[] {
+function kmLines(
+  cars: PriceInput["cars"],
+  hours: number,
+  distance: number,
+  segment: Segment,
+  overrides: RateOverrides,
+  customRates?: PriceInput["customRates"],
+  customKm?: CustomKmRates,
+): KmLine[] {
   const lines: KmLine[] = [];
   for (const car of cars) {
+    if (isTrailerKey(car.key)) continue;
     const known = normalizeVehicleKey(car.key);
-    const key = known ?? (customRates?.[car.key] ? car.key : null);
-    const perHour = known ? KM_PER_HOUR[known] : key ? 40 : null;
-    if (!key || perHour == null || !Number.isInteger(car.count) || car.count < 1) continue;
+    const key = known ?? (customRates?.[car.key] || customKm?.[car.key] || overrides[car.key] ? car.key : null);
+    if (!key || !Number.isInteger(car.count) || car.count < 1) continue;
+    const overriddenKm = kmPerHour(car.key, overrides);
+    const customPerHour = customKm?.[car.key]?.includedKmPerHour;
+    const perHour =
+      overriddenKm ??
+      (typeof customPerHour === "number" && Number.isFinite(customPerHour) && customPerHour >= 0 ? Math.round(customPerHour) : null) ??
+      (known ? KM_PER_HOUR[known] : 40);
+    if (perHour == null) continue;
     const included = hours * perHour;
     const extra = Math.max(0, distance - included);
     if (extra === 0) continue;
-    const rate = EXTRA_KM_RATE[segment];
+    const rateField = segment === "corporate" ? "corporateRatePerKm" : "publicRatePerKm";
+    const ovRate = (known ? overrides[known]?.[rateField] : undefined) ?? overrides[car.key]?.[rateField];
+    const customRate = customKm?.[car.key]?.[rateField];
+    const rate =
+      typeof ovRate === "number" && Number.isFinite(ovRate) && ovRate >= 0
+        ? Math.round(ovRate)
+        : typeof customRate === "number" && Number.isFinite(customRate) && customRate >= 0
+          ? Math.round(customRate)
+          : extraKmRate(segment, car.key, overrides);
     lines.push({ key, count: car.count, included, extra, rate, amount: extra * rate * car.count });
   }
   return lines;

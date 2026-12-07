@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import { vehicleByKey, type OfferedVehicle } from "@/lib/fleet/vehicles";
-import { carsToPrice } from "@/lib/pricing/booking";
+import { carsToPrice, customKmFromOffered } from "@/lib/pricing/booking";
 import { formatCents, hasHighRateExtras, legSpansDays, lineDay, priceBooking, VAT_RATE, vatByRate, type DayKind, type Price, type RateOverrides, type Segment } from "@/lib/pricing/rates";
 import { extraName } from "@/lib/pricing/extras";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -55,6 +55,7 @@ export function tripPrice(
     extras: trip.extras,
     rateOverrides,
     customRates,
+    customKm: customKmFromOffered(offered),
   });
   return price ? { ...price, suggested } : null;
 }

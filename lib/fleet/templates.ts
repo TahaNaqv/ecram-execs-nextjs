@@ -1,4 +1,4 @@
-import { customerHourly, hourlyRate, type DayKind, type Segment } from "../pricing/rates.ts";
+import { customerHourly, defaultExtraKmRate, defaultKmPerHour, hourlyRate, type DayKind, type Segment } from "../pricing/rates.ts";
 import { bagCapacity, FLEET, UPCOMING } from "./vehicles.ts";
 
 /**
@@ -16,6 +16,9 @@ export type ModelTemplate = {
   /** Large suitcases with the seats in place (lib/fleet/vehicles.ts bagCapacity) */
   luggage: number | null;
   rangeKm: number | null;
+  includedKmPerHour: number | null;
+  corporateRatePerKm: number | null;
+  publicRatePerKm: number | null;
   /** Euro cents per hour, excluding 9% VAT */
   rates: Record<Segment, Record<DayKind, number | null>>;
 };
@@ -37,6 +40,9 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
     seats: vehicle.specs?.passengers ?? null,
     luggage: vehicle.specs ? bagCapacity(vehicle) : null,
     rangeKm: vehicle.specs?.rangeKm ?? null,
+    includedKmPerHour: defaultKmPerHour(vehicle.key),
+    corporateRatePerKm: defaultExtraKmRate("corporate", vehicle.key),
+    publicRatePerKm: defaultExtraKmRate("public", vehicle.key),
     rates: {
       public: Object.fromEntries(DAYS.map((day) => [day, netRate(vehicle.key, "public", day)])) as Record<DayKind, number | null>,
       corporate: Object.fromEntries(DAYS.map((day) => [day, netRate(vehicle.key, "corporate", day)])) as Record<DayKind, number | null>,
@@ -48,6 +54,9 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
     seats: null,
     luggage: null,
     rangeKm: null,
+    includedKmPerHour: null,
+    corporateRatePerKm: null,
+    publicRatePerKm: null,
     rates: EMPTY_RATES,
   })),
 ];

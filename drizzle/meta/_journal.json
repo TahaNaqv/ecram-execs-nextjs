@@ -309,6 +309,20 @@
       "when": 1796300000000,
       "tag": "0043_request_status_paid",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796400000000,
+      "tag": "0044_vehicle_km_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796637172785,
+      "tag": "0045_shiny_marauders",
+      "breakpoints": true
     }
   ]
 }

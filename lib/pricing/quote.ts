@@ -1,7 +1,7 @@
 import "server-only";
 import { bookingRules, DEFAULT_BOOKING_RULES, minHoursFrom } from "@/lib/admin/booking-rules";
 import { cachedDriveEstimate } from "@/lib/fleet/estimate";
-import { carsToPrice } from "./booking";
+import { carsToPrice, customKmFromOffered } from "./booking";
 import { cleanExtras } from "./extras";
 import { bookableFleet, customRates, liveRateOverrides } from "@/lib/fleet/catalog";
 import { priceBooking, type Price, type Segment } from "./rates";
@@ -65,6 +65,7 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
       suggested,
       extras: cleanExtras(b.extras),
       customRates: rates,
+      customKm: customKmFromOffered(offered),
       rateOverrides,
     });
   } catch (err) {
