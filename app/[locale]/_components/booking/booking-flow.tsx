@@ -505,27 +505,13 @@ export function BookingFlow({
           error={result.fieldErrors.vehicle}
           notice={carNotice}
           onDetails={setDetails}
-          onCars={(key, count) =>
-            setTrip((current) => {
-              const next = withCarCount(current, key, count);
-              if (current.pax <= 7) return next;
-              const solo = new Set(
-                vehicles
-                  .filter((offer) => (offer.seats ?? FLEET.find((v) => v.key === (normalizeVehicleKey(offer.key) ?? offer.key))?.specs?.passengers ?? 0) >= current.pax)
-                  .map((offer) => normalizeVehicleKey(offer.key) ?? offer.key),
-              );
-              if (solo.size === 0) return next;
-              const cars = next.cars.filter((car) => solo.has(normalizeVehicleKey(car.key) ?? car.key));
-              return normalizeTrip({ ...next, cars, vehicle: cars[0]?.key ?? "" });
-            })
-          }
+          onCars={(key, count) => setTrip((current) => withCarCount(current, key, count))}
+          onSetCars={(cars) => setTrip((current) => normalizeTrip({ ...current, cars: capCars(cars), vehicle: cars[0]?.key ?? "" }))}
           onAdvise={() => setTrip((current) => normalizeTrip({ ...current, cars: [], vehicle: current.vehicle === "advise" ? "" : "advise" }))}
           onBack={showJourney}
           onNext={() => {
             let next = trip;
-            const solo = vehicles.filter((offer) => (offer.seats ?? FLEET.find((v) => v.key === (normalizeVehicleKey(offer.key) ?? offer.key))?.specs?.passengers ?? 0) >= trip.pax);
-            const kept = trip.pax > 7 && solo.length > 0 ? trip.cars.filter((car) => solo.some((offer) => (normalizeVehicleKey(offer.key) ?? offer.key) === (normalizeVehicleKey(car.key) ?? car.key))) : trip.cars;
-            if (kept.length > 0) next = { ...trip, cars: kept, vehicle: kept[0].key };
+            if (trip.cars.length > 0) next = { ...trip, vehicle: trip.cars[0].key };
             else if (trip.vehicle !== "advise") {
               const maxSeats = Math.max(LARGEST_CAR_SEATS, ...vehicles.map((offer) => offer.seats ?? 0));
               if (trip.pax > maxSeats) next = { ...trip, vehicle: "advise" };
@@ -653,9 +639,29 @@ function galleryCopy(t: FleetDictionary): GalleryCopy {
   };
 }
 
+/** Most vehicles a single booking may combine (all car types together). */
+export const MAX_CARS_PER_BOOKING = 3;
+
+const carTotal = (cars: { count: number }[]) => cars.reduce((n, car) => n + (Number.isInteger(car.count) && car.count > 0 ? car.count : 0), 0);
+
+/** Trims a list of picks so the total never exceeds MAX_CARS_PER_BOOKING. */
+function capCars(cars: Trip["cars"]): Trip["cars"] {
+  let room = MAX_CARS_PER_BOOKING;
+  const kept: Trip["cars"] = [];
+  for (const car of cars) {
+    const count = Math.min(MAX_PER_CAR, car.count, room);
+    if (count < 1) continue;
+    kept.push({ ...car, count });
+    room -= count;
+  }
+  return kept;
+}
+
 function withCarCount(trip: Trip, key: string, count: number): Trip {
   const others = trip.cars.filter((c) => c.key !== key);
-  const cars = count > 0 ? [...others, { key, count: Math.min(MAX_PER_CAR, count) }] : others;
+  const room = MAX_CARS_PER_BOOKING - carTotal(others);
+  const wanted = Math.min(MAX_PER_CAR, room, count);
+  const cars = wanted > 0 ? [...others, { key, count: wanted }] : others;
   return normalizeTrip({ ...trip, cars, vehicle: cars.length > 0 ? cars[0].key : "" });
 }
 
@@ -674,6 +680,58 @@ function withoutCars(trip: Trip, notBookable: OfferedVehicle[]): Trip {
   return { ...trip, vehicle: blocked(trip.vehicle) ? "" : trip.vehicle, cars: trip.cars.filter((car) => !blocked(car.key)) };
 }
 
+// Not yet part of BookingCopy; move these into the dictionaries when convenient.
+const MULTI_CAR_TEXT = {
+  nl: {
+    combine: "Combineer maximaal {max} voertuigen om {party} te vervoeren.",
+    suggested: "Suggestie: {mix}.",
+    useSuggested: "Suggestie gebruiken",
+    needMore: "Voeg nog {n} voertuig(en) toe om {party} te vervoeren.",
+    limitReached: "Een boeking kan maximaal {max} voertuigen bevatten. Kies grotere voertuigen of neem contact met ons op.",
+    limit: "Maximaal {max} voertuigen bereikt.",
+    selected: "{count} van {max} voertuigen",
+    capacity: "{seats} zitplaatsen · {bags} koffers",
+    combined: "Totaal: {rate}",
+    addMore: "Voeg nog een voertuig toe",
+  },
+  en: {
+    combine: "Combine up to {max} vehicles to fit {party}.",
+    suggested: "Suggested: {mix}.",
+    useSuggested: "Use suggestion",
+    needMore: "Add {n} more vehicle(s) to fit {party}.",
+    limitReached: "A booking can combine at most {max} vehicles. Choose larger vehicles or contact us.",
+    limit: "Maximum of {max} vehicles reached.",
+    selected: "{count} of {max} vehicles",
+    capacity: "{seats} seats · {bags} suitcases",
+    combined: "Total: {rate}",
+    addMore: "Add another vehicle",
+  },
+} as const;
+
+type CarCapacity = { key: string; seats: number; bags: number };
+
+/**
+ * Smallest combination (fewest cars, then least spare seats, then fewest types)
+ * of at most `maxCars` vehicles that carries `pax` guests and `bags` suitcases.
+ */
+function suggestMix(options: CarCapacity[], pax: number, bags: number, maxCars: number): Trip["cars"] | null {
+  const found: { mix: Trip["cars"]; cars: number; spare: number }[] = [];
+  const walk = (i: number, left: number, mix: Trip["cars"], seats: number, boots: number) => {
+    if (i === options.length) {
+      const cars = maxCars - left;
+      if (cars > 0 && seats >= pax && boots >= bags) found.push({ mix, cars, spare: seats - pax });
+      return;
+    }
+    const option = options[i];
+    for (let n = 0; n <= left; n++) {
+      walk(i + 1, left - n, n > 0 ? [...mix, { key: option.key, count: n }] : mix, seats + option.seats * n, boots + option.bags * n);
+    }
+  };
+  walk(0, maxCars, [], 0, 0);
+  found.sort((a, b) => a.cars - b.cars || a.spare - b.spare || a.mix.length - b.mix.length);
+  return found[0]?.mix ?? null;
+}
+
 function CarStep({
   headingRef,
   trip,
@@ -689,6 +747,7 @@ function CarStep({
   notice,
   onDetails,
   onCars,
+  onSetCars,
   onAdvise,
   onBack,
   onNext,
@@ -707,6 +766,7 @@ function CarStep({
   notice?: string | null;
   onDetails: (v: FleetVehicle) => void;
   onCars: (key: string, count: number) => void;
+  onSetCars: (cars: Trip["cars"]) => void;
   onAdvise: () => void;
   onBack: () => void;
   onNext: () => void;
@@ -764,9 +824,7 @@ function CarStep({
   const party = guestsText(t, trip.pax);
   const totalCars = trip.cars.reduce((n, c) => n + c.count, 0);
   const advise = trip.vehicle === "advise" && trip.cars.length === 0;
-  const soloCars = cars.filter((car) => (car.seats ?? 0) >= trip.pax);
-  const offeredCars = trip.pax > 7 && soloCars.length > 0 ? soloCars : cars;
-  const recommendation = suggestVehicle(offeredCars.map((c) => c.vehicle), { pax: trip.pax, bags: trip.bags });
+  const text = MULTI_CAR_TEXT[locale === "nl" ? "nl" : "en"];
   const days = trip.at ? hoursByDay(trip.at, trip.mode === "hourly" && trip.hours !== "" ? trip.hours : minHours).map((part) => part.day) : [];
   const split = days.length > 1;
 
@@ -779,23 +837,23 @@ function CarStep({
       return [split ? interpolate(t.carRateDay, { price, day: dayLabel(t, day) }) : interpolate(t.carRate, { price })];
     });
 
-  const fit = (() => {
-    let seats = 0;
-    let boots = 0;
-    let any = false;
-    for (const pick of trip.cars) {
-      const card = cars.find((car) => car.vehicle.key === pick.key);
-      if (!card || !Number.isInteger(pick.count) || pick.count < 1) continue;
-      any = true;
-      seats += (card.seats ?? 99) * pick.count;
-      boots += (card.bags ?? 99) * pick.count;
-    }
-    const bagsNeeded = Math.max(0, trip.bags - (trip.extras.some((e) => e.key === TRAILER_KEY) ? TRAILER_SUITCASES : 0));
-    if (!any) return carsCapacityProblem(trip.cars, trip.pax, bagsNeeded, vehicles);
-    return { passengers: trip.pax > seats, luggage: bagsNeeded > boots };
-  })();
+  const bagsNeeded = Math.max(0, trip.bags - (trip.extras.some((e) => e.key === TRAILER_KEY) ? TRAILER_SUITCASES : 0));
+  let seatsSelected = 0;
+  let bootsSelected = 0;
+  let anySelected = false;
+  for (const pick of trip.cars) {
+    const card = cars.find((car) => car.vehicle.key === pick.key);
+    if (!card || !Number.isInteger(pick.count) || pick.count < 1) continue;
+    anySelected = true;
+    seatsSelected += (card.seats ?? 99) * pick.count;
+    bootsSelected += (card.bags ?? 99) * pick.count;
+  }
+  const fit = anySelected
+    ? { passengers: trip.pax > seatsSelected, luggage: bagsNeeded > bootsSelected }
+    : carsCapacityProblem(trip.cars, trip.pax, bagsNeeded, vehicles);
 
-  const blockedSelection = fit.passengers || fit.luggage;
+  const atLimit = totalCars >= MAX_CARS_PER_BOOKING;
+  const blockedSelection = fit.passengers || fit.luggage || totalCars > MAX_CARS_PER_BOOKING;
   const luggage = luggageLine(t, trip.bags, trip.small);
   const fitMessage = fit.passengers && fit.luggage
     ? interpolate(t.carsFitBoth, { party, bags: luggage })
@@ -805,18 +863,53 @@ function CarStep({
         ? interpolate(t.carsFitLuggage, { bags: luggage })
         : null;
 
+  // Every car stays visible. When no single car fits the group, recommend a combination instead.
+  const capacities: CarCapacity[] = cars.flatMap((car) => (car.seats !== null ? [{ key: car.vehicle.key, seats: car.seats, bags: car.bags }] : []));
+  const fitting = cars.filter((car) => (car.seats ?? 0) >= trip.pax);
+  const recommendation = suggestVehicle((fitting.length > 0 ? fitting : cars).map((c) => c.vehicle), { pax: trip.pax, bags: trip.bags });
+  const mix = fitting.length === 0 ? suggestMix(capacities, trip.pax, bagsNeeded, MAX_CARS_PER_BOOKING) : null;
+  const recommendedKeys = new Set(mix ? mix.map((m) => m.key) : recommendation ? [recommendation.key] : []);
+  const mixLabel = mix?.map((m) => `${m.count} × ${cars.find((car) => car.vehicle.key === m.key)?.vehicle.name ?? m.key}`).join(" + ");
+  const picks = trip.cars.filter((c) => c.count > 0);
+  const mixSelected = Boolean(mix) && mix!.length === picks.length && mix!.every((m) => picks.some((pick) => pick.key === m.key && pick.count === m.count));
+  const needsCombining = trip.pax > 1 && cars.some((car) => car.seats !== null && car.seats < trip.pax);
+
+  const biggestSeats = Math.max(0, ...capacities.map((c) => c.seats));
+  const missingCars = fit.passengers && anySelected && biggestSeats > 0 ? Math.ceil((trip.pax - seatsSelected) / biggestSeats) : 0;
+  const shortfallNote =
+    missingCars > 0
+      ? totalCars + missingCars > MAX_CARS_PER_BOOKING
+        ? interpolate(text.limitReached, { max: MAX_CARS_PER_BOOKING })
+        : interpolate(text.needMore, { n: missingCars, party })
+      : null;
+
+  // Combined hourly rate of everything selected, per day.
+  const combinedRates =
+    totalCars > 1
+      ? days.flatMap((day) => {
+          let sum = 0;
+          for (const pick of trip.cars) {
+            const rate = cars.find((car) => car.vehicle.key === pick.key)?.rates?.[day] ?? displayHourly(pick.key, segment, day, rateOverrides) ?? null;
+            if (rate === null) return [];
+            sum += rate * pick.count;
+          }
+          const price = formatCents(sum, locale);
+          return [split ? interpolate(t.carRateDay, { price, day: dayLabel(t, day) }) : interpolate(t.carRate, { price })];
+        })
+      : [];
+
   const qtyButton =
     "grid size-9 cursor-pointer place-items-center rounded-full border border-solid border-ink-225 bg-white text-[18px] leading-none text-ink-950 hover:border-ink-950 disabled:cursor-default disabled:opacity-40";
 
   const card = (c: (typeof cars)[number]) => {
     const count = trip.cars.find((pick) => pick.key === c.vehicle.key)?.count ?? 0;
     const selected = count > 0;
-    const recommended = recommendation?.key === c.vehicle.key;
+    const recommended = recommendedKeys.has(c.vehicle.key);
 
     return (
       <li key={c.vehicle.key} className="relative">
         <div
-          className={`box-border flex h-full flex-col rounded-2xl bg-white text-ink-950 ${
+          className={`box-border flex h-full flex-col rounded-2xl bg-white text-ink-950 ${!selected && atLimit ? "opacity-60" : ""} ${
             recommended
               ? `border-2 border-solid border-emerald-500 p-[7px] ${selected ? "shadow-[0_0_0_4px_rgba(16,185,129,0.25)]" : ""}`
               : selected
@@ -827,9 +920,10 @@ function CarStep({
           <button
             type="button"
             aria-pressed={selected}
+            disabled={!selected && atLimit}
             aria-describedby={recommended ? `recommended-${c.vehicle.key}` : undefined}
             onClick={() => onCars(c.vehicle.key, selected ? 0 : 1)}
-            className="flex w-full flex-1 cursor-pointer flex-col border-0 bg-transparent p-0 text-left text-inherit"
+            className="flex w-full flex-1 cursor-pointer flex-col border-0 bg-transparent p-0 text-left text-inherit disabled:cursor-not-allowed"
           >
             {c.vehicle.images[0] ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -886,7 +980,7 @@ function CarStep({
               <button
                 type="button"
                 aria-label={interpolate(t.moreOf, { car: c.vehicle.name })}
-                disabled={count >= MAX_PER_CAR}
+                disabled={count >= MAX_PER_CAR || atLimit}
                 onClick={() => onCars(c.vehicle.key, count + 1)}
                 className={qtyButton}
               >
@@ -930,7 +1024,7 @@ function CarStep({
     );
   };
 
-  const inclusiveStep = offeredCars.length > 0 && offeredCars.every((car) => customerHourly(car.vehicle.key, segment, "weekday") != null);
+  const inclusiveStep = cars.length > 0 && cars.every((car) => customerHourly(car.vehicle.key, segment, "weekday") != null);
   const rateNote = split
     ? interpolate(inclusiveStep ? t.carRatesSplitIncluded : t.carRatesSplit, {
         days: days.map((day) => dayLabel(t, day)).join(t.carRatesAnd),
@@ -948,6 +1042,23 @@ function CarStep({
       </h2>
       {days.length > 0 && <p className="m-0 mt-2 text-[13px] text-ink-600">{rateNote}</p>}
       <p className="m-0 mt-2 text-[13px] text-ink-600">{t.carsSeveral}</p>
+      {needsCombining && (
+        <p className="m-0 mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-ink-600">
+          <span>
+            {interpolate(text.combine, { max: MAX_CARS_PER_BOOKING, party })}
+            {mixLabel ? ` ${interpolate(text.suggested, { mix: mixLabel })}` : ""}
+          </span>
+          {mix && !mixSelected && (
+            <button
+              type="button"
+              onClick={() => onSetCars(mix)}
+              className="inline-flex h-9 cursor-pointer items-center rounded-lg border border-solid border-ink-225 bg-white px-3 text-[13px] font-semibold text-ink-950 hover:border-ink-950"
+            >
+              {text.useSuggested}
+            </button>
+          )}
+        </p>
+      )}
       {notice && (
         <p role="status" className="m-0 mt-4 inline-flex max-w-full rounded-full bg-[#fef3c7] px-3 py-1.5 text-[13px] font-medium text-[#92400e]">
           {notice}
@@ -955,8 +1066,8 @@ function CarStep({
       )}
 
       <ul aria-labelledby="booking-car" className="m-0 mt-6 grid list-none grid-cols-1 gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
-        {[...offeredCars]
-          .sort((a, b) => Number(b.vehicle.key === recommendation?.key) - Number(a.vehicle.key === recommendation?.key))
+        {[...cars]
+          .sort((a, b) => Number(recommendedKeys.has(b.vehicle.key)) - Number(recommendedKeys.has(a.vehicle.key)))
           .map(card)}
 
         {soon.flatMap((offer) => {
@@ -1030,10 +1141,28 @@ function CarStep({
       {(fitMessage || error) && (
         <p role="alert" className="m-0 mt-6 text-[13px] leading-snug text-error">
           {fitMessage ?? error}
+          {shortfallNote ? ` ${shortfallNote}` : ""}
         </p>
       )}
 
       <div className="sticky bottom-0 z-10 mt-8 box-border rounded-2xl border border-solid border-ink-150 bg-white/95 p-4 backdrop-blur sm:p-5">
+        {totalCars > 0 && (
+          <div className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-0 border-b border-solid border-ink-150 pb-3 text-[13px] text-ink-700">
+            <span className="font-semibold text-ink-950">{interpolate(text.selected, { count: totalCars, max: MAX_CARS_PER_BOOKING })}</span>
+            {anySelected && (
+              <span className="flex items-center gap-1.5">
+                <SeatIcon />
+                {interpolate(text.capacity, { seats: seatsSelected, bags: bootsSelected })}
+              </span>
+            )}
+            {combinedRates.map((rate) => (
+              <span key={rate} className="font-medium text-ink-950 tabular-nums">
+                {interpolate(text.combined, { rate })}
+              </span>
+            ))}
+            {atLimit && <span>{interpolate(text.limit, { max: MAX_CARS_PER_BOOKING })}</span>}
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <ul className="m-0 hidden list-none flex-wrap gap-x-5 gap-y-1.5 p-0 text-[13px] text-ink-700 md:flex">
             {[t.includedElectric, t.includedArrivals, interpolate(t.includedWaiting, { minutes: waitingMinutes })].map((item) => (
@@ -1060,7 +1189,9 @@ function CarStep({
                 blockedSelection ? "cursor-not-allowed bg-ink-225 text-ink-600" : "cursor-pointer bg-ink-950 text-white hover:bg-ink-800"
               }`}
             >
-              {totalCars > 1
+              {fit.passengers && anySelected && !atLimit
+                ? text.addMore
+                : totalCars > 1
                 ? interpolate(t.continueWithCount, { count: totalCars })
                 : totalCars === 1
                   ? interpolate(t.continueWith, { car: vehicleByKey(trip.cars[0].key)?.name ?? "" })
