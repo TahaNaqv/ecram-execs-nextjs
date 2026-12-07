@@ -1,3 +1,4 @@
+import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
 import { runPaymentSteps } from "@/lib/mollie/schedule";
 import { flushPayments, paymentByMollieId, refreshPayment, syncBookingPaymentStatus } from "@/lib/mollie/pay";
@@ -36,6 +37,8 @@ export async function POST(req: NextRequest) {
         });
       }
       await runPaymentSteps(row.requestId);
+      revalidatePath("/admin/introducers");
+      revalidatePath("/admin/financials");
     }
 
     return new NextResponse(null, { status: 200 });

@@ -266,6 +266,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
 
       revalidatePath("/admin/corporate");
+      revalidatePath("/admin/introducers");
       revalidatePath("/admin");
       revalidatePath("/admin/requests");
       revalidatePath(`/admin/requests/${id}`);
@@ -305,6 +306,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const invoiceUrl = getInvoiceUrl(inv);
 
     revalidatePath("/admin/corporate");
+    revalidatePath("/admin/introducers");
     revalidatePath("/admin");
     revalidatePath("/admin/requests");
     revalidatePath(`/admin/requests/${id}`);

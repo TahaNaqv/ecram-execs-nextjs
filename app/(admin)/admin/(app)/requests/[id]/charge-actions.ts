@@ -32,6 +32,7 @@ export async function addCloseProtectionAction(formData: FormData): Promise<AddR
   if ("ok" in result) {
     revalidatePath(`/admin/requests/${requestId}`);
     revalidatePath("/admin/financials");
+    revalidatePath("/admin/introducers");
     revalidatePath("/admin");
     refresh();
   }
@@ -47,6 +48,7 @@ export async function cancelChargeAction(formData: FormData): Promise<{ ok: true
   if ("ok" in result) {
     revalidatePath("/admin/requests/[id]", "page");
     revalidatePath("/admin/financials");
+    revalidatePath("/admin/introducers");
     refresh();
   }
   return result;
@@ -108,6 +110,7 @@ export async function setCustomCloseProtectionQuoteAction(
   revalidatePath("/admin");
   revalidatePath("/admin/requests");
   revalidatePath(`/admin/requests/${requestId}`);
+  revalidatePath("/admin/introducers");
   refresh();
   return { ok: true, totalEuros: newQuotedAmount };
 }

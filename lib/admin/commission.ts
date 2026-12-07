@@ -32,6 +32,51 @@ export function commissionBasisPoints(startIso: string, onIso: string): number {
   return COMMISSION_SCHEDULE_BP[Math.min(year, COMMISSION_SCHEDULE_BP.length) - 1];
 }
 
+/**
+ * Rate in basis points for a booking on `bookingIso`, falling back to the introducer's active rate
+ * on `todayIso` when the booking falls within the introducer's starting month or later.
+ */
+export function activeCommissionBp(startIso: string, bookingIso: string, todayIso: string): number {
+  const onBookingDay = commissionBasisPoints(startIso, bookingIso);
+  if (onBookingDay > 0) return onBookingDay;
+  if (ISO.test(startIso) && ISO.test(bookingIso) && bookingIso.slice(0, 7) >= startIso.slice(0, 7)) {
+    return commissionBasisPoints(startIso, todayIso);
+  }
+  return 0;
+}
+
+export type CommissionBookingItem = {
+  introducerId: string;
+  day: string;
+  netCents: number;
+};
+
+/**
+ * Pure per-introducer, per-month aggregation of net revenue (ex. VAT) and commission (rounded once per month).
+ */
+export function aggregateIntroducerCommissions(
+  items: readonly CommissionBookingItem[],
+  startOf: ReadonlyMap<string, string>,
+  todayIso: string,
+): Map<string, Map<string, { net: number; commission: number }>> {
+  const out = new Map<string, Map<string, { net: number; commission: number }>>();
+  for (const item of items) {
+    if (!item.introducerId || !(item.netCents > 0)) continue;
+    const start = startOf.get(item.introducerId);
+    if (!start) continue;
+    const bp = activeCommissionBp(start, item.day, todayIso);
+    if (bp <= 0) continue;
+    const month = item.day.slice(0, 7);
+    const months = out.get(item.introducerId) ?? new Map<string, { net: number; commission: number }>();
+    const cell = months.get(month) ?? { net: 0, commission: 0 };
+    cell.net += item.netCents;
+    cell.commission += item.netCents * bp;
+    months.set(month, cell);
+    out.set(item.introducerId, months);
+  }
+  return out;
+}
+
 /** When the rate next changes (the next anniversary up to year 5), or null once it is locked at 0.5%. */
 export function nextRateChange(startIso: string, onIso: string): { on: string; basisPoints: number } | null {
   const year = tenureYear(startIso, onIso);

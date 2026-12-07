@@ -1,8 +1,9 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { amsterdamToday } from "@/lib/drivers/time";
-import { commissionBasisPoints, nextRateChange } from "./commission";
+import { grossEuros, vatOf } from "./financials-vat";
+import { aggregateIntroducerCommissions, commissionBasisPoints, nextRateChange, type CommissionBookingItem } from "./commission";
 
 /** One Amsterdam calendar month of an introducer's commission. */
 export type CommissionMonth = {
@@ -52,58 +53,104 @@ export function monthLabel(month: string): string {
 
 export const isMonth = (value: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 
-/** The first instant of an Amsterdam month, as SQL. */
-const monthStart = (month: string) => sql`(${`${month}-01`}::timestamp at time zone 'Europe/Amsterdam')`;
-
-/** Net of the 9% VAT: gross received divided by 1.09. */
-const netExcludingRideVat = (paidCents: number) => Math.round(paidCents / 1.09);
-
 /**
- * Commission per introducer per Amsterdam month, from `from` (YYYY-MM) to now. A payment counts once it is paid on a
- * completed corporate booking of a partner the introducer brought in; it earns the rate of the day it was received, so a
- * month that spans an anniversary is split correctly, and it falls in the Amsterdam month it was received in.
+ * Commission per introducer per Amsterdam month, from `from` (YYYY-MM) to now.
+ * Joins introducers -> corporate_contacts -> quote_requests and includes qualifying partner bookings
+ * with status `paid`, `completed`, or `paymentStatus = 'PAID'` (excluding cancelled/declined).
+ * Net amount (ex. VAT) is calculated from the booking's VAT breakdown (9% / 21%) and multiplied by
+ * the introducer's active tenure year rate.
  */
 async function commissionByMonth(from: string, introducerIds?: string[]) {
   const people = await db
     .select({ id: schema.introducers.id, startDate: schema.introducers.startDate, createdAt: schema.introducers.createdAt })
     .from(schema.introducers)
     .where(introducerIds ? inArray(schema.introducers.id, introducerIds) : undefined);
+  const today = amsterdamToday();
   const startOf = new Map(people.map((p) => [p.id, p.startDate ?? amsterdamToday(p.createdAt)]));
   if (people.length === 0) return new Map<string, Map<string, { net: number; commission: number }>>();
-  const paid = await db
+
+  const q = schema.quoteRequests;
+  const contacts = schema.corporateContacts;
+  const pay = schema.payments;
+  const mb = schema.moneybirdInvoices;
+
+  const molliePaidNetSql = sql<number>`coalesce((
+    select sum(${pay.amountCents} - ${pay.refundedCents} - ${pay.chargedBackCents})
+    from ${pay}
+    where ${pay.requestId} = ${q.id} and ${pay.status} = 'paid'
+  ), 0)`.mapWith(Number);
+
+  const mollieRefundedSql = sql<number>`coalesce((
+    select sum(${pay.refundedCents} + ${pay.chargedBackCents})
+    from ${pay}
+    where ${pay.requestId} = ${q.id} and ${pay.status} = 'paid'
+  ), 0)`.mapWith(Number);
+
+  const moneybirdPaidSql = sql<number>`coalesce((
+    select greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)
+    from ${mb}
+    where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null
+    order by ${mb.createdAt} desc
+    limit 1
+  ), 0)`.mapWith(Number);
+
+  const rows = await db
     .select({
-      introducerId: schema.corporateContacts.introducerId,
-      amountCents: schema.payments.amountCents,
-      paidAt: schema.payments.paidAt,
+      introducerId: contacts.introducerId,
+      status: q.status,
+      paymentStatus: q.paymentStatus,
+      quotedAmount: q.quotedAmount,
+      priceEstimate: q.priceEstimate,
+      pickupAt: q.pickupAt,
+      createdAt: q.createdAt,
+      molliePaidNetCents: molliePaidNetSql,
+      mollieRefundedCents: mollieRefundedSql,
+      moneybirdPaidCents: moneybirdPaidSql,
     })
-    .from(schema.payments)
-    .innerJoin(schema.quoteRequests, eq(schema.quoteRequests.id, schema.payments.requestId))
-    .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, schema.quoteRequests.corporateContactId))
+    .from(schema.introducers)
+    .innerJoin(contacts, eq(contacts.introducerId, schema.introducers.id))
+    .innerJoin(q, eq(q.corporateContactId, contacts.id))
     .where(
       and(
-        eq(schema.payments.status, "paid"),
-        eq(schema.quoteRequests.status, "completed"),
-        isNotNull(schema.corporateContacts.introducerId),
-        inArray(schema.corporateContacts.introducerId, [...startOf.keys()]),
-        isNotNull(schema.payments.paidAt),
-        gte(schema.payments.paidAt, monthStart(from)),
+        inArray(schema.introducers.id, [...startOf.keys()]),
+        ne(q.status, "cancelled"),
+        isNull(q.declinedAt),
+        or(
+          inArray(q.status, ["paid", "completed"]),
+          sql`upper(coalesce(${q.paymentStatus}, '')) = 'PAID'`,
+        ),
+        sql`coalesce(${q.pickupAt}::timestamp, (${q.createdAt} at time zone 'Europe/Amsterdam')) >= ${`${from}-01`}::timestamp`,
       ),
     );
-  // introducer → month → net and commission × 10 000 (rounded once per month)
-  const out = new Map<string, Map<string, { net: number; commission: number }>>();
-  for (const row of paid) {
-    if (!row.introducerId || !row.paidAt) continue;
-    const day = amsterdamToday(row.paidAt);
-    const month = day.slice(0, 7);
-    const net = netExcludingRideVat(row.amountCents);
-    const months = out.get(row.introducerId) ?? new Map();
-    const cell = months.get(month) ?? { net: 0, commission: 0 };
-    cell.net += net;
-    cell.commission += net * commissionBasisPoints(startOf.get(row.introducerId)!, day);
-    months.set(month, cell);
-    out.set(row.introducerId, months);
+
+  const items: CommissionBookingItem[] = [];
+  for (const row of rows) {
+    if (!row.introducerId) continue;
+    const rawPickupDay = typeof row.pickupAt === "string" ? row.pickupAt.slice(0, 10) : "";
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(rawPickupDay) ? rawPickupDay : amsterdamToday(row.createdAt);
+    const receivedCents = Math.max(row.moneybirdPaidCents, row.molliePaidNetCents);
+    const grossBookingCents = Math.round(grossEuros(row) * 100);
+    const effectiveGrossCents =
+      row.mollieRefundedCents > 0
+        ? Math.max(0, receivedCents)
+        : grossBookingCents > 0
+          ? grossBookingCents
+          : receivedCents;
+    if (effectiveGrossCents <= 0) continue;
+
+    const gross = effectiveGrossCents / 100;
+    const vat = vatOf(gross, row.priceEstimate);
+    const netCents = Math.max(0, Math.round((gross - vat.low - vat.high) * 100));
+    if (netCents <= 0) continue;
+
+    items.push({
+      introducerId: row.introducerId,
+      day,
+      netCents,
+    });
   }
-  return out;
+
+  return aggregateIntroducerCommissions(items, startOf, today);
 }
 
 /** The figures for one introducer and one month, worked out now on the server (never taken from the browser). */

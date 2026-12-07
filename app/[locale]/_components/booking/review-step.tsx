@@ -357,7 +357,6 @@ export function ReviewStep({
   cancellationHours = 24,
   minHours = MIN_HOURS,
 }: {
-  /** Paid at booking (the client's rules of 15 Nov 2026): the button pays, and the schedule is spelled out */
   payOnline?: boolean;
   headingRef: React.RefObject<HTMLHeadingElement | null>;
   variant: "public" | "portal";
@@ -378,19 +377,14 @@ export function ReviewStep({
   messages: TripMessages;
   dateTimeCopy: DateTimeCopy;
   onEdit: (step: BookingStep) => void;
-  /** Optional inline updaters so edits stay on the review step without restarting the flow */
   onUpdateTrip?: (nextTrip: Trip) => void;
   onUpdateDetails?: (nextDetails: DetailsEntry) => void;
-  /** `shown`: the payment plan and total the customer agreed to on this screen (checked again by the server) */
   onSend: (quoted: ReturnType<typeof tripPrice>, shown: { plan: string; totalCents: number; payNow?: boolean } | null) => void;
-  /** After Book and pay: this screen stays, Mollie is the other tab, and the button follows the payment. */
   sentPayment?: { reference: string; checkoutUrl: string | null; guestKey: string | null; popupBlocked?: boolean } | null;
   leadMinutes?: number;
   leadError?: string;
-  /** Included waiting at pickup from Settings → Booking rules; free allowance before stop waits are billed. */
   waitingMinutes?: number;
   cancellationHours?: number;
-  /** Minimum billed / hourly duration from Settings → Booking rules. */
   minHours?: number;
 }) {
   const hourChoices = hourlyDurations(minHours);
@@ -764,7 +758,6 @@ export function ReviewStep({
   const activeSingleVehicle = picks.length === 1 ? vehicleByKey(picks[0].key) : undefined;
   const label = selectionLabel(t, trip);
   const mix = previewCars(trip, vehicles);
-  // Suggested from the cars that can be booked now: a model coming soon is left out of `vehicles`
   const advised =
     trip.vehicle === "advise" && picks.length === 0
       ? suggestVehicle(FLEET.filter((car) => vehicles.some((offer) => (normalizeVehicleKey(offer.key) ?? offer.key) === car.key)), { pax: trip.pax, bags: trip.bags })
@@ -956,7 +949,7 @@ export function ReviewStep({
             </div>
           </section>
 
-          {/* Ride Details Card with SERVICE TYPE segmented toggle */}
+          {/* Ride Details Card with SERVICE TYPE segmented toggle (only rendered when editing) */}
           <section
             aria-label={t.reviewRide}
             className="box-border flex h-full min-w-0 flex-col gap-3 rounded-[20px] border border-solid border-ink-150 bg-white p-5 text-ink-950 md:p-6"
@@ -966,29 +959,31 @@ export function ReviewStep({
               {renderSectionActions("ride", startEditRide, saveRide)}
             </div>
 
-            <div className="w-fit max-w-full self-start border-0 border-b border-solid border-ink-150 pb-3">
-              <span className="mb-2 block text-xs uppercase tracking-wider text-slate-400">{t.modeLabel}</span>
-              <div role="group" aria-label={t.modeLabel} className="review-mode-track inline-flex w-fit max-w-full rounded-full p-1">
-                {(["oneway", "hourly"] as const).map((mode) => {
-                  const selected = (editingSection === "ride" ? draftMode : trip.mode) === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setRideMode(mode);
-                      }}
-                      className={`review-mode-pill h-[34px] cursor-pointer rounded-full border-0 px-3 text-[12px] sm:px-4 sm:text-[13px] ${selected ? "review-mode-pill-on font-bold" : "review-mode-pill-off font-medium"}`}
-                    >
-                      {mode === "oneway" ? t.modeOneWay : t.modeHourly}
-                    </button>
-                  );
-                })}
+            {editingSection === "ride" && (
+              <div className="w-fit max-w-full self-start border-0 border-b border-solid border-ink-150 pb-3">
+                <span className="mb-2 block text-xs uppercase tracking-wider text-slate-400">{t.modeLabel}</span>
+                <div role="group" aria-label={t.modeLabel} className="review-mode-track inline-flex w-fit max-w-full rounded-full p-1">
+                  {(["oneway", "hourly"] as const).map((mode) => {
+                    const selected = draftMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setRideMode(mode);
+                        }}
+                        className={`review-mode-pill h-[34px] cursor-pointer rounded-full border-0 px-3 text-[12px] sm:px-4 sm:text-[13px] ${selected ? "review-mode-pill-on font-bold" : "review-mode-pill-off font-medium"}`}
+                      >
+                        {mode === "oneway" ? t.modeOneWay : t.modeHourly}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="flex min-h-0 flex-1 flex-col">
               {editingSection === "ride" ? (
@@ -1387,5 +1382,3 @@ export function ReviewStep({
     </section>
   );
 }
-
-

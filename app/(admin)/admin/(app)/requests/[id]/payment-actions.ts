@@ -1,6 +1,6 @@
 "use server";
 
-import { refresh } from "next/cache";
+import { refresh, revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
@@ -31,6 +31,7 @@ export async function checkPayments(_prev: PaymentActionState, formData: FormDat
       failed = true;
     });
   }
+  revalidatePath("/admin/introducers");
   refresh();
   return failed ? { error: t.failed } : { ok: true };
 }
@@ -44,6 +45,7 @@ export async function refundAction(_prev: PaymentActionState, formData: FormData
   const euros = Number(input.data.amount.replace(",", "."));
   if (!Number.isFinite(euros) || euros <= 0) return { error: t.refundInvalid };
   const result = await refundPayment(input.data.paymentId, Math.round(euros * 100), admin.id);
+  revalidatePath("/admin/introducers");
   refresh();
   if (result.status === "done") return { ok: true };
   const messages: Record<string, string> = {
@@ -76,6 +78,7 @@ export async function declineAction(_prev: PaymentActionState, formData: FormDat
   if (!id.success) return { error: t.failed };
   const reason = String(formData.get("reason") ?? "");
   const result = await declineBooking(id.data, admin.id, reason);
+  revalidatePath("/admin/introducers");
   refresh();
   if (result.status === "done") return { ok: true };
   return { error: result.error === "not_open" ? t.stale : t.failed };

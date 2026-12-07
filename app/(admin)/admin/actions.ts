@@ -226,6 +226,7 @@ export async function updateRequest(_prev: UpdateState, formData: FormData): Pro
   const { syncAddonStock } = await import("@/app/(admin)/admin/(app)/addons/actions");
   await syncAddonStock(before.status, saved.status, saved.extras).catch((err) => console.error("[addons] stock", err));
   revalidatePath("/admin/corporate");
+  revalidatePath("/admin/introducers");
   revalidatePath("/admin");
   revalidatePath(`/admin/requests/${saved.id}`);
   revalidatePath("/admin/financials");

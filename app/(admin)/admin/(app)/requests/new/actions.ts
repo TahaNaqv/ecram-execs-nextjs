@@ -203,6 +203,7 @@ export async function createBookingForPartner(_prev: NewBookingState, formData: 
     syncAfter(request.id, { deliver: (partner && kind) || values.notifyClient === "on" ? "Email" : "Manual" });
   }
   revalidatePath("/admin/corporate");
+  revalidatePath("/admin/introducers");
   revalidatePath("/admin");
   if (request.corporateContactId) revalidatePath(`/admin/corporate/${request.corporateContactId}`);
   // The form opens this page once. redirect() here is replayed when New booking is opened again.
