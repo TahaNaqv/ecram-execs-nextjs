@@ -69,13 +69,35 @@ install_dependencies() {
   printf '%s' "$sum" > node_modules/.deploy-lock-sum
 }
 
+# tsconfig.json lists the running build's route types (.next/types, .next/dev/types), so the new build's type check reads them
+# too, and a page deleted since the last deploy fails it ("Cannot find module '…/route.js'"). Those files are only for type
+# checking and are never served, so they wait outside the project while the new version builds, and come back afterwards.
+# (Not into a folder inside the project: tsconfig's "**/*.ts" would find them there.)
+LIVE_TYPES_ASIDE=""
+hide_live_types() {
+  LIVE_TYPES_ASIDE=$(mktemp -d "${TMPDIR:-/tmp}/ecram-live-types.XXXXXX")
+  if [ -d .next/types ]; then mv .next/types "$LIVE_TYPES_ASIDE/types"; fi
+  if [ -d .next/dev/types ]; then mv .next/dev/types "$LIVE_TYPES_ASIDE/dev-types"; fi
+}
+
+restore_live_types() {
+  [ -n "$LIVE_TYPES_ASIDE" ] || return 0
+  if [ -d .next ] && [ -d "$LIVE_TYPES_ASIDE/types" ]; then mv "$LIVE_TYPES_ASIDE/types" .next/types; fi
+  if [ -d .next/dev ] && [ -d "$LIVE_TYPES_ASIDE/dev-types" ]; then mv "$LIVE_TYPES_ASIDE/dev-types" .next/dev/types; fi
+  rm -rf "$LIVE_TYPES_ASIDE"
+  LIVE_TYPES_ASIDE=""
+}
+
 # Builds into $BUILD_DIR. Next adds that folder to tsconfig.json while it does; that file is put back either way.
 build_aside() {
   rm -rf "$BUILD_DIR"
+  hide_live_types
   if NEXT_DIST_DIR="$BUILD_DIR" npm run build; then
+    restore_live_types
     git checkout -- tsconfig.json
     return 0
   fi
+  restore_live_types
   git checkout -- tsconfig.json 2>/dev/null || true
   rm -rf "$BUILD_DIR"
   return 1
