@@ -20,7 +20,9 @@ git() { return 0; }
 HEALTHY=1
 healthy() { [ "$HEALTHY" = 1 ] && [ "$(marker .next)" = "new" ]; }  # the stand-in site is healthy when the new build is live
 BUILD_WORKS=1
+SAW_LIVE_TYPES=0
 npm() { # `npm run build` writes a build to the folder it was told to use, or fails halfway like a broken build
+  if [ -e .next/types ] || [ -e .next/dev/types ]; then SAW_LIVE_TYPES=1; fi  # what the type check would have read
   mkdir -p "$NEXT_DIST_DIR"
   if [ "$BUILD_WORKS" = 1 ]; then echo new > "$NEXT_DIST_DIR/marker"; else echo broken > "$NEXT_DIST_DIR/marker"; return 1; fi
 }
@@ -51,6 +53,25 @@ check "the resized pictures came along" test -f .next/cache/images/a.webp
 check "the build folder is gone" test ! -e "$BUILD_DIR"
 check "the service was restarted once" test "$RESTARTS" -eq 1
 check "the new version counts as healthy" healthy
+
+echo "The running build's route types are hidden from the new build's type check"
+for outcome in 1 0; do
+  fresh; BUILD_WORKS=$outcome; SAW_LIVE_TYPES=0
+  mkdir -p .next/types .next/dev/types; echo stale > .next/types/validator.ts; echo stale > .next/dev/types/routes.d.ts
+  build_aside
+  label=$([ "$outcome" = 1 ] && echo "good" || echo "failed")
+  check "the $label build did not see .next/types" test "$SAW_LIVE_TYPES" -eq 0
+  check "they are back in the live build after a $label build" test "$(cat .next/types/validator.ts 2>/dev/null)" = stale
+  check "the dev types are back too after a $label build" test "$(cat .next/dev/types/routes.d.ts 2>/dev/null)" = stale
+  check "nothing is left in the folder they waited in" test -z "$LIVE_TYPES_ASIDE"
+done
+
+echo "A first deploy with no live build yet"
+fresh; rm -rf .next
+build_aside; status=$?
+check "it builds" test "$status" -eq 0
+swap_in
+check "the new build is live" test "$(marker .next)" = new
 
 echo "A new version that does not come up is rolled back"
 fresh
