@@ -30,6 +30,18 @@ export type ReceiptLine = {
   fromRate?: boolean;
 };
 
+/** Formats a receipt line label without duplicating the Private Security prefix or duration suffix. */
+export function formatReceiptLineLabel(item: Pick<ReceiptLine, "label" | "section" | "detail">): string {
+  const base = item.label.trim();
+  const detail = item.detail?.trim();
+  const hasDetail = Boolean(detail && base.toLowerCase().includes(detail.toLowerCase()));
+  const withDetail = detail && !hasDetail ? `${base} (${detail})` : base;
+  if (!item.section) return withDetail;
+  const lower = withDetail.toLowerCase();
+  if (lower.startsWith("private security") || lower.startsWith("beveiliging")) return withDetail;
+  return `${item.section}: ${withDetail}`;
+}
+
 export function receiptLineItems(p: Price, t: ReceiptWords, names: readonly string[]): ReceiptLine[] | null {
   const vat = vatByRate(p);
   const extrasNet = (p.extras ?? []).reduce((sum, line) => sum + line.amount, 0);
@@ -37,14 +49,20 @@ export function receiptLineItems(p: Price, t: ReceiptWords, names: readonly stri
   const km = p.legs.reduce((sum, leg) => sum + (leg.km?.lines ?? []).reduce((n, line) => n + line.amount, 0), 0);
   const extras = (p.extras ?? []).map((line, i) => {
     const rawName = names[i] ?? line.key;
-    const cp = isCloseProtectionTier(line.key);
-    const label = cp ? rawName : `${line.count} × ${rawName}`;
+    const isCp = isCloseProtectionTier(line.key);
+    const label = isCp ? rawName : `${line.count} × ${rawName}`;
+    const hoursLabel = isCloseProtectionTier(line.key) ? closeProtectionHoursLabel(line.key) : undefined;
+    const needsDetail = Boolean(hoursLabel && !rawName.toLowerCase().includes(hoursLabel.toLowerCase()));
     return {
       low: line.vatRate === VAT_RATE,
       label,
       cents: line.amount,
-      ...(isCloseProtectionTier(line.key)
-        ? { section: "Private Security Services", detail: closeProtectionHoursLabel(line.key), vatCents: line.vat }
+      ...(isCp
+        ? {
+            section: "Private Security Services",
+            ...(needsDetail ? { detail: hoursLabel } : {}),
+            vatCents: line.vat,
+          }
         : {}),
       ...(line.onRequest ? { onRequest: true } : {}),
       ...(line.fromRate ? { fromRate: true } : {}),

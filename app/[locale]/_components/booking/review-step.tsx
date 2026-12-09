@@ -31,7 +31,7 @@ import { hourlyDurations } from "@/lib/quotes/constants";
 import { MAX_STOPS } from "@/lib/quotes/stops";
 import { MIN_HOURS, type Price, type RateOverrides } from "@/lib/pricing/rates";
 import { type CloseProtectionRateOverrides } from "@/lib/pricing/close-protection";
-import { receiptLineItems } from "@/lib/pricing/receipt-lines";
+import { formatReceiptLineLabel, receiptLineItems } from "@/lib/pricing/receipt-lines";
 import { adjacentPlaceTexts, carsCapacityProblem, involvesAirport, MAX_PER_CAR, normalizeTrip, samePlace, type Place, type Stop, type Trip } from "./trip";
 import { cleanPhoneInput } from "@/lib/phone";
 import { isBeforeLead, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
@@ -287,9 +287,7 @@ function openReviewReceipt(reference: string, locale: string, paidLabel: string,
   ].filter((row): row is [string, string] => Boolean(row[1]));
   if (priceItems && receipt.price) {
     for (const item of priceItems) {
-      const displayLabel = item.section
-        ? `${item.section} — ${item.label}${item.detail ? ` (${item.detail})` : ""}`
-        : item.label;
+      const displayLabel = formatReceiptLineLabel(item);
       const value = item.onRequest
         ? (receipt.onRequestLabel ?? copy.priceFromWord)
         : item.fromRate
@@ -305,8 +303,8 @@ function openReviewReceipt(reference: string, locale: string, paidLabel: string,
     rows.push([copy.priceTotal, totalValue]);
     if (receipt.price.onRequest) rows.push([copy.receiptStatus, copy.closeProtectionManualNote]);
   }
-  const html = `<!DOCTYPE html><html lang="${locale}"><head><meta charset="utf-8"><title>${reference}</title></head><body style="font-family:Georgia,serif;margin:32px;color:#0a1942"><h1>${reference}</h1><table>${rows
-    .map(([label, value]) => `<tr><th align="left" style="padding:6px 16px 6px 0">${String(label).replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"))}</th><td>${String(value).replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"))}</td></tr>`)
+  const html = `<!DOCTYPE html><html lang="${locale}"><head><meta charset="utf-8"><title>${reference}</title></head><body style="font-family:Georgia,serif;margin:32px;color:#0a1942"><h1>${reference}</h1><table style="border-collapse:collapse;width:100%;max-width:640px">${rows
+    .map(([label, value]) => `<tr><th align="left" style="padding:6px 20px 6px 0;vertical-align:top;overflow-wrap:anywhere">${String(label).replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"))}</th><td style="padding:6px 0;text-align:right;white-space:nowrap;vertical-align:top">${String(value).replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"))}</td></tr>`)
     .join("")}</table></body></html>`;
   const blob = new Blob([html], { type: "text/html" });
   const url = URL.createObjectURL(blob);

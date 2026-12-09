@@ -4,7 +4,7 @@ import { asPrice, grossEuros, vatOf } from "@/lib/admin/financials-vat";
 import type { Locale } from "@/lib/i18n/config";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { extraName, type ExtraNames } from "@/lib/pricing/extras";
-import { receiptLineItems, type ReceiptWords } from "@/lib/pricing/receipt-lines";
+import { formatReceiptLineLabel, receiptLineItems, type ReceiptWords } from "@/lib/pricing/receipt-lines";
 import { centsOf, formatCents, formatCurrency, type Price } from "@/lib/pricing/rates";
 import { vatSplit } from "@/lib/payments/charges";
 import { feeWithVatCents, serviceFeeCents } from "@/lib/payments/schedule";
@@ -100,7 +100,7 @@ function rateCardLines(price: Price, gross: number, words: ReceiptWords, names: 
     const items = receiptLineItems(price, words, (price.extras ?? []).map((line) => extraName(names, line)));
     if (!items) return null;
     return items.map((item) => ({
-      label: item.section ? `${item.section} — ${item.label}${item.detail ? ` (${item.detail})` : ""}` : item.label,
+      label: formatReceiptLineLabel(item),
       value: item.onRequest
         ? (names.closeProtectionOnRequest ?? "On Request")
         : item.fromRate

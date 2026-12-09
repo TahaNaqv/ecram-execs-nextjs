@@ -93,8 +93,11 @@ function snapshotLines(p: Price, r: InvoiceBooking, labels: InvoiceLabels): Invo
     if (line.vatRate !== VAT_RATE && line.vatRate !== SERVICE_FEE_VAT_RATE) return null;
     const rate: Rate = line.vatRate === VAT_RATE ? "low" : "high";
     const baseDesc = extraLineDisplayLabel(labels.addOns, line);
-    const description = isCloseProtectionTier(line.key)
-      ? `Private Security Services · ${baseDesc} (${closeProtectionHoursLabel(line.key)})`
+    const cpHours = isCloseProtectionTier(line.key) ? closeProtectionHoursLabel(line.key) : null;
+    const description = cpHours
+      ? baseDesc.toLowerCase().includes(cpHours.toLowerCase())
+        ? baseDesc
+        : `${baseDesc} (${cpHours})`
       : baseDesc;
     lines.push({ description, cents: amount + vat, rate, ledger: "extras" });
   }

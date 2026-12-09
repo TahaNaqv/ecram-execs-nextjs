@@ -18,7 +18,7 @@ import { siteConfig } from "@/lib/site-config";
 import { bookingTotalEuros, formatCents, formatCurrency, formatCurrencyEn, lineDay, priceNet, type Price } from "@/lib/pricing/rates";
 import { extraName, extrasLine, type ExtraNames } from "@/lib/pricing/extras";
 import { isCloseProtectionExtraLine } from "@/lib/pricing/close-protection";
-import { receiptLineItems } from "@/lib/pricing/receipt-lines";
+import { formatReceiptLineLabel, receiptLineItems } from "@/lib/pricing/receipt-lines";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { templateOverride, type TemplateKey } from "@/lib/admin/templates";
 import { mollieConfigured } from "@/lib/mollie/config";
@@ -748,7 +748,7 @@ function receiptBreakdownTableHtml(
     if (items) {
       for (const item of items) {
         const border = item.divider ? ";border-top:1px solid #e4e4e7;padding-top:6px" : "";
-        const displayLabel = item.section ? `${item.section}: ${item.label}` : item.label;
+        const displayLabel = formatReceiptLineLabel(item);
         rows.push(
           `<tr><td style="${cell};padding-right:24px;color:#52525b${border}">${esc(displayLabel)}</td><td style="${cell};text-align:right;white-space:nowrap${border}">${esc(formatCurrencyEn(item.cents / 100))}</td></tr>`,
         );

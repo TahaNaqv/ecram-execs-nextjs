@@ -354,8 +354,9 @@ export async function GET(request: NextRequest) {
     .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #71717a; }
     .val { margin-top: 4px; font-weight: 600; }
     table { width: 100%; border-collapse: collapse; margin-top: 24px; }
-    th, td { padding: 12px 0; border-bottom: 1px solid #e4e4e7; font-size: 14px; text-align: left; }
-    th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    th, td { padding: 12px 0; border-bottom: 1px solid #e4e4e7; font-size: 14px; text-align: left; vertical-align: top; }
+    th:first-child, td:first-child { padding-right: 20px; overflow-wrap: anywhere; }
+    th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .total { font-size: 16px; font-weight: 700; border-top: 2px solid #09090b; }
     .actions { margin-top: 24px; display: flex; gap: 12px; }
     .btn { display: inline-block; padding: 10px 16px; border-radius: 10px; background: #09090b; color: #fff; text-decoration: none; font-size: 13px; font-weight: 600; }

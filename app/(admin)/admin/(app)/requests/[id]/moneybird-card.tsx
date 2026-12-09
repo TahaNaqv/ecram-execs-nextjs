@@ -17,20 +17,19 @@ import { CreditForm, ReissueButton, RetryButton } from "./moneybird-controls";
 const euros = (cents: number | null | undefined) => (cents == null ? "—" : formatEuro((cents / 100).toFixed(2)));
 
 /**
- * Moneybird receipt URL for admins on /admin/requests/[id]: uses the invoice's distinct public Moneybird receipt URL
- * when available, otherwise falls back to the authenticated admin Moneybird PDF receipt endpoint so "View invoice"
- * opens the Moneybird receipt rather than duplicating the Moneybird dashboard link.
+ * Direct hosted Moneybird invoice/receipt URL for admins on /admin/requests/[id]: prefers the hosted public Moneybird
+ * invoice/payment URL when distinct from the Moneybird dashboard URL, and otherwise uses `getInvoiceUrl(row)` so
+ * "View invoice" always opens Moneybird directly rather than an internal HTML/PDF receipt route.
  */
-function moneybirdReceiptHref(
-  requestId: string,
-  row: { id?: string; moneybirdId: string | null; url: string | null; paymentUrl?: string | null },
-): string {
+function moneybirdDirectInvoiceUrl(
+  row: { moneybirdId: string | null; url: string | null; paymentUrl?: string | null },
+): string | null {
   const inMoneybird = moneybirdInvoiceLink(row.moneybirdId || "");
-  const external = getInvoiceUrl(row);
-  if (external && external !== inMoneybird) return external;
-  const params = new URLSearchParams({ source: "moneybird", inline: "1" });
-  if (row.id) params.set("invoiceId", row.id);
-  return `/api/admin/financials/receipt/${encodeURIComponent(requestId)}?${params.toString()}`;
+  const viewUrl = getInvoiceUrl({ url: row.url });
+  if (viewUrl && viewUrl !== inMoneybird) return viewUrl;
+  const payUrl = getInvoiceUrl({ paymentUrl: row.paymentUrl }, { preferPayment: true });
+  if (payUrl && payUrl !== inMoneybird) return payUrl;
+  return getInvoiceUrl(row);
 }
 
 const TONE: Record<string, string> = {
@@ -70,7 +69,7 @@ export async function MoneybirdHeaderActions({ r }: { r: QuoteRequest }) {
         .where(eq(schema.corporateContacts.id, r.corporateContactId))
         .limit(1)
     : [];
-  const receiptUrl = live ? moneybirdReceiptHref(r.id, live) : null;
+  const receiptUrl = live ? moneybirdDirectInvoiceUrl(live) : null;
   const inMoneybird = live ? moneybirdInvoiceLink(live.moneybirdId || "") : null;
   const canRetry = connected && (!live ? confirmed : Boolean(error) && (!error?.startsWith("billing_missing") || (partner && billingComplete(partner))));
   return (
@@ -129,7 +128,7 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
   const links = (row: { id?: string; moneybirdId: string | null; url: string | null; paymentUrl?: string | null; totalCents?: number | null; state?: string }) => {
     // Open in Moneybird actual website in a new tab
     const inMoneybird = moneybirdInvoiceLink(row.moneybirdId || "");
-    const receiptUrl = moneybirdReceiptHref(r.id, row);
+    const receiptUrl = moneybirdDirectInvoiceUrl(row);
 
     return (
       <div className="flex flex-wrap gap-2">

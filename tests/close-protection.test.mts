@@ -19,7 +19,7 @@ import {
   removeCloseProtectionFromPrice,
   vatByRate,
 } from "../lib/pricing/rates.ts";
-import { receiptLineItems, type ReceiptWords } from "../lib/pricing/receipt-lines.ts";
+import { formatReceiptLineLabel, receiptLineItems, type ReceiptWords } from "../lib/pricing/receipt-lines.ts";
 
 const SAMPLE_ADDONS: ExtraNames = {
   trailer: "Luggage Trailer",
@@ -177,6 +177,15 @@ assert.ok(items);
 const cpItem = items.find((i) => i.label === "Private Security: One Close Protection Officer (8 Hours)");
 assert.ok(cpItem);
 assert.equal(cpItem.cents, 60000);
+assert.equal(formatReceiptLineLabel(cpItem), "Private Security: One Close Protection Officer (8 Hours)");
+
+const names12h = (p12h.extras ?? []).map((line) => extraName(SAMPLE_ADDONS, line));
+const items12h = receiptLineItems(p12h, RECEIPT_WORDS, names12h);
+assert.ok(items12h);
+const cp12Item = items12h.find((i) => i.label.includes("12 Hours"));
+assert.ok(cp12Item);
+assert.equal(cp12Item.detail, undefined);
+assert.equal(formatReceiptLineLabel(cp12Item), "Private Security: One Close Protection Officer (12 Hours)");
 
 const combinedLine = extrasLine(SAMPLE_ADDONS, [{ key: "champagne", count: 1 }], "cp_8h_1officer");
 assert.equal(combinedLine, "1 × Champagne, Private Security: One Close Protection Officer (8 Hours)");

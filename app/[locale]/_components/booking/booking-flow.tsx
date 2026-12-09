@@ -16,7 +16,7 @@ import {
 } from "@/lib/fleet/vehicles";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
-import { receiptLineItems, type ReceiptLine } from "@/lib/pricing/receipt-lines";
+import { formatReceiptLineLabel, receiptLineItems, type ReceiptLine } from "@/lib/pricing/receipt-lines";
 import {
   closeProtectionPackageTitle,
   closeProtectionRateCents,
@@ -2161,16 +2161,16 @@ export function DownloadableReceiptCard({
   const settlement = readSettlement(receipt?.settlement);
   const settlementLines = settlementRows(settlement, t, locale, euro);
   const lines = receiptLines(quoted, price?.total ?? null, receipt?.extraNames ?? [], t).map(
-    ({ label, cents, divider, section, detail, vatCents, onRequest, fromRate }) => ({
-      label: section ? `${section} — ${label}${detail ? ` (${detail})` : ""}` : label,
-      value: onRequest
+    (item) => ({
+      label: formatReceiptLineLabel(item),
+      value: item.onRequest
         ? (receipt?.onRequestLabel ?? t.priceFromWord)
-        : fromRate
-          ? `${receipt?.fromPrefix ?? t.priceFromWord} ${euro(cents)}`
-          : vatCents != null
-            ? `${euro(cents)} (+ 21% VAT)`
-            : euro(cents),
-      divider,
+        : item.fromRate
+          ? `${receipt?.fromPrefix ?? t.priceFromWord} ${euro(item.cents)}`
+          : item.vatCents != null
+            ? `${euro(item.cents)} (+ 21% VAT)`
+            : euro(item.cents),
+      divider: item.divider,
     }),
   );
   const total = quoted && !quoted.exact ? `${receipt?.fromPrefix ?? t.priceFromWord} ${euro(totalAmount)}` : euro(totalAmount);
@@ -2283,16 +2283,16 @@ export function DownloadableReceiptCard({
 
               <div className="mt-3 flex flex-col gap-1.5 border-t border-zinc-400/30 pt-3 text-[13px] text-zinc-200">
                 {lines.map((line) => (
-                  <div key={line.label} className={`flex items-center justify-between gap-3 ${line.divider ? "mt-1.5 border-t border-zinc-400/30 pt-3" : ""}`}>
-                    <span className="min-w-0">{line.label}</span>
-                    <span className="shrink-0 font-medium text-[#ffffff] tabular-nums">{line.value}</span>
+                  <div key={line.label} className={`flex items-start justify-between gap-4 ${line.divider ? "mt-1.5 border-t border-zinc-400/30 pt-3" : ""}`}>
+                    <span className="min-w-0 flex-1 break-words">{line.label}</span>
+                    <span className="shrink-0 text-right font-medium whitespace-nowrap text-[#ffffff] tabular-nums">{line.value}</span>
                   </div>
                 ))}
               </div>
 
-              <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-[#06144a] px-3.5 py-3">
-                <span className="font-serif text-[12px] tracking-wide text-zinc-200 uppercase">{t.receiptSettlementTotal}</span>
-                <span className="font-medium text-[#ffffff] tabular-nums">{settlement ? euro(settlement.totalCents) : total}</span>
+              <div className="mt-3 flex items-center justify-between gap-4 rounded-xl bg-[#06144a] px-3.5 py-3">
+                <span className="min-w-0 font-serif text-[12px] tracking-wide text-zinc-200 uppercase">{t.receiptSettlementTotal}</span>
+                <span className="shrink-0 text-right font-medium whitespace-nowrap text-[#ffffff] tabular-nums">{settlement ? euro(settlement.totalCents) : total}</span>
               </div>
 
               {settlementLines.length > 0 && (

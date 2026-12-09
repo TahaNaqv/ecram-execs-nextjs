@@ -115,8 +115,17 @@ export function buildReceiptPdf(input: ReceiptPdfInput): Uint8Array {
   cmds.push("0.82 0.84 0.88 RG", "0.8 w", `48 ${y} m 547 ${y} l S`);
   y -= 24;
   const money = (label: string, value: string) => {
-    text("F1", 11, 48, y, ink, label);
+    const valueWidth = pdfText(value).length * 11 * 0.54;
+    const maxLabelWidth = Math.max(140, 547 - 48 - valueWidth - 16);
+    const maxChars = Math.max(24, Math.floor(maxLabelWidth / (11 * 0.52)));
+    const labelLines = wrap(label, maxChars);
+    const shownLines = labelLines.length > 0 ? labelLines : [""];
+    text("F1", 11, 48, y, ink, shownLines[0]);
     textRight("F2", 11, 547, y, ink, value);
+    for (let i = 1; i < shownLines.length; i++) {
+      y -= 15;
+      text("F1", 11, 48, y, ink, shownLines[i]);
+    }
     y -= 22;
   };
   for (const line of input.lines) {
