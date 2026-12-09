@@ -16,6 +16,23 @@ import { CreditForm, ReissueButton, RetryButton } from "./moneybird-controls";
 
 const euros = (cents: number | null | undefined) => (cents == null ? "—" : formatEuro((cents / 100).toFixed(2)));
 
+/**
+ * Moneybird receipt URL for admins on /admin/requests/[id]: uses the invoice's distinct public Moneybird receipt URL
+ * when available, otherwise falls back to the authenticated admin Moneybird PDF receipt endpoint so "View invoice"
+ * opens the Moneybird receipt rather than duplicating the Moneybird dashboard link.
+ */
+function moneybirdReceiptHref(
+  requestId: string,
+  row: { id?: string; moneybirdId: string | null; url: string | null; paymentUrl?: string | null },
+): string {
+  const inMoneybird = moneybirdInvoiceLink(row.moneybirdId || "");
+  const external = getInvoiceUrl(row);
+  if (external && external !== inMoneybird) return external;
+  const params = new URLSearchParams({ source: "moneybird", inline: "1" });
+  if (row.id) params.set("invoiceId", row.id);
+  return `/api/admin/financials/receipt/${encodeURIComponent(requestId)}?${params.toString()}`;
+}
+
 const TONE: Record<string, string> = {
   paid: "bg-emerald-50 text-emerald-700 ring-emerald-200",
   open: "bg-sky-50 text-sky-700 ring-sky-200",
@@ -53,13 +70,13 @@ export async function MoneybirdHeaderActions({ r }: { r: QuoteRequest }) {
         .where(eq(schema.corporateContacts.id, r.corporateContactId))
         .limit(1)
     : [];
-  const customerUrl = live ? getInvoiceUrl(live) : null;
+  const receiptUrl = live ? moneybirdReceiptHref(r.id, live) : null;
   const inMoneybird = live ? moneybirdInvoiceLink(live.moneybirdId || "") : null;
   const canRetry = connected && (!live ? confirmed : Boolean(error) && (!error?.startsWith("billing_missing") || (partner && billingComplete(partner))));
   return (
     <>
-      {customerUrl ? (
-        <a href={customerUrl} target="_blank" rel="noopener noreferrer" className={`${btn.base} ${btn.secondary} h-9 px-3`}>{t.viewInvoice}</a>
+      {receiptUrl ? (
+        <a href={receiptUrl} target="_blank" rel="noopener noreferrer" title="View Moneybird receipt" className={`${btn.base} ${btn.secondary} h-9 px-3`}>{t.viewInvoice}</a>
       ) : null}
       {inMoneybird ? (
         <a href={inMoneybird} target="_blank" rel="noopener noreferrer" className={`${btn.base} ${btn.primary} h-9 px-3`}>{t.openInMoneybird}</a>
@@ -109,20 +126,20 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
     </span>
   );
 
-  const links = (row: { moneybirdId: string | null; url: string | null; paymentUrl?: string | null; totalCents?: number | null; state?: string }) => {
+  const links = (row: { id?: string; moneybirdId: string | null; url: string | null; paymentUrl?: string | null; totalCents?: number | null; state?: string }) => {
     // Open in Moneybird actual website in a new tab
     const inMoneybird = moneybirdInvoiceLink(row.moneybirdId || "");
-    const customerUrl = getInvoiceUrl(row);
+    const receiptUrl = moneybirdReceiptHref(r.id, row);
 
     return (
       <div className="flex flex-wrap gap-2">
-        {customerUrl && (
+        {receiptUrl && (
           <a
             className={`${btn.base} ${btn.secondary} ${btn.sm}`}
-            href={customerUrl}
+            href={receiptUrl}
             target="_blank"
             rel="noopener noreferrer"
-            title="View invoice in Moneybird"
+            title="View Moneybird receipt"
           >
             {t.viewInvoice}
           </a>
@@ -155,6 +172,7 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
               {badge(live.state)}
             </div>
             <p className="m-0 text-right text-[15px] font-semibold tabular-nums text-zinc-950">{euros(live.totalCents ?? bookingCents)}</p>
+            {links(live)}
           </div>
         )}
 

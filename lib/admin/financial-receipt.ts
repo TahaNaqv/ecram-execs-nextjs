@@ -128,8 +128,10 @@ function partyText(row: ReceiptBooking, b?: ReceiptCopy["bookingWords"]): string
   return `${guests} · ${allBags} ${interpolate(b.bagSplit, { large, small })}`;
 }
 
-/** The same one-page confirmation the booking flow downloads, filled from the stored booking. */
-export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, locale: Locale): Uint8Array {
+export function bookingReceiptBreakdown(
+  row: ReceiptBooking,
+  copy: ReceiptCopy,
+): { lines: { label: string; value: string }[]; totalCents: number; totalLabel: string } {
   const gross = grossEuros({ quotedAmount: row.quotedAmount, priceEstimate: asTotal(row.priceEstimate) });
   const charges = (row.charges ?? []).filter((c) => c.amountCents > 0);
   const balanceChargeEuros = charges
@@ -142,7 +144,6 @@ export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, loca
   const totalWithSeparate = Math.round((gross + separateChargeEuros) * 100) / 100;
 
   const price = asPrice(row.priceEstimate);
-  const journey = routeOf(row, copy.hourly, copy.stopLabel);
   const card = price ? rateCardLines(price, baseGross, copy.words, copy.extras) : null;
   const vat = vatOf(baseGross, row.priceEstimate);
   const baseLines =
@@ -161,6 +162,19 @@ export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, loca
     ];
   });
   const lines = [...baseLines, ...chargeLines];
+  const totalLabel = price?.onRequest
+    ? `${formatCurrency(totalWithSeparate)} (${copy.extras.closeProtectionOnRequest ?? "On Request"})`
+    : price && !price.exact
+      ? `${copy.extras.closeProtectionFromPrefix ?? "From"} ${formatCurrency(totalWithSeparate)}`
+      : formatCurrency(totalWithSeparate);
+
+  return { lines, totalCents: Math.round(totalWithSeparate * 100), totalLabel };
+}
+
+/** The same one-page confirmation the booking flow downloads, filled from the stored booking. */
+export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, locale: Locale): Uint8Array {
+  const journey = routeOf(row, copy.hourly, copy.stopLabel);
+  const { lines, totalLabel } = bookingReceiptBreakdown(row, copy);
 
   return buildReceiptPdf({
     reference: row.reference,
@@ -176,11 +190,7 @@ export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, loca
     vehicle: vehicleLine(row),
     passengers: partyText(row, copy.bookingWords),
     lines,
-    total: price?.onRequest
-      ? `${formatCurrency(totalWithSeparate)} (${copy.extras.closeProtectionOnRequest ?? "On Request"})`
-      : price && !price.exact
-        ? `${copy.extras.closeProtectionFromPrefix ?? "From"} ${formatCurrency(totalWithSeparate)}`
-        : formatCurrency(totalWithSeparate),
+    total: totalLabel,
   });
 }
 

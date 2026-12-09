@@ -1,9 +1,11 @@
 import { connection, NextRequest, NextResponse } from "next/server";
-import { and, eq, or } from "drizzle-orm";
+import { and, desc, eq, or } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { getAdmin } from "@/lib/auth/session";
 import { emailAccessVerificationCode } from "@/lib/email";
 import {
+  bookingReceiptBreakdown,
+  buildBookingReceipt,
   buildPaymentReceipt,
   paymentReceiptBreakdown,
   type ReceiptBooking,
@@ -13,6 +15,7 @@ import {
 import { formatEuro } from "@/lib/admin/format";
 import type { Locale } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
+import { getGuestBooking } from "@/lib/quotes/guest";
 import { withinLimit } from "@/lib/rate-limit";
 import {
   MOLLIE_RECEIPT_COOKIE,
@@ -142,31 +145,61 @@ function renderVerificationGate(id: string, sent: boolean, error: string | null)
 </html>`;
 }
 
+async function latestPaymentForBooking(requestId: string) {
+  const rows = await db
+    .select()
+    .from(schema.payments)
+    .where(eq(schema.payments.requestId, requestId))
+    .orderBy(desc(schema.payments.createdAt));
+  return rows.find((row) => row.status === "paid") ?? rows[0] ?? null;
+}
+
 export async function GET(request: NextRequest) {
   await connection();
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id")?.trim() ?? "";
+    const ref = searchParams.get("ref")?.trim() ?? "";
+    const k = searchParams.get("k")?.trim() ?? "";
     const wantPdf =
       searchParams.get("pdf") === "1" || searchParams.get("format") === "pdf" || searchParams.get("download") === "1";
 
-    if (!id) {
+    if (!id && !ref) {
       return NextResponse.json({ error: "Missing payment id." }, { status: 400, headers: NO_CACHE_HEADERS });
     }
 
-    const found = await resolvePaymentAndBooking(id);
-    if (!found) {
+    const guestBooking = ref && k ? await getGuestBooking(ref, k) : null;
+    const byId = id ? await resolvePaymentAndBooking(id) : null;
+
+    let booking: typeof schema.quoteRequests.$inferSelect | null = null;
+    let payment: typeof schema.payments.$inferSelect | null = null;
+
+    if (byId) {
+      booking = byId.booking;
+      payment = byId.payment;
+    } else if (guestBooking) {
+      const [fullBooking] = await db
+        .select()
+        .from(schema.quoteRequests)
+        .where(eq(schema.quoteRequests.id, guestBooking.id))
+        .limit(1);
+      booking = fullBooking ?? null;
+      payment = booking ? await latestPaymentForBooking(booking.id) : null;
+    }
+
+    if (!booking) {
       return NextResponse.json({ error: "Receipt not found." }, { status: 404, headers: NO_CACHE_HEADERS });
     }
 
-    const { payment, booking } = found;
     const admin = await getAdmin();
     const cookie = request.cookies.get(MOLLIE_RECEIPT_COOKIE)?.value;
-    const authorized = Boolean(admin) || verifyReceiptAccess(cookie, booking.id, payment.id);
+    const guestAuthorized = Boolean(guestBooking && guestBooking.id === booking.id);
+    const authorized =
+      Boolean(admin) || guestAuthorized || (payment ? verifyReceiptAccess(cookie, booking.id, payment.id) : false);
 
     if (!authorized) {
       const wantsJson = wantPdf || request.headers.get("accept")?.includes("application/json");
-      if (wantsJson) {
+      if (wantsJson || !payment || !id) {
         return NextResponse.json({ error: "Verification code required." }, { status: 401, headers: NO_CACHE_HEADERS });
       }
       const sent = searchParams.get("sent") === "1";
@@ -241,17 +274,21 @@ export async function GET(request: NextRequest) {
       },
     };
 
-    const paymentInfo: ReceiptPayment = {
-      amountCents: payment.amountCents,
-      refundedCents: payment.refundedCents,
-      chargedBackCents: payment.chargedBackCents,
-      purpose: payment.purpose,
-      status: payment.status,
-      paymentPlan: booking.paymentPlan,
-    };
+    const paymentInfo: ReceiptPayment | null = payment
+      ? {
+          amountCents: payment.amountCents,
+          refundedCents: payment.refundedCents,
+          chargedBackCents: payment.chargedBackCents,
+          purpose: payment.purpose,
+          status: payment.status,
+          paymentPlan: booking.paymentPlan,
+        }
+      : null;
 
     if (wantPdf) {
-      const pdfBytes = buildPaymentReceipt(receiptInput, paymentInfo, receiptCopy, receiptLocale);
+      const pdfBytes = paymentInfo
+        ? buildPaymentReceipt(receiptInput, paymentInfo, receiptCopy, receiptLocale)
+        : buildBookingReceipt(receiptInput, receiptCopy, receiptLocale);
 
       const safeRef = booking.reference.replace(/[^A-Za-z0-9-]/g, "") || "receipt";
       return new Response(Buffer.from(pdfBytes), {
@@ -264,9 +301,14 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const breakdown = paymentReceiptBreakdown(receiptInput, paymentInfo, receiptCopy);
-    const paidEuros = formatEuro((breakdown.totalCents / 100).toFixed(2));
-    const paidDate = payment.paidAt
+    const breakdown = paymentInfo
+      ? paymentReceiptBreakdown(receiptInput, paymentInfo, receiptCopy)
+      : bookingReceiptBreakdown(receiptInput, receiptCopy);
+    const amountEuros =
+      "totalLabel" in breakdown ? breakdown.totalLabel : formatEuro((breakdown.totalCents / 100).toFixed(2));
+    const isPaid = payment?.status === "paid";
+    const statusLabel = payment?.status ?? "unpaid";
+    const paidDate = payment?.paidAt
       ? new Intl.DateTimeFormat(isDutch ? "nl-NL" : "en-GB", {
           day: "numeric",
           month: "short",
@@ -276,12 +318,24 @@ export async function GET(request: NextRequest) {
           timeZone: "Europe/Amsterdam",
         }).format(payment.paidAt)
       : "—";
+    const detailSubline = payment?.paidAt
+      ? `Paid: ${paidDate}${payment.method ? ` · ${payment.method}` : ""}`
+      : `Status: ${statusLabel}${payment?.method ? ` · ${payment.method}` : ""}`;
+    const totalRowLabel = isPaid ? "Total paid" : "Total due";
 
     const linesHtml = breakdown.lines
       .map((item) => `<tr><td>${esc(item.label)}</td><td class="num">${esc(item.value)}</td></tr>`)
       .join("");
 
-    const pdfUrl = `/api/mollie/receipt?id=${encodeURIComponent(id)}&pdf=1`;
+    const pdfParams = new URLSearchParams();
+    if (payment?.id) pdfParams.set("id", id || payment.id);
+    else if (id) pdfParams.set("id", id);
+    if (ref && k) {
+      pdfParams.set("ref", ref);
+      pdfParams.set("k", k);
+    }
+    pdfParams.set("pdf", "1");
+    const pdfUrl = `/api/mollie/receipt?${pdfParams.toString()}`;
     const html = `<!DOCTYPE html>
 <html lang="${isDutch ? "nl" : "en"}">
 <head>
@@ -295,7 +349,7 @@ export async function GET(request: NextRequest) {
     .top { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e4e4e7; padding-bottom: 20px; }
     .brand { font-size: 11px; font-weight: 700; letter-spacing: 0.28em; text-transform: uppercase; color: #065f46; }
     h1 { margin-top: 6px; font-size: 22px; }
-    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; text-transform: capitalize; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: ${isPaid ? "#ecfdf5" : "#fef3c7"}; color: ${isPaid ? "#065f46" : "#92400e"}; border: 1px solid ${isPaid ? "#a7f3d0" : "#fcd34d"}; text-transform: capitalize; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 24px; font-size: 14px; }
     .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #71717a; }
     .val { margin-top: 4px; font-weight: 600; }
@@ -314,7 +368,7 @@ export async function GET(request: NextRequest) {
         <p class="brand">Ecram Execs · Mollie Payment Receipt</p>
         <h1>${esc(booking.reference)}</h1>
       </div>
-      <span class="badge">${esc(payment.status)}</span>
+      <span class="badge">${esc(statusLabel)}</span>
     </div>
     <div class="grid">
       <div>
@@ -324,8 +378,8 @@ export async function GET(request: NextRequest) {
       </div>
       <div>
         <p class="label">Payment Details</p>
-        <p class="val">${esc(paidEuros)}</p>
-        <p style="font-size:13px;color:#52525b;">Paid: ${esc(paidDate)}${payment.method ? ` · ${esc(payment.method)}` : ""}</p>
+        <p class="val">${esc(amountEuros)}</p>
+        <p style="font-size:13px;color:#52525b;">${esc(detailSubline)}</p>
       </div>
     </div>
     <table>
@@ -338,8 +392,8 @@ export async function GET(request: NextRequest) {
       <tbody>
         ${linesHtml}
         <tr class="total">
-          <td>Total paid</td>
-          <td class="num">${esc(paidEuros)}</td>
+          <td>${esc(totalRowLabel)}</td>
+          <td class="num">${esc(amountEuros)}</td>
         </tr>
       </tbody>
     </table>

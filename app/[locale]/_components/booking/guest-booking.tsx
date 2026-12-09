@@ -220,6 +220,10 @@ export function GuestBookingView({
   const paying = Boolean(
     payment && displayStatus !== "cancelled" && (settled || (!payment.awaitingConfirmation && (displayStatus === "confirmed" || displayStatus === "completed" || payment.first || payment.rest))),
   );
+  const mollieReceiptHref = payment?.latestPaymentId
+    ? `/api/mollie/receipt?id=${encodeURIComponent(payment.latestPaymentId)}&ref=${encodeURIComponent(reference)}&k=${encodeURIComponent(linkKey)}`
+    : `/api/mollie/receipt?ref=${encodeURIComponent(reference)}&k=${encodeURIComponent(linkKey)}`;
+  const showMoneybirdPay = Boolean(invoice?.pay && !payment && invoice.href);
 
   return (
     <div className="flex w-full flex-col gap-8">
@@ -251,7 +255,7 @@ export function GuestBookingView({
                 )}
                 {payment.latestPaymentId ? (
                   <a
-                    href={`/api/mollie/receipt?id=${encodeURIComponent(payment.latestPaymentId)}`}
+                    href={mollieReceiptHref}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
@@ -294,9 +298,9 @@ export function GuestBookingView({
             )}
           </div>
         )}
-        {invoice?.href && (displayStatus === "confirmed" || displayStatus === "completed") && (
+        {(displayStatus === "confirmed" || displayStatus === "completed") && (Boolean(payment) || Boolean(invoice?.href)) && (
           <a
-            href={invoice.href}
+            href={showMoneybirdPay ? invoice!.href! : mollieReceiptHref}
             target="_blank"
             rel="noopener noreferrer"
             className={
@@ -305,7 +309,7 @@ export function GuestBookingView({
                 : "self-start rounded-full bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase no-underline hover:bg-ink-800"
             }
           >
-            {invoice.pay && !payment ? t.invoicePay : t.invoiceView}
+            {showMoneybirdPay ? t.invoicePay : t.invoiceView}
           </a>
         )}
       </div>
