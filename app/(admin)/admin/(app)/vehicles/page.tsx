@@ -70,8 +70,7 @@ async function VehiclesContent() {
         copy={admin.vehicles}
       />
 
-      <KmRateCard key={JSON.stringify(kmRows)} rows={kmRows} copy={admin.vehicles} />
-
+      
       <FleetComplianceSentinel
         vehicles={vehicles}
         services={services}
