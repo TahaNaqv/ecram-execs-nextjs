@@ -245,7 +245,7 @@ export function normalizeCloseProtectionRateOverrides(raw: unknown): CloseProtec
   for (const key of CLOSE_PROTECTION_TIER_KEYS) {
     if (key === "cp_24h_2officers") continue;
     const val = source[key];
-    if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
       out[key] = Math.round(val);
     }
   }
@@ -268,7 +268,7 @@ export function closeProtectionRateCents(
   const def = CLOSE_PROTECTION_TIERS[key];
   if (def.onRequest || def.defaultCents == null) return null;
   const override = overrides?.[key as CloseProtectionPricedKey];
-  if (typeof override === "number" && Number.isFinite(override) && override >= 0) {
+  if (typeof override === "number" && Number.isFinite(override) && override > 0) {
     return Math.round(override);
   }
   return def.defaultCents;

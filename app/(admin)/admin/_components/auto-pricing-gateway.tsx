@@ -380,6 +380,8 @@ export function AutoPricingGateway({
   bookingLink,
   initialCloseProtection,
   closeProtectionRates,
+  invoiceSent = false,
+  paymentReceived = false,
   onCloseProtectionSaved,
   children,
 }: {
@@ -395,6 +397,8 @@ export function AutoPricingGateway({
   bookingLink?: string;
   initialCloseProtection?: CloseProtectionEntry[];
   closeProtectionRates?: CloseProtectionRateOverrides;
+  invoiceSent?: boolean;
+  paymentReceived?: boolean;
   onCloseProtectionSaved?: (items: CloseProtectionEntry[]) => void;
   children?: React.ReactNode;
 }) {
@@ -427,6 +431,10 @@ export function AutoPricingGateway({
   const [cpAmountInput, setCpAmountInput] = useState<string>(
     initialList[0] && initialList[0].amountExclVat > 0 ? initialList[0].amountExclVat.toFixed(2) : "",
   );
+  const initialHasCustomManualAmount =
+    typeof request.priceEstimate?.customSecurityCents === "number" && request.priceEstimate.customSecurityCents > 0;
+  const [cpAmountManual, setCpAmountManual] = useState<boolean>(initialHasCustomManualAmount);
+  const [cpDirty, setCpDirty] = useState<boolean>(false);
   const [cpPriceError, setCpPriceError] = useState<string | null>(null);
   const [cpEmailCustomer, setCpEmailCustomer] = useState(true);
   const [receiptVersion, setReceiptVersion] = useState(1);
@@ -444,6 +452,8 @@ export function AutoPricingGateway({
   const [lastSyncSignature, setLastSyncSignature] = useState(syncSignature);
   if (lastSyncSignature !== syncSignature) {
     setLastSyncSignature(syncSignature);
+    setCpDirty(false);
+    setCpAmountManual(initialHasCustomManualAmount);
     if (initialExtracted.selected || initialList.length > 0) {
       const first = initialList[0];
       const pkg =
@@ -496,6 +506,21 @@ export function AutoPricingGateway({
     ? round2(parsedInputAmount)
     : round2(cpItems[0]?.amountExclVat ?? matchedPkg?.defaultExclVat ?? 0);
 
+  // Pre-addition / mutation guard for booking-level Close Protection:
+  // Once cancelled/completed, invoiced, paid, or managed via booking_charges, do not alter booking-level CP here.
+  const cpLockReason =
+    request.status === "cancelled" || request.declinedAt
+      ? "Close protection cannot be added or modified on a cancelled booking."
+      : request.status === "completed"
+        ? "Close protection cannot be added or modified on a completed booking."
+        : hasActiveCharges
+          ? "Close protection is managed via the Close Protection Charge section above."
+          : invoiceSent
+            ? "An invoice has already been sent for this booking. Use the Close Protection Charge section above to add a separate charge."
+            : paymentReceived || request.status === "paid"
+              ? "Payment has already been received for this booking. Use the Close Protection Charge section above to add a separate charge."
+              : null;
+
   // Mandatory gate: when Close Protection is selected and on request, admin must enter a price > 0.
   const cpPriceRequiredAndMissing = isOnRequest && !hasValidEnteredAmount;
 
@@ -535,6 +560,11 @@ export function AutoPricingGateway({
 
   async function handleSaveCloseProtectionAndSync(e: React.FormEvent) {
     e.preventDefault();
+    if (cpLockReason) {
+      setCpPriceError(cpLockReason);
+      showNotice(cpLockReason, false);
+      return;
+    }
     if (!cpChecked) {
       setCpPriceError(null);
       return;
@@ -625,6 +655,7 @@ export function AutoPricingGateway({
 
       setCpItems(updatedItems);
       setCpChecked(true);
+      setCpDirty(false);
       setLatestInvoiceUrl(returnedInvoiceUrl);
       setReceiptVersion((v) => v + 1);
       onCloseProtectionSaved?.(updatedItems);
@@ -671,8 +702,12 @@ export function AutoPricingGateway({
         body: JSON.stringify({
           status,
           sendMail: true,
-          closeProtectionSelected: cpChecked,
-          closeProtection: effectivePreviewItems,
+          ...(cpDirty && !hasActiveCharges
+            ? {
+                closeProtectionSelected: cpChecked,
+                closeProtection: effectivePreviewItems,
+              }
+            : {}),
           ...(latestInvoiceUrl ? { invoiceUrl: latestInvoiceUrl } : {}),
           ...(status === "cancelled" ? { sendCancellationEmail: true } : {}),
         }),
@@ -1039,17 +1074,20 @@ export function AutoPricingGateway({
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-900">
+                <label className={`flex items-center gap-2 text-xs font-semibold text-zinc-900 ${cpLockReason ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}>
                   <input
                     id="admin-close-protection-checkbox"
                     type="checkbox"
                     checked={cpChecked}
+                    disabled={Boolean(cpLockReason)}
                     onChange={(e) => {
+                      if (cpLockReason) return;
                       const nextChecked = e.target.checked;
                       setCpChecked(nextChecked);
+                      setCpDirty(true);
                       if (!nextChecked) setCpPriceError(null);
                     }}
-                    className="h-4 w-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-600"
+                    className="h-4 w-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-600 disabled:cursor-not-allowed"
                   />
                   <span>Close Protection</span>
                 </label>
@@ -1066,7 +1104,13 @@ export function AutoPricingGateway({
                 </div>
               </div>
 
-              {cpChecked && (
+              {cpLockReason ? (
+                <p className="mt-2 mb-0 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-[11px] text-zinc-600">
+                  {cpLockReason}
+                </p>
+              ) : null}
+
+              {cpChecked && !cpLockReason && (
                 <form onSubmit={handleSaveCloseProtectionAndSync} className="mt-3 space-y-2.5 text-xs">
                   {isOnRequest && (
                     <div
@@ -1088,6 +1132,7 @@ export function AutoPricingGateway({
                         value={matchedPkg?.key ?? "custom"}
                         onChange={(e) => {
                           const key = e.target.value;
+                          setCpDirty(true);
                           if (key === "custom") {
                             setCpTierState(null);
                             return;
@@ -1097,12 +1142,15 @@ export function AutoPricingGateway({
                           setCpTierState(selectedPkg.key);
                           setCpDescription(selectedPkg.title);
                           setCpPriceError(null);
-                          if (selectedPkg.onRequest) {
-                            setCpAmountInput("");
-                          } else {
-                            const override = closeProtectionRateCents(selectedPkg.key, closeProtectionRates);
-                            const net = override != null ? override / 100 : selectedPkg.defaultExclVat;
-                            if (net != null) setCpAmountInput(net.toFixed(2));
+                          // Preserve a manually entered custom price unless the user explicitly cleared/reset it.
+                          if (!cpAmountManual) {
+                            if (selectedPkg.onRequest) {
+                              setCpAmountInput("");
+                            } else {
+                              const override = closeProtectionRateCents(selectedPkg.key, closeProtectionRates);
+                              const net = override != null ? override / 100 : selectedPkg.defaultExclVat;
+                              if (net != null) setCpAmountInput(net.toFixed(2));
+                            }
                           }
                         }}
                         className="h-8 w-full cursor-pointer rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
@@ -1126,10 +1174,11 @@ export function AutoPricingGateway({
                         onChange={(e) => {
                           const val = e.target.value;
                           setCpDescription(val);
+                          setCpDirty(true);
                           const hit = matchCloseProtectionPackage(val);
                           if (hit) {
                             setCpTierState(hit.key);
-                            if (hit.defaultExclVat != null && !cpAmountInput.trim()) {
+                            if (hit.defaultExclVat != null && !cpAmountManual && !cpAmountInput.trim()) {
                               setCpAmountInput(hit.defaultExclVat.toFixed(2));
                             }
                           }
@@ -1138,9 +1187,27 @@ export function AutoPricingGateway({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-zinc-600" htmlFor="cp-amount">
-                        Close Protection Price (€ excl. VAT){isOnRequest ? " *" : ""}
-                      </label>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label className="block text-[11px] font-medium text-zinc-600" htmlFor="cp-amount">
+                          Close Protection Price (€ excl. VAT){isOnRequest ? " *" : ""}
+                        </label>
+                        {cpAmountManual && matchedPkg && !matchedPkg.onRequest ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const override = closeProtectionRateCents(matchedPkg.key, closeProtectionRates);
+                              const net = override != null ? override / 100 : matchedPkg.defaultExclVat;
+                              setCpAmountManual(false);
+                              setCpDirty(true);
+                              setCpPriceError(null);
+                              setCpAmountInput(net != null ? net.toFixed(2) : "");
+                            }}
+                            className="cursor-pointer text-[10px] font-medium text-emerald-700 hover:underline"
+                          >
+                            Reset rate
+                          </button>
+                        ) : null}
+                      </div>
                       <input
                         id="cp-amount"
                         type="text"
@@ -1156,7 +1223,10 @@ export function AutoPricingGateway({
                         }
                         value={cpAmountInput}
                         onChange={(e) => {
-                          setCpAmountInput(e.target.value);
+                          const val = e.target.value;
+                          setCpAmountInput(val);
+                          setCpDirty(true);
+                          setCpAmountManual(val.trim() !== "");
                           if (cpPriceError) setCpPriceError(null);
                         }}
                         className={`h-8 w-full rounded-lg border px-2.5 font-mono text-xs text-zinc-950 focus:bg-white focus:outline-none ${

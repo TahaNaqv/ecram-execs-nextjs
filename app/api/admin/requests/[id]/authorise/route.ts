@@ -9,20 +9,25 @@ import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { confirmToClient, emailEnquiryStatus, emailPartnerBooking } from "@/lib/email";
-import { mollieConfigured } from "@/lib/mollie/config";
-import { getInvoiceUrl, invoiceBlocksStatus, liveInvoice, syncBooking } from "@/lib/moneybird/sync";
+import { mollieConfig, mollieConfigured } from "@/lib/mollie/config";
+import { bookingReceivedCents } from "@/lib/mollie/pay";
+import { getInvoiceUrl, invoiceBlocksStatus, isSent, liveInvoice, syncBooking } from "@/lib/moneybird/sync";
+import { vatSplit } from "@/lib/payments/charges";
 import { planFor } from "@/lib/payments/schedule";
 import {
   CUSTOM_CLOSE_PROTECTION_ALERT,
   closeProtectionPackageTitle,
   closeProtectionVatCents,
+  isCloseProtectionExtraLine,
   matchCloseProtectionPackage,
   normalizeCloseProtectionTier,
 } from "@/lib/pricing/close-protection";
 import {
   applyCustomCloseProtectionRate,
+  centsOf,
   removeCloseProtectionFromPrice,
   storedQuoteEuros,
+  type Price,
 } from "@/lib/pricing/rates";
 import { ACTIVE_STATUSES } from "@/lib/quotes/constants";
 
@@ -33,6 +38,21 @@ type IncomingCpEntry = {
   amountExclVat?: unknown;
   isOnRequest?: unknown;
 };
+
+/** Returns the booking-level Close Protection net amount (cents excl. VAT) already stored on priceEstimate, if any. */
+function existingBookingCpNetCents(price: Price | null | undefined): number | null {
+  if (!price) return null;
+  if (typeof price.customSecurityCents === "number" && price.customSecurityCents > 0) {
+    return price.customSecurityCents;
+  }
+  if (typeof price.closeProtectionRateCents === "number" && price.closeProtectionRateCents > 0) {
+    return price.closeProtectionRateCents;
+  }
+  const extrasNet = (Array.isArray(price.extras) ? price.extras : [])
+    .filter((line) => isCloseProtectionExtraLine(line))
+    .reduce((sum, line) => sum + (centsOf(line.amount) ?? 0), 0);
+  return extrasNet > 0 ? extrasNet : null;
+}
 
 /**
  * The admin's status menu, Approve, and Close Protection receipt/invoice sync.
@@ -88,7 +108,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const primary = entries[0];
       const activeCharges = await chargesFor(id).then((rows) => rows.filter((c) => c.status === "active"));
 
-      if (cpSelected && primary) {
+      if (activeCharges.length > 0) {
+        // Close Protection is already applied via booking_charges (already included in quotedAmount for
+        // balance billing, or billed on its own invoice for separate billing). Never re-apply onto
+        // priceEstimate / quotedAmount during status changes, Notify Client, or receipt regeneration.
+        if (regenerateReceipt && cpSelected && primary) {
+          const rawAmount = Number(primary.amountExclVat);
+          const requestedNetCents = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) : null;
+          const existingChargeNetCents = vatSplit(activeCharges[0].amountCents, activeCharges[0].vatBasisPoints).netCents;
+          const matchesExistingCharge =
+            requestedNetCents != null && Math.abs(requestedNetCents - existingChargeNetCents) <= 1;
+          if (!matchesExistingCharge) {
+            return NextResponse.json(
+              {
+                error:
+                  "Close protection is already active on this booking's charges. Cancel or update it in the Close Protection Charge section instead of adding it again.",
+              },
+              { status: 409 },
+            );
+          }
+        }
+      } else if (cpSelected && primary) {
         const tier =
           normalizeCloseProtectionTier(primary.tier ?? primary.packageKey ?? primary.description) ??
           matchCloseProtectionPackage(primary.description)?.key ??
@@ -102,20 +142,36 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             tier === "cp_24h_2officers" ||
             matchCloseProtectionPackage(label)?.onRequest,
         );
+        const rawAmountSupplied = primary.amountExclVat !== undefined && primary.amountExclVat !== null && String(primary.amountExclVat).trim() !== "";
         const rawAmount = Number(primary.amountExclVat);
         const hasAmount = Number.isFinite(rawAmount) && rawAmount > 0;
 
+        if (rawAmountSupplied && !hasAmount && !isOnRequestPkg) {
+          return NextResponse.json(
+            { error: "Close Protection rate must be greater than €0.00 (excluding VAT)." },
+            { status: 400 },
+          );
+        }
+        if (rawAmountSupplied && Number.isFinite(rawAmount) && rawAmount < 0) {
+          return NextResponse.json(
+            { error: "Close Protection rate cannot be negative." },
+            { status: 400 },
+          );
+        }
         if (isOnRequestPkg && !hasAmount && (newStatus === "confirmed" || newStatus === "quoted" || regenerateReceipt)) {
           return NextResponse.json({ error: CUSTOM_CLOSE_PROTECTION_ALERT }, { status: 400 });
         }
 
-        if (hasAmount) {
-          const existingNetCents =
-            typeof before.priceEstimate?.customSecurityCents === "number"
-              ? before.priceEstimate.customSecurityCents
-              : before.priceEstimate?.closeProtectionRateCents ?? null;
-          const existingTier = before.priceEstimate?.closeProtectionTier ?? null;
-          const existingLabel = before.priceEstimate?.closeProtectionLabel ?? "";
+        const existingNetCents = existingBookingCpNetCents(before.priceEstimate);
+        const existingTier = normalizeCloseProtectionTier(before.priceEstimate?.closeProtectionTier) ?? null;
+        const existingLabel =
+          before.priceEstimate?.closeProtectionLabel?.trim() ||
+          (existingTier ? closeProtectionPackageTitle(existingTier) : "");
+        const cpAlreadyApplied = Boolean(before.closeProtection && existingNetCents != null && existingNetCents > 0);
+
+        // Status changes and Notify Client must never duplicate or overwrite Close Protection
+        // when Close Protection is already applied on the booking.
+        if (hasAmount && (regenerateReceipt || !cpAlreadyApplied)) {
           const netCents = Math.round(rawAmount * 100);
           const cpChanged =
             !before.closeProtection ||
@@ -123,7 +179,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             existingTier !== tier ||
             existingLabel !== label;
 
-          if (cpChanged || regenerateReceipt) {
+          if (cpChanged) {
             if (!can(admin.role, admin.permissions, "approve")) {
               return NextResponse.json(
                 { error: "Only staff who can approve bookings can update close protection pricing." },
@@ -137,9 +193,49 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
               );
             }
 
-            const balanceCents = activeCharges
-              .filter((c) => c.billing === "balance")
-              .reduce((sum, c) => sum + c.amountCents, 0);
+            // Pre-addition / mutation guards: block altering booking-level CP on closed bookings
+            // or once an invoice has been sent or payment received.
+            if (before.status === "cancelled" || before.declinedAt) {
+              return NextResponse.json(
+                { error: "Close protection cannot be added or modified on a cancelled booking." },
+                { status: 409 },
+              );
+            }
+            if (before.status === "completed") {
+              return NextResponse.json(
+                { error: "Close protection cannot be added or modified on a completed booking." },
+                { status: 409 },
+              );
+            }
+            const [existingInvoice, receivedCents] = await Promise.all([
+              liveInvoice(id).catch(() => null),
+              bookingReceivedCents(id, mollieConfig()?.mode).catch(() => 0),
+            ]);
+            const invoiceAlreadySent = Boolean(existingInvoice && isSent(existingInvoice));
+            const paymentAlreadyReceived =
+              before.status === "paid" ||
+              before.paymentStatus === "PAID" ||
+              before.paymentStatus === "PARTIAL" ||
+              receivedCents > 0;
+            if (invoiceAlreadySent) {
+              return NextResponse.json(
+                {
+                  error:
+                    "An invoice has already been sent for this booking. Add Close Protection via the Close Protection Charge section so it is invoiced separately.",
+                },
+                { status: 409 },
+              );
+            }
+            if (paymentAlreadyReceived) {
+              return NextResponse.json(
+                {
+                  error:
+                    "Payment has already been received for this booking. Add Close Protection via the Close Protection Charge section instead of modifying the booking total.",
+                },
+                { status: 409 },
+              );
+            }
+
             const updatedPrice = before.priceEstimate
               ? applyCustomCloseProtectionRate(before.priceEstimate, netCents, {
                   tier,
@@ -148,7 +244,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
                 })
               : null;
             const grossCents = updatedPrice ? updatedPrice.total : netCents + closeProtectionVatCents(netCents);
-            const newQuotedAmount = ((grossCents + balanceCents) / 100).toFixed(2);
+            const newQuotedAmount = (grossCents / 100).toFixed(2);
             const paymentPlan =
               before.paymentPlan ?? (mollieConfigured() ? planFor(before.pickupAt, amsterdamToday()) : null);
 
@@ -176,11 +272,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             });
           }
         }
-      } else if (body.closeProtectionSelected === false && activeCharges.length === 0 && before.closeProtection) {
+      } else if (body.closeProtectionSelected === false && before.closeProtection) {
         if (!can(admin.role, admin.permissions, "approve")) {
           return NextResponse.json(
             { error: "Only staff who can approve bookings can remove close protection." },
             { status: 403 },
+          );
+        }
+        if (before.status === "cancelled" || before.declinedAt || before.status === "completed") {
+          return NextResponse.json(
+            { error: "Close protection cannot be modified on a completed or cancelled booking." },
+            { status: 409 },
+          );
+        }
+        const [existingInvoice, receivedCents] = await Promise.all([
+          liveInvoice(id).catch(() => null),
+          bookingReceivedCents(id, mollieConfig()?.mode).catch(() => 0),
+        ]);
+        if ((existingInvoice && isSent(existingInvoice)) || before.status === "paid" || before.paymentStatus === "PAID" || before.paymentStatus === "PARTIAL" || receivedCents > 0) {
+          return NextResponse.json(
+            { error: "Close protection cannot be removed from the booking fare after an invoice has been sent or payment received." },
+            { status: 409 },
           );
         }
         const updatedPrice = before.priceEstimate ? removeCloseProtectionFromPrice(before.priceEstimate) : null;

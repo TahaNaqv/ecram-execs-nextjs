@@ -88,7 +88,10 @@ const updateSchema = z.object({
     .string()
     .trim()
     .transform((v) => v.replace(",", "."))
-    .refine((v) => v === "" || /^\d{1,8}(\.\d{1,2})?$/.test(v), "Enter an amount like 185 or 185.50")
+    .refine(
+      (v) => v === "" || (/^\d{1,8}(\.\d{1,2})?$/.test(v) && Number(v) > 0),
+      "Enter an amount greater than €0.00 (like 185 or 185.50)",
+    )
     .transform((v) => (v === "" ? null : v)),
   internalNotes: z
     .string()

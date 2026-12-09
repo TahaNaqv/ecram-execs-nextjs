@@ -62,7 +62,7 @@ export function CloseProtectionRatesForm({
             name={item.key}
             type="number"
             inputMode="decimal"
-            min={0}
+            min={0.01}
             max={100000}
             step="0.01"
             required

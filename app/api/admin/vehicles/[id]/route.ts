@@ -23,14 +23,14 @@ const NO_STORE = { "Cache-Control": "private, no-store" };
 
 const updateSchema = z.object({
   includedKmPerHour: z.number().int().min(0).max(10_000).nullable().optional(),
-  corporateRatePerKm: z.number().int().min(0).max(1_000_000).nullable().optional(),
-  publicRatePerKm: z.number().int().min(0).max(1_000_000).nullable().optional(),
-  rateWeekday: z.number().int().min(0).max(1_000_000).nullable().optional(),
-  rateSaturday: z.number().int().min(0).max(1_000_000).nullable().optional(),
-  rateSunday: z.number().int().min(0).max(1_000_000).nullable().optional(),
-  corpRateWeekday: z.number().int().min(0).max(1_000_000).nullable().optional(),
-  corpRateSaturday: z.number().int().min(0).max(1_000_000).nullable().optional(),
-  corpRateSunday: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  corporateRatePerKm: z.number().int().min(1, "KM rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
+  publicRatePerKm: z.number().int().min(1, "KM rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
+  rateWeekday: z.number().int().min(1, "Rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
+  rateSaturday: z.number().int().min(1, "Rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
+  rateSunday: z.number().int().min(1, "Rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
+  corpRateWeekday: z.number().int().min(1, "Rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
+  corpRateSaturday: z.number().int().min(1, "Rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
+  corpRateSunday: z.number().int().min(1, "Rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
 });
 
 async function readBody(request: Request) {

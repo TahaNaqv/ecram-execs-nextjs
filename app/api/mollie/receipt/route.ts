@@ -3,11 +3,16 @@ import { and, eq, or } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { getAdmin } from "@/lib/auth/session";
 import { emailAccessVerificationCode } from "@/lib/email";
-import { buildBookingReceipt, type ReceiptBooking } from "@/lib/admin/financial-receipt";
+import {
+  buildPaymentReceipt,
+  paymentReceiptBreakdown,
+  type ReceiptBooking,
+  type ReceiptCopy,
+  type ReceiptPayment,
+} from "@/lib/admin/financial-receipt";
 import { formatEuro } from "@/lib/admin/format";
 import type { Locale } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
-import { vatSplit } from "@/lib/payments/charges";
 import { withinLimit } from "@/lib/rate-limit";
 import {
   MOLLIE_RECEIPT_COOKIE,
@@ -179,66 +184,74 @@ export async function GET(request: NextRequest) {
 
     const isDutch = booking.locale === "nl";
     const receiptLocale: Locale = isDutch ? "nl" : "en";
+    const dict = await getDictionary(receiptLocale);
+
+    const receiptInput: ReceiptBooking = {
+      reference: booking.reference,
+      name: booking.name,
+      email: booking.email,
+      phone: booking.phone,
+      collection: booking.collection,
+      destination: booking.destination,
+      destinations: booking.destinations,
+      pickupAt: booking.pickupAt,
+      createdAt: booking.createdAt,
+      vehicle: booking.vehicle,
+      vehicles: booking.vehicles,
+      quotedAmount: booking.quotedAmount,
+      priceEstimate: booking.priceEstimate,
+      service: booking.service,
+      durationHours: booking.durationHours,
+      entity: booking.entity,
+      itinerary: booking.itinerary,
+      passengers: booking.passengers,
+      luggage: booking.luggage,
+      handLuggage: booking.handLuggage,
+      charges: charges.map((c) => ({
+        description: c.description,
+        amountCents: c.amountCents,
+        vatBasisPoints: c.vatBasisPoints,
+        billing: c.billing,
+      })),
+    };
+
+    const receiptCopy: ReceiptCopy = {
+      status: dict.admin.statuses[booking.status] ?? booking.status,
+      service: dict.services[booking.service] ?? booking.service,
+      hourly: dict.admin.requestDetail.durationValue,
+      net: dict.admin.financials.receiptNet,
+      vatLow: dict.booking.priceVat,
+      vatHigh: dict.booking.priceVatHigh,
+      words: {
+        receiptRides: dict.booking.receiptRides,
+        receiptKm: dict.booking.receiptKm,
+        priceServiceFee: dict.booking.priceServiceFee,
+        priceVat: dict.booking.priceVat,
+        priceVatHigh: dict.booking.priceVatHigh,
+        priceFeeVat: dict.booking.priceFeeVat,
+      },
+      extras: dict.addOns,
+      stopLabel: dict.booking.stopLabel,
+      bookingWords: {
+        guestOne: dict.booking.guestOne,
+        guestMany: dict.booking.guestMany,
+        bagOne: dict.booking.bagOne,
+        bagMany: dict.booking.bagMany,
+        bagSplit: dict.booking.bagSplit,
+      },
+    };
+
+    const paymentInfo: ReceiptPayment = {
+      amountCents: payment.amountCents,
+      refundedCents: payment.refundedCents,
+      chargedBackCents: payment.chargedBackCents,
+      purpose: payment.purpose,
+      status: payment.status,
+      paymentPlan: booking.paymentPlan,
+    };
 
     if (wantPdf) {
-      const dict = await getDictionary(receiptLocale);
-      const receiptInput: ReceiptBooking = {
-        reference: booking.reference,
-        name: booking.name,
-        email: booking.email,
-        phone: booking.phone,
-        collection: booking.collection,
-        destination: booking.destination,
-        destinations: booking.destinations,
-        pickupAt: booking.pickupAt,
-        createdAt: booking.createdAt,
-        vehicle: booking.vehicle,
-        vehicles: booking.vehicles,
-        quotedAmount: booking.quotedAmount,
-        priceEstimate: booking.priceEstimate,
-        service: booking.service,
-        durationHours: booking.durationHours,
-        entity: booking.entity,
-        itinerary: booking.itinerary,
-        passengers: booking.passengers,
-        luggage: booking.luggage,
-        handLuggage: booking.handLuggage,
-        charges: charges.map((c) => ({
-          description: c.description,
-          amountCents: c.amountCents,
-          vatBasisPoints: c.vatBasisPoints,
-        })),
-      };
-
-      const pdfBytes = buildBookingReceipt(
-        receiptInput,
-        {
-          status: dict.admin.statuses[booking.status] ?? booking.status,
-          service: dict.services[booking.service] ?? booking.service,
-          hourly: dict.admin.requestDetail.durationValue,
-          net: dict.admin.financials.receiptNet,
-          vatLow: dict.booking.priceVat,
-          vatHigh: dict.booking.priceVatHigh,
-          words: {
-            receiptRides: dict.booking.receiptRides,
-            receiptKm: dict.booking.receiptKm,
-            priceServiceFee: dict.booking.priceServiceFee,
-            priceVat: dict.booking.priceVat,
-            priceVatHigh: dict.booking.priceVatHigh,
-            priceFeeVat: dict.booking.priceFeeVat,
-          },
-          extras: dict.addOns,
-          stopLabel: dict.booking.stopLabel,
-          bookingWords: {
-            guestOne: dict.booking.guestOne,
-            guestMany: dict.booking.guestMany,
-            bagOne: dict.booking.bagOne,
-            bagMany: dict.booking.bagMany,
-            bagSplit: dict.booking.bagSplit,
-          },
-        },
-        receiptLocale,
-      );
+      const pdfBytes = buildPaymentReceipt(receiptInput, paymentInfo, receiptCopy, receiptLocale);
 
       const safeRef = booking.reference.replace(/[^A-Za-z0-9-]/g, "") || "receipt";
       return new Response(Buffer.from(pdfBytes), {
@@ -251,7 +264,8 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const paidEuros = formatEuro((payment.amountCents / 100).toFixed(2));
+    const breakdown = paymentReceiptBreakdown(receiptInput, paymentInfo, receiptCopy);
+    const paidEuros = formatEuro((breakdown.totalCents / 100).toFixed(2));
     const paidDate = payment.paidAt
       ? new Intl.DateTimeFormat(isDutch ? "nl-NL" : "en-GB", {
           day: "numeric",
@@ -263,53 +277,8 @@ export async function GET(request: NextRequest) {
         }).format(payment.paidAt)
       : "—";
 
-    const [{ extraName }, { receiptLineItems }] = await Promise.all([
-      import("@/lib/pricing/extras"),
-      import("@/lib/pricing/receipt-lines"),
-    ]);
-    const dict = await getDictionary(isDutch ? "nl" : "en");
-    const rateItems =
-      booking.priceEstimate
-        ? receiptLineItems(
-            booking.priceEstimate,
-            {
-              receiptRides: dict.booking.receiptRides,
-              receiptKm: dict.booking.receiptKm,
-              priceServiceFee: dict.booking.priceServiceFee,
-              priceVat: dict.booking.priceVat,
-              priceVatHigh: dict.booking.priceVatHigh,
-              priceFeeVat: dict.booking.priceFeeVat,
-            },
-            (booking.priceEstimate.extras ?? []).map((line) => extraName(dict.addOns, line)),
-          )
-        : null;
-    const rateLinesHtml = rateItems
-      ? rateItems
-          .map((item) => {
-            const displayLabel = item.section
-              ? `${item.section} — ${item.label}${item.detail ? ` (${item.detail})` : ""}`
-              : item.label;
-            const val = item.onRequest
-              ? (dict.addOns.closeProtectionOnRequest ?? "On Request")
-              : item.fromRate
-                ? `${dict.addOns.closeProtectionFromPrefix ?? "From"} ${formatEuro((item.cents / 100).toFixed(2))}`
-                : item.vatCents != null
-                  ? `${formatEuro((item.cents / 100).toFixed(2))} (+ 21% VAT)`
-                  : formatEuro((item.cents / 100).toFixed(2));
-            return `<tr><td>${esc(displayLabel)}</td><td class="num">${esc(val)}</td></tr>`;
-          })
-          .join("")
-      : "";
-
-    const chargeLinesHtml = charges
-      .map((c) => {
-        const split = vatSplit(c.amountCents, c.vatBasisPoints);
-        const ratePct = Math.round(c.vatBasisPoints / 100);
-        return `<tr>
-          <td>${esc(c.description)} (${ratePct}% VAT: ${esc(formatEuro((split.vatCents / 100).toFixed(2)))})</td>
-          <td class="num">${esc(formatEuro((c.amountCents / 100).toFixed(2)))}</td>
-        </tr>`;
-      })
+    const linesHtml = breakdown.lines
+      .map((item) => `<tr><td>${esc(item.label)}</td><td class="num">${esc(item.value)}</td></tr>`)
       .join("");
 
     const pdfUrl = `/api/mollie/receipt?id=${encodeURIComponent(id)}&pdf=1`;
@@ -367,12 +336,7 @@ export async function GET(request: NextRequest) {
         </tr>
       </thead>
       <tbody>
-        <tr>
-          <td>Booking payment (${esc(payment.purpose)}) · ${esc(booking.collection ?? "Amsterdam")}${booking.destination ? ` → ${esc(booking.destination)}` : ""}</td>
-          <td class="num">${esc(paidEuros)}</td>
-        </tr>
-        ${rateLinesHtml}
-        ${chargeLinesHtml}
+        ${linesHtml}
         <tr class="total">
           <td>Total paid</td>
           <td class="num">${esc(paidEuros)}</td>

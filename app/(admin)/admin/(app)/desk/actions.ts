@@ -48,13 +48,14 @@ export async function saveBookingRules(formData: FormData): Promise<SettingsResu
   return { ok: true };
 }
 
-/** Parse a non-negative euro figure (up to 2 decimals) into integer cents, or null when invalid. */
+/** Parse a strictly positive euro figure (up to 2 decimals) into integer cents, or null when invalid. */
 function euroCents(raw: FormDataEntryValue | null, maxEuros = 100000): number | null {
   const text = String(raw ?? "").trim().replace(",", ".");
   if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
   const euros = Number(text);
-  if (!Number.isFinite(euros) || euros < 0 || euros > maxEuros) return null;
-  return Math.round(euros * 100);
+  if (!Number.isFinite(euros) || euros <= 0 || euros > maxEuros) return null;
+  const cents = Math.round(euros * 100);
+  return cents > 0 ? cents : null;
 }
 
 const CP_PRICED_FIELDS: { key: CloseProtectionPricedKey; label: string }[] = [
@@ -70,7 +71,7 @@ export async function saveCloseProtectionRates(formData: FormData): Promise<Sett
   for (const field of CP_PRICED_FIELDS) {
     const cents = euroCents(formData.get(field.key));
     if (cents === null) {
-      return { error: `${field.label} must be a valid euro amount (e.g. 600 or 600.00).` };
+      return { error: `${field.label} must be greater than €0.00 (up to €100,000.00).` };
     }
     value[field.key] = cents;
   }

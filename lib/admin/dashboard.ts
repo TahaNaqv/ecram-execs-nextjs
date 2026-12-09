@@ -173,7 +173,17 @@ export type FleetRow = { id: string; name: string; modelKey: string | null; avai
 export const fleetStatus = cache(async (): Promise<FleetRow[]> => {
   await requireAdmin();
   const [all, booked, soon] = await Promise.all([
-    db.select().from(vehicles).orderBy(asc(vehicles.name)),
+    db
+      .select({
+        id: vehicles.id,
+        name: vehicles.name,
+        modelKey: vehicles.modelKey,
+        status: vehicles.status,
+        batterySoC: vehicles.batterySoC,
+        evRangeKm: vehicles.evRangeKm,
+      })
+      .from(vehicles)
+      .orderBy(asc(vehicles.name)),
     db
       .select({ vehicle: q.vehicle, next: sql<string>`min(case when ${q.pickupAt} >= ${NOW} then ${q.pickupAt} else ${q.returnAt} end)` })
       .from(q)

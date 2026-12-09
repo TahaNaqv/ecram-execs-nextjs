@@ -14,8 +14,8 @@ const kmPatchSchema = z
     key: z.string().trim().min(1).max(64).optional(),
     id: z.string().trim().min(1).max(64).optional(),
     includedKmPerHour: z.number().int().min(0).max(10_000).nullable().optional(),
-    corporateRatePerKm: z.number().int().min(0).max(1_000_000).nullable().optional(),
-    publicRatePerKm: z.number().int().min(0).max(1_000_000).nullable().optional(),
+    corporateRatePerKm: z.number().int().min(1, "KM rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
+    publicRatePerKm: z.number().int().min(1, "KM rate must be greater than €0.00.").max(1_000_000).nullable().optional(),
   })
   .superRefine((item, ctx) => {
     const target = item.key ?? item.id;

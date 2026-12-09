@@ -2019,7 +2019,7 @@
       "kmSave": "Save kilometre rates",
       "kmSaved": "Kilometre rates saved! Frontend quotes updated.",
       "kmAllowanceInvalid": "Enter a valid non-negative whole number for kilometre allowance.",
-      "kmRateInvalid": "Enter a valid non-negative €/km rate (e.g. 1.50).",
+      "kmRateInvalid": "Enter a valid €/km rate greater than €0.00 (e.g. 1.50).",
       "colKmAllowance": "Km / hr & €/km"
     },
     "financials": {

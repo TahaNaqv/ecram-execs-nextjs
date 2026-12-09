@@ -1851,7 +1851,7 @@
       "kmSave": "Kilometertarieven opslaan",
       "kmSaved": "Kilometertarieven opgeslagen! Offertes zijn bijgewerkt.",
       "kmAllowanceInvalid": "Vul een geldig niet-negatief geheel getal in voor de kilometerbundel.",
-      "kmRateInvalid": "Vul een geldig niet-negatief tarief per km in (bijv. 1.50).",
+      "kmRateInvalid": "Vul een geldig tarief per km in hoger dan € 0,00 (bijv. 1.50).",
       "colKmAllowance": "Km / uur & €/km"
     },
     "partnerCard": {

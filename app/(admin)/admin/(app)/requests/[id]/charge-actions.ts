@@ -1,12 +1,14 @@
 "use server";
 
 import { refresh, revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { can } from "@/lib/admin/access";
 import { addCloseProtection, cancelCharge, type AddResult } from "@/lib/admin/charges";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
-import { mollieConfigured } from "@/lib/mollie/config";
+import { mollieConfig, mollieConfigured } from "@/lib/mollie/config";
+import { bookingReceivedCents } from "@/lib/mollie/pay";
+import { isSent, liveInvoice } from "@/lib/moneybird/sync";
 import { CLOSE_PROTECTION_VAT_BP, withVat } from "@/lib/payments/charges";
 import { amsterdamDay, planFor } from "@/lib/payments/schedule";
 import { closeProtectionVatCents } from "@/lib/pricing/close-protection";
@@ -82,6 +84,36 @@ export async function setCustomCloseProtectionQuoteAction(
     .where(eq(schema.quoteRequests.id, requestId))
     .limit(1);
   if (!before) return { error: "This booking could not be found." };
+  if (before.status === "cancelled" || before.declinedAt) {
+    return { error: "Close protection pricing cannot be set on a cancelled booking." };
+  }
+  if (before.status === "completed") {
+    return { error: "Close protection pricing cannot be set on a completed booking." };
+  }
+
+  const [existingInvoice, receivedCents, activeCharges] = await Promise.all([
+    liveInvoice(requestId).catch(() => null),
+    bookingReceivedCents(requestId, mollieConfig()?.mode).catch(() => 0),
+    db
+      .select({ id: schema.bookingCharges.id })
+      .from(schema.bookingCharges)
+      .where(and(eq(schema.bookingCharges.requestId, requestId), eq(schema.bookingCharges.status, "active")))
+      .limit(1),
+  ]);
+  if (activeCharges.length > 0) {
+    return { error: "An active Close Protection charge already exists on this booking." };
+  }
+  if (existingInvoice && isSent(existingInvoice)) {
+    return { error: "An invoice has already been sent for this booking. Add Close Protection as a separate charge instead." };
+  }
+  if (
+    before.status === "paid" ||
+    before.paymentStatus === "PAID" ||
+    before.paymentStatus === "PARTIAL" ||
+    receivedCents > 0
+  ) {
+    return { error: "Payment has already been received for this booking. Add Close Protection as a separate charge instead." };
+  }
 
   const updatedPrice = before.priceEstimate ? applyCustomCloseProtectionRate(before.priceEstimate, netCents) : null;
   const grossCents = updatedPrice ? updatedPrice.total : netCents + closeProtectionVatCents(netCents);

@@ -71,8 +71,9 @@ function optionalCents(formData: FormData, key: string): number | null {
   const raw = optionalText(formData, key)?.replace(",", ".");
   if (!raw) return null;
   const euros = Number(raw);
-  if (!Number.isFinite(euros) || euros < 0 || euros > 10000) return null;
-  return Math.round(euros * 100);
+  if (!Number.isFinite(euros) || euros <= 0 || euros > 10000) return null;
+  const cents = Math.round(euros * 100);
+  return cents > 0 ? cents : null;
 }
 
 async function rekeyBookings(tx: Pick<typeof db, "execute">, from: string, to: string) {
@@ -131,20 +132,50 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   if (rawPubKm && rawPubKm !== "—" && publicRatePerKm == null) return { ok: false, error: "kmRate" };
 
   const today = amsterdamToday();
-  const before = existingId
-    ? (
-        await db
-          .select({
-            apkExpiry: vehicles.apkExpiry,
-            insuranceExpiry: vehicles.insuranceExpiry,
-            listed: vehicles.listed,
-            images: vehicles.images,
-          })
-          .from(vehicles)
-          .where(eq(vehicles.id, existingId))
-          .limit(1)
-      )[0]
-    : undefined;
+  let before:
+    | {
+        apkExpiry: string | null;
+        insuranceExpiry: string | null;
+        listed: boolean;
+        images: string[];
+        includedKmPerHour: number | null;
+        corporateRatePerKm: number | null;
+        publicRatePerKm: number | null;
+      }
+    | undefined;
+  if (existingId) {
+    try {
+      const [row] = await db
+        .select({
+          apkExpiry: vehicles.apkExpiry,
+          insuranceExpiry: vehicles.insuranceExpiry,
+          listed: vehicles.listed,
+          images: vehicles.images,
+          includedKmPerHour: vehicles.includedKmPerHour,
+          corporateRatePerKm: vehicles.corporateRatePerKm,
+          publicRatePerKm: vehicles.publicRatePerKm,
+        })
+        .from(vehicles)
+        .where(eq(vehicles.id, existingId))
+        .limit(1);
+      before = row;
+    } catch (error) {
+      if (!isMissingColumnError(error)) throw error;
+      const [row] = await db
+        .select({
+          apkExpiry: vehicles.apkExpiry,
+          insuranceExpiry: vehicles.insuranceExpiry,
+          listed: vehicles.listed,
+          images: vehicles.images,
+        })
+        .from(vehicles)
+        .where(eq(vehicles.id, existingId))
+        .limit(1);
+      before = row
+        ? { ...row, includedKmPerHour: null, corporateRatePerKm: null, publicRatePerKm: null }
+        : undefined;
+    }
+  }
   const apk = optionalIsoDate(formData, "apkExpiry");
   const insurance = optionalIsoDate(formData, "insuranceExpiry");
   if (apk && apk < today && apk !== before?.apkExpiry) return { ok: false, error: "apk-past" };
@@ -162,6 +193,29 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const saved = await saveFleetImages(id, files);
   if (!saved.ok) return { ok: false, error: saved.error };
 
+  const allowanceProvided = !trailer && rawAllowance != null && rawAllowance !== "—";
+  const corpKmProvided = rawCorpKm != null && rawCorpKm !== "—";
+  const pubKmProvided = rawPubKm != null && rawPubKm !== "—";
+
+  // When updating an existing vehicle, preserve any existing KM settings if the field was omitted or left blank.
+  const effectiveIncludedKm = trailer
+    ? null
+    : allowanceProvided
+      ? includedKmPerHour
+      : existingId
+        ? (before?.includedKmPerHour ?? null)
+        : includedKmPerHour;
+  const effectiveCorpKm = corpKmProvided
+    ? corporateRatePerKm
+    : existingId
+      ? (before?.corporateRatePerKm ?? null)
+      : corporateRatePerKm;
+  const effectivePubKm = pubKmProvided
+    ? publicRatePerKm
+    : existingId
+      ? (before?.publicRatePerKm ?? null)
+      : publicRatePerKm;
+
   const hasAnyOverrideOrSpec =
     saved.urls.length > 0 ||
     (before?.images?.length ?? 0) > 0 ||
@@ -174,9 +228,9 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     corpRateWeekday != null ||
     corpRateSaturday != null ||
     corpRateSunday != null ||
-    includedKmPerHour != null ||
-    corporateRatePerKm != null ||
-    publicRatePerKm != null ||
+    effectiveIncludedKm != null ||
+    effectiveCorpKm != null ||
+    effectivePubKm != null ||
     modelKey != null;
 
   const baseCatalog = {
@@ -199,9 +253,9 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
 
   const catalog = {
     ...baseCatalog,
-    includedKmPerHour,
-    corporateRatePerKm,
-    publicRatePerKm,
+    includedKmPerHour: effectiveIncludedKm,
+    corporateRatePerKm: effectiveCorpKm,
+    publicRatePerKm: effectivePubKm,
   };
 
   const writeVehicleRow = async (rowValues: typeof baseCatalog) => {
@@ -235,11 +289,19 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
       saturday: corpRateSaturday,
       sunday: corpRateSunday,
     });
-    applyVehicleKmPatch(overrides, rateTargetKey, {
-      includedKmPerHour,
-      corporateRatePerKm,
-      publicRatePerKm,
-    });
+    // Preserve model-level KM settings in app_settings unless explicitly provided on the form.
+    const kmOverridePatch: {
+      includedKmPerHour?: number | null;
+      corporateRatePerKm?: number | null;
+      publicRatePerKm?: number | null;
+    } = {};
+    if (trailer) kmOverridePatch.includedKmPerHour = null;
+    else if (allowanceProvided) kmOverridePatch.includedKmPerHour = includedKmPerHour;
+    if (corpKmProvided) kmOverridePatch.corporateRatePerKm = corporateRatePerKm;
+    if (pubKmProvided) kmOverridePatch.publicRatePerKm = publicRatePerKm;
+    if (Object.keys(kmOverridePatch).length > 0) {
+      applyVehicleKmPatch(overrides, rateTargetKey, kmOverridePatch);
+    }
     await writeStoredRateOverrides(admin.id, overrides);
   } catch (error) {
     console.error("Error saving vehicle:", error);
@@ -303,7 +365,12 @@ export async function adjustOverallPricing(formData: FormData): Promise<{ ok: bo
   const mode: "percent" | "euro" = optionalText(formData, "mode") === "euro" ? "euro" : "percent";
   const rawDelta = optionalText(formData, "delta")?.replace(",", ".");
   const delta = rawDelta ? Number(rawDelta) : NaN;
-  if (!Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 500) {
+  if (
+    !Number.isFinite(delta) ||
+    delta === 0 ||
+    Math.abs(delta) > 500 ||
+    (mode === "percent" && delta <= -100)
+  ) {
     return { ok: false, error: "delta" };
   }
 
@@ -312,12 +379,20 @@ export async function adjustOverallPricing(formData: FormData): Promise<{ ok: bo
 
   try {
     const current = await readStoredRateOverrides();
-    const updated = applyOverallRateAdjustment(current, {
-      segment,
-      mode,
-      delta,
-      days: days.length > 0 ? days : undefined,
-    });
+    let updated: ReturnType<typeof applyOverallRateAdjustment>;
+    try {
+      updated = applyOverallRateAdjustment(current, {
+        segment,
+        mode,
+        delta,
+        days: days.length > 0 ? days : undefined,
+      });
+    } catch (rangeErr) {
+      if (rangeErr instanceof RangeError) {
+        return { ok: false, error: "Adjustment would result in a zero or negative rate." };
+      }
+      throw rangeErr;
+    }
     await writeStoredRateOverrides(admin.id, updated);
 
     if (segment === "public" || segment === "all") {

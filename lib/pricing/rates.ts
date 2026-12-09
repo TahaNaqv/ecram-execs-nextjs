@@ -126,7 +126,7 @@ export function hourlyRate(key: string, segment: Segment, day: DayKind, override
   const direct = overrides[key]?.[segment]?.[day];
   const mapped = vehicle ? overrides[vehicle]?.[segment]?.[day] : undefined;
   const overridden = mapped ?? direct;
-  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden >= 0) {
+  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden > 0) {
     return Math.round(overridden);
   }
   return vehicle ? RATES[vehicle][segment][day] : null;
@@ -167,7 +167,7 @@ export function extraKmRate(segment: Segment, key?: string, overrides: RateOverr
     const direct = overrides[key]?.[field];
     const mapped = vehicle ? overrides[vehicle]?.[field] : undefined;
     const overridden = mapped ?? direct;
-    if (typeof overridden === "number" && Number.isFinite(overridden) && overridden >= 0) {
+    if (typeof overridden === "number" && Number.isFinite(overridden) && overridden > 0) {
       return Math.round(overridden);
     }
   }
@@ -180,7 +180,7 @@ export function resolvedExtraKmRate(segment: Segment, key: string, overrides: Ra
   const direct = overrides[key]?.[field];
   const mapped = vehicle ? overrides[vehicle]?.[field] : undefined;
   const overridden = mapped ?? direct;
-  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden >= 0) {
+  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden > 0) {
     return Math.round(overridden);
   }
   return isTrailerKey(key) ? null : EXTRA_KM_RATE[segment];
@@ -216,11 +216,14 @@ export function applyOverallRateAdjustment(
           opts.mode === "percent"
             ? Math.round(base * (1 + opts.delta / 100))
             : Math.round(base + opts.delta * 100);
+        if (!Number.isFinite(adjusted) || adjusted <= 0) {
+          throw new RangeError("Overall pricing adjustment would produce a zero or negative rate.");
+        }
         next[key] = {
           ...(next[key] ?? {}),
           [seg]: {
             ...(next[key]?.[seg] ?? {}),
-            [day]: Math.max(0, adjusted),
+            [day]: adjusted,
           },
         };
       }
@@ -417,9 +420,9 @@ function kmLines(
     const ovRate = (known ? overrides[known]?.[rateField] : undefined) ?? overrides[car.key]?.[rateField];
     const customRate = customKm?.[car.key]?.[rateField];
     const rate =
-      typeof ovRate === "number" && Number.isFinite(ovRate) && ovRate >= 0
+      typeof ovRate === "number" && Number.isFinite(ovRate) && ovRate > 0
         ? Math.round(ovRate)
-        : typeof customRate === "number" && Number.isFinite(customRate) && customRate >= 0
+        : typeof customRate === "number" && Number.isFinite(customRate) && customRate > 0
           ? Math.round(customRate)
           : extraKmRate(segment, car.key, overrides);
     lines.push({ key, count: car.count, included, extra, rate, amount: extra * rate * car.count });

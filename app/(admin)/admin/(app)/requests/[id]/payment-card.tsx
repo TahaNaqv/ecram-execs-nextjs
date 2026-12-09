@@ -117,11 +117,11 @@ export async function PaymentCard({ r }: { r: QuoteRequest }) {
               ) : null}
               <a
                 className="text-[13px] font-medium text-zinc-900 underline-offset-2 hover:underline"
-                href={`/api/admin/financials/receipt/${r.id}`}
+                href={`/api/mollie/receipt?id=${encodeURIComponent(row.id)}&pdf=1`}
                 target="_blank"
                 rel="noreferrer"
               >
-                {r.locale === "nl" ? "Ritbon bekijken (PDF)" : "View receipt (PDF)"}
+                {r.locale === "nl" ? "Betaalbewijs bekijken (PDF)" : "View receipt (PDF)"}
               </a>
             </div>
             {r.status === "cancelled" && left > 0 && (

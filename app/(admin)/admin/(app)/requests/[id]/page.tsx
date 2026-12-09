@@ -40,7 +40,7 @@ import { ReviewCard, type PayState } from "./review-card";
 import { UpdateForm } from "./update-form";
 import { CarsEditor } from "./cars-editor";
 import { MoneybirdCard, MoneybirdHeaderActions } from "./moneybird-card";
-import { invoiceBlocksDelete } from "@/lib/moneybird/sync";
+import { invoiceBlocksDelete, isSent, liveInvoice } from "@/lib/moneybird/sync";
 import { bookingReceivedCents, paymentBlocksDelete } from "@/lib/mollie/pay";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { mollieConfig } from "@/lib/mollie/config";
@@ -157,9 +157,10 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     events: Array<{ id: string; event: string; params: Record<string, string | number | null>; createdAt: Date; by: string | null }> 
   };
   const totalCents = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
-  const [chatId, invoiceOpen, paidOnline, linked, conflict, paidSoFar, trailerGaps, cpCharges, cpRates] = await Promise.all([
+  const [chatId, invoiceOpen, currentInvoice, paidOnline, linked, conflict, paidSoFar, trailerGaps, cpCharges, cpRates] = await Promise.all([
     chatForRequest(r.id),
     invoiceBlocksDelete(r.id),
+    liveInvoice(r.id).catch(() => null),
     paymentBlocksDelete(r.id),
     linkedDriversAt(parseInstant(r.pickupAt)),
     holdConflict(r),
@@ -169,6 +170,15 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     chargesFor(r.id),
     closeProtectionRateOverrides().catch(() => ({})),
   ]);
+  const invoiceAlreadySent = Boolean(currentInvoice && isSent(currentInvoice));
+  const paymentAlreadyReceived = Boolean(
+    paidOnline ||
+      paidSoFar?.kind === "fee" ||
+      paidSoFar?.kind === "full" ||
+      r.status === "paid" ||
+      r.paymentStatus === "PAID" ||
+      r.paymentStatus === "PARTIAL",
+  );
   const activeCpCharges = cpCharges.filter((c) => c.status === "active");
   const initialCloseProtection = activeCpCharges.map((c) => {
     const { netCents } = vatSplit(c.amountCents, c.vatBasisPoints);
@@ -383,6 +393,8 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           addOnNames={d.addOns}
           initialCloseProtection={initialCloseProtection}
           closeProtectionRates={cpRates}
+          invoiceSent={invoiceAlreadySent}
+          paymentReceived={paymentAlreadyReceived}
           bookingLink={
             r.corporateContactId
               ? `${process.env.SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", r.locale)}?ref=${encodeURIComponent(r.reference)}`

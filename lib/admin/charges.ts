@@ -5,7 +5,7 @@ import type { BookingCharge } from "@/lib/db/schema";
 import type { RequestEventChange } from "@/lib/admin/events";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { invoiceCents } from "@/lib/moneybird/invoice";
-import { getInvoice, getInvoiceUrl, liveInvoice } from "@/lib/moneybird/sync";
+import { getInvoice, getInvoiceUrl, isSent, liveInvoice } from "@/lib/moneybird/sync";
 import { moneybird } from "@/lib/moneybird/client";
 import { mollieConfig } from "@/lib/mollie/config";
 import { CLOSE_PROTECTION_VAT_BP, chargeBilling } from "@/lib/payments/charges";
@@ -152,23 +152,31 @@ export async function addCloseProtection(input: {
 }): Promise<AddResult> {
   const paid = await paidCents(input.requestId);
   const { invoiceOpenCents } = await import("@/lib/moneybird/payments");
-  const open = await invoiceOpenCents(input.requestId).catch(() => null);
+  const [open, currentInvoice] = await Promise.all([
+    invoiceOpenCents(input.requestId).catch(() => null),
+    liveInvoice(input.requestId).catch(() => null),
+  ]);
+  const invoiceAlreadySent = Boolean(currentInvoice && isSent(currentInvoice));
 
   const result = await db.transaction(async (tx) => {
     const [r] = await tx.select().from(q).where(eq(q.id, input.requestId)).for("update").limit(1);
     if (!r) return { ok: false as const, error: "This booking no longer exists." };
     if (r.status === "cancelled" || r.declinedAt) return { ok: false as const, error: "This booking is cancelled." };
+    if (r.status === "completed") return { ok: false as const, error: "Close protection cannot be added to a completed booking." };
     const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null });
     if (total == null) return { ok: false as const, error: "Give the booking its price first: close protection is added to it." };
 
-    const billing = chargeBilling({
+    // Once the main booking's invoice is already sent or payment is settled, always bill Close Protection
+    // separately so the already-sent invoice / booking total is never altered out of sync.
+    const computedBilling = chargeBilling({
       pickupAt: r.pickupAt,
       today: amsterdamToday(),
       paidCents: paid,
       totalCents: total,
       balanceAttempted: r.balanceAttemptedAt != null,
-      invoicePaid: open === 0,
+      invoicePaid: open === 0 || r.status === "paid" || r.paymentStatus === "PAID",
     });
+    const billing = invoiceAlreadySent ? "separate" : computedBilling;
 
     const [charge] = await tx
       .insert(c)

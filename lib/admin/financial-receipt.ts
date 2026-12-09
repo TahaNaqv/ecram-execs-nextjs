@@ -7,7 +7,17 @@ import { extraName, type ExtraNames } from "@/lib/pricing/extras";
 import { receiptLineItems, type ReceiptWords } from "@/lib/pricing/receipt-lines";
 import { centsOf, formatCents, formatCurrency, type Price } from "@/lib/pricing/rates";
 import { vatSplit } from "@/lib/payments/charges";
+import { feeWithVatCents, serviceFeeCents } from "@/lib/payments/schedule";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
+
+export type ReceiptPayment = {
+  amountCents: number;
+  refundedCents?: number;
+  chargedBackCents?: number;
+  purpose: "upfront" | "balance" | "pay";
+  status: string;
+  paymentPlan?: string | null;
+};
 
 export type ReceiptBooking = {
   reference: string;
@@ -171,6 +181,107 @@ export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, loca
       : price && !price.exact
         ? `${copy.extras.closeProtectionFromPrefix ?? "From"} ${formatCurrency(totalWithSeparate)}`
         : formatCurrency(totalWithSeparate),
+  });
+}
+
+export function paymentReceiptBreakdown(
+  row: ReceiptBooking,
+  payment: ReceiptPayment,
+  copy: ReceiptCopy,
+): { lines: { label: string; value: string; divider?: boolean }[]; totalCents: number; isFullPayment: boolean } {
+  const paidCents = Math.max(0, Math.round(payment.amountCents));
+  const refundedCents = Math.max(0, Math.round(payment.refundedCents ?? 0));
+  const chargedBackCents = Math.max(0, Math.round(payment.chargedBackCents ?? 0));
+  const netPaidCents = Math.max(0, paidCents - refundedCents - chargedBackCents);
+
+  const gross = grossEuros({ quotedAmount: row.quotedAmount, priceEstimate: asTotal(row.priceEstimate) });
+  const bookingTotalCents = Math.round(gross * 100);
+  const price = asPrice(row.priceEstimate);
+  const feeCents = serviceFeeCents(price);
+  const feeGrossCents = feeWithVatCents(price);
+
+  const isFullPayment =
+    bookingTotalCents > 0 &&
+    Math.abs(paidCents - bookingTotalCents) <= 1 &&
+    !(payment.purpose === "upfront" && payment.paymentPlan !== "C");
+
+  const lines: { label: string; value: string; divider?: boolean }[] = [];
+
+  if (isFullPayment) {
+    // Only include balance charges (which are part of bookingTotalCents / paidCents), never separate unpaid charges.
+    const balanceCharges = (row.charges ?? []).filter((c) => c.amountCents > 0 && c.billing !== "separate");
+    const balanceChargeEuros = balanceCharges.reduce((sum, c) => sum + c.amountCents / 100, 0);
+    const baseGross = Math.max(0, Math.round((gross - balanceChargeEuros) * 100) / 100);
+    const card = price ? rateCardLines(price, baseGross, copy.words, copy.extras) : null;
+    if (card) {
+      lines.push(...card);
+    } else {
+      const vat = vatOf(baseGross, row.priceEstimate);
+      lines.push(
+        { label: copy.net, value: formatCurrency(Math.round((baseGross - vat.low - vat.high) * 100) / 100) },
+        { label: copy.vatLow, value: formatCurrency(vat.low) },
+        ...(vat.high ? [{ label: copy.vatHigh, value: formatCurrency(vat.high) }] : []),
+      );
+    }
+    for (const charge of balanceCharges) {
+      const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
+      const pct = Math.round(charge.vatBasisPoints / 100);
+      lines.push(
+        { label: `${charge.description} (excl. VAT)`, value: formatCents(netCents, "nl") },
+        { label: `${charge.description} (${pct}% VAT)`, value: formatCents(vatCents, "nl") },
+      );
+    }
+  } else if (payment.purpose === "upfront" || paidCents === feeCents || paidCents === feeGrossCents) {
+    // Upfront service fee payment: only show the fee actually paid, never unpaid ride charges.
+    if (paidCents === feeGrossCents && feeGrossCents > feeCents) {
+      lines.push(
+        { label: copy.words.priceServiceFee, value: formatCents(feeCents, "nl") },
+        { label: copy.words.priceFeeVat, value: formatCents(feeGrossCents - feeCents, "nl") },
+      );
+    } else {
+      lines.push({ label: copy.words.priceServiceFee, value: formatCents(paidCents, "nl") });
+    }
+  } else {
+    const journey = routeOf(row, copy.hourly, copy.stopLabel);
+    const prefix = payment.purpose === "balance" ? "Booking balance payment" : "Booking payment";
+    const desc = journey.route ? `${prefix} · ${journey.route}` : prefix;
+    lines.push({ label: desc, value: formatCents(paidCents, "nl") });
+  }
+
+  if (refundedCents > 0) {
+    lines.push({ label: "Refunded", value: `-${formatCents(refundedCents, "nl")}`, divider: true });
+  }
+  if (chargedBackCents > 0) {
+    lines.push({ label: "Chargeback", value: `-${formatCents(chargedBackCents, "nl")}`, divider: refundedCents === 0 });
+  }
+
+  return { lines, totalCents: netPaidCents, isFullPayment };
+}
+
+/** Payment-specific PDF receipt whose line items and total strictly match the actual payment record. */
+export function buildPaymentReceipt(
+  row: ReceiptBooking,
+  payment: ReceiptPayment,
+  copy: ReceiptCopy,
+  locale: Locale,
+): Uint8Array {
+  const journey = routeOf(row, copy.hourly, copy.stopLabel);
+  const { lines, totalCents } = paymentReceiptBreakdown(row, payment, copy);
+  return buildReceiptPdf({
+    reference: row.reference,
+    status: copy.status,
+    clientName: row.name,
+    clientEmail: row.email,
+    clientPhone: row.phone,
+    route: journey.route || copy.service,
+    when: row.pickupAt ? formatPickup(row.pickupAt, locale) : formatTimestamp(row.createdAt, locale),
+    pickup: journey.pickup,
+    stops: journey.stops,
+    dropoff: journey.dropoff,
+    vehicle: vehicleLine(row),
+    passengers: partyText(row, copy.bookingWords),
+    lines,
+    total: formatCents(totalCents, locale),
   });
 }
 

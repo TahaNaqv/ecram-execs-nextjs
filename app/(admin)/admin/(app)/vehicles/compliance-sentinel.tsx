@@ -12,9 +12,9 @@ import type { Locale } from "@/lib/i18n/config";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
-import { customerHourly, defaultRateCard, formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
+import { customerHourly, defaultExtraKmRate, defaultKmPerHour, defaultRateCard, formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
 import { MODEL_TEMPLATES, modelTemplate, type ModelTemplate } from "@/lib/fleet/templates";
-import { FLEET, UPCOMING, vehicleModel } from "@/lib/fleet/vehicles";
+import { FLEET, isTrailerVehicle, UPCOMING, vehicleModel } from "@/lib/fleet/vehicles";
 import { catalogTallyModels, modelTally, tallyKey } from "@/lib/fleet/tally";
 import { pushToast } from "../../_components/action-feedback";
 
@@ -479,6 +479,21 @@ function fillFromModel(form: HTMLFormElement | null, template: ModelTemplate) {
   setValueAndPlaceholder("corpRateWeekday", euros(template.rates.corporate.weekday), pdf.corporate.weekday);
   setValueAndPlaceholder("corpRateSaturday", euros(template.rates.corporate.saturday), pdf.corporate.saturday);
   setValueAndPlaceholder("corpRateSunday", euros(template.rates.corporate.sunday), pdf.corporate.sunday);
+  setValueAndPlaceholder(
+    "includedKmPerHour",
+    template.includedKmPerHour,
+    template.includedKmPerHour != null ? String(template.includedKmPerHour) : "—",
+  );
+  setValueAndPlaceholder(
+    "corporateRatePerKm",
+    euros(template.corporateRatePerKm),
+    template.corporateRatePerKm != null ? euros(template.corporateRatePerKm) : "—",
+  );
+  setValueAndPlaceholder(
+    "publicRatePerKm",
+    euros(template.publicRatePerKm),
+    template.publicRatePerKm != null ? euros(template.publicRatePerKm) : "—",
+  );
 }
 
 function ModelField({
@@ -543,8 +558,9 @@ function parseEuroToCents(raw: FormDataEntryValue | null): number | null {
   const cleaned = raw.trim().replace(",", ".");
   if (!cleaned) return null;
   const parsed = Number(cleaned);
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
-  return Math.round(parsed * 100);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  const cents = Math.round(parsed * 100);
+  return cents > 0 ? cents : null;
 }
 
 function AvailabilitySwitch({ on, onClick, onLabel, offLabel }: { on: boolean; onClick: () => void; onLabel: string; offLabel: string }) {
@@ -833,6 +849,28 @@ export function FleetComplianceSentinel({
     );
   };
 
+  const renderKmRates = (veh: EditableVehicleRow) => {
+    const key = rateKey(veh);
+    const trailer = isTrailerVehicle(veh);
+    const allowance = trailer ? null : (veh.includedKmPerHour ?? defaultKmPerHour(key) ?? (veh.modelKey ? null : 40));
+    const corpKm = veh.corporateRatePerKm ?? (trailer ? null : defaultExtraKmRate("corporate", key));
+    const pubKm = veh.publicRatePerKm ?? (trailer ? null : defaultExtraKmRate("public", key));
+    const fmtKm = (cents: number | null) => (cents == null ? "—" : `${formatCents(cents, "nl")}/km`);
+
+    return (
+      <td className="px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700">
+        <span className="block font-medium text-zinc-900">{allowance == null ? "—" : `${allowance} km/hr`}</span>
+        {pricingTier === "corporate" ? (
+          <span className="mt-0.5 block text-[11px] text-zinc-500">{`Corp ${fmtKm(corpKm)}`}</span>
+        ) : pricingTier === "public" ? (
+          <span className="mt-0.5 block text-[11px] text-zinc-500">{`Pub ${fmtKm(pubKm)}`}</span>
+        ) : (
+          <span className="mt-0.5 block text-[11px] text-zinc-500">{`Corp ${fmtKm(corpKm)} · Pub ${fmtKm(pubKm)}`}</span>
+        )}
+      </td>
+    );
+  };
+
   const activeTemplate = editor
     ? modelTemplate(vehicleModel(editor) ?? editor.modelKey ?? "")
     : modelTemplate(draftModelKey);
@@ -1006,6 +1044,7 @@ export function FleetComplianceSentinel({
                     <th className="px-3 py-3">{copy.colWeekday}</th>
                     <th className="px-3 py-3">{copy.colSaturday}</th>
                     <th className="px-3 py-3">{copy.colSunday}</th>
+                    <th className="px-3 py-3">{copy.colKmAllowance}</th>
                     <th className="px-4 py-3 text-center">{copy.colAvailability}</th>
                     <th className="px-4 py-3 text-right">{copy.colAction}</th>
                   </tr>
@@ -1030,6 +1069,7 @@ export function FleetComplianceSentinel({
                         {renderDayRates(veh, "weekday", veh.rateWeekday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-900")}
                         {renderDayRates(veh, "saturday", veh.rateSaturday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700")}
                         {renderDayRates(veh, "sunday", veh.rateSunday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700")}
+                        {renderKmRates(veh)}
                         <td className="px-4 py-3.5 text-center">
                           {isCatalogPlaceholder(veh.id) ? (
                             <span
@@ -1220,6 +1260,18 @@ export function FleetComplianceSentinel({
                     const nextCorpWeekday = parseEuroToCents(data.get("corpRateWeekday"));
                     const nextCorpSaturday = parseEuroToCents(data.get("corpRateSaturday"));
                     const nextCorpSunday = parseEuroToCents(data.get("corpRateSunday"));
+                    const editorIsTrailer = isTrailerVehicle({
+                      id: submittedId ?? null,
+                      modelKey: String(data.get("modelKey") ?? "") || null,
+                      name: nextName,
+                    });
+                    const rawKmAllowance = String(data.get("includedKmPerHour") ?? "").trim();
+                    const hasKmAllowance = !editorIsTrailer && rawKmAllowance !== "" && rawKmAllowance !== "—";
+                    const nextIncludedKm = hasKmAllowance ? Number(rawKmAllowance) : null;
+                    const rawCorpKm = String(data.get("corporateRatePerKm") ?? "").trim();
+                    const rawPubKm = String(data.get("publicRatePerKm") ?? "").trim();
+                    const nextCorpKm = rawCorpKm && rawCorpKm !== "—" ? parseEuroToCents(rawCorpKm) : null;
+                    const nextPubKm = rawPubKm && rawPubKm !== "—" ? parseEuroToCents(rawPubKm) : null;
                     const keptUrls = data.getAll("existingImages").map((v) => String(v));
 
                     if (submittedId) {
@@ -1242,6 +1294,13 @@ export function FleetComplianceSentinel({
                                 corpRateWeekday: nextCorpWeekday,
                                 corpRateSaturday: nextCorpSaturday,
                                 corpRateSunday: nextCorpSunday,
+                                includedKmPerHour: editorIsTrailer
+                                  ? null
+                                  : hasKmAllowance && Number.isFinite(nextIncludedKm)
+                                    ? nextIncludedKm
+                                    : row.includedKmPerHour,
+                                corporateRatePerKm: nextCorpKm ?? row.corporateRatePerKm,
+                                publicRatePerKm: nextPubKm ?? row.publicRatePerKm,
                                 images: keptUrls,
                                 modelKey: String(data.get("modelKey") ?? row.modelKey ?? "") || row.modelKey,
                               }
@@ -1259,6 +1318,8 @@ export function FleetComplianceSentinel({
                     const message = result.error === "type" ? copy.imageType
                       : result.error === "too-large" ? copy.imageSize
                       : result.error === "rate" ? copy.rateInvalid
+                      : result.error === "kmAllowance" ? copy.kmAllowanceInvalid
+                      : result.error === "kmRate" ? copy.kmRateInvalid
                       : result.error === "seats" || result.error === "luggage" ? copy.seatsInvalid
                       : result.error === "range" ? copy.rangeInvalid
                       : result.error === "apk-past" ? copy.apkPast
@@ -1448,6 +1509,80 @@ export function FleetComplianceSentinel({
                     />
                   </div>
                 </div>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/60 p-3.5">
+                <p className="m-0 text-xs font-semibold text-zinc-900">{copy.kmModalSection}</p>
+                <div className="grid min-w-0 grid-cols-1 items-end gap-4 sm:grid-cols-3">
+                  <div className="flex min-w-0 flex-col justify-end">
+                    <label className={labelClass} htmlFor="vehicle-included-km">{copy.kmAllowanceLabel}</label>
+                    {editor && isTrailerVehicle(editor) ? (
+                      <input
+                        id="vehicle-included-km"
+                        name="includedKmPerHour"
+                        type="text"
+                        readOnly
+                        value="—"
+                        aria-label={copy.kmNotApplicable}
+                        className={`${fieldClass} cursor-not-allowed bg-zinc-100 text-zinc-500`}
+                      />
+                    ) : (
+                      <input
+                        id="vehicle-included-km"
+                        name="includedKmPerHour"
+                        type="number"
+                        min={0}
+                        max={10000}
+                        step={1}
+                        inputMode="numeric"
+                        placeholder={
+                          activeTemplate?.includedKmPerHour != null
+                            ? String(activeTemplate.includedKmPerHour)
+                            : defaultKmPerHour(editor ? rateKey(editor) : draftModelKey) != null
+                              ? String(defaultKmPerHour(editor ? rateKey(editor) : draftModelKey))
+                              : "40"
+                        }
+                        defaultValue={editor?.includedKmPerHour != null ? String(editor.includedKmPerHour) : ""}
+                        className={fieldClass}
+                      />
+                    )}
+                  </div>
+                  <div className="flex min-w-0 flex-col justify-end">
+                    <label className={labelClass} htmlFor="vehicle-corp-rate-km">{copy.kmCorporateLabel}</label>
+                    <input
+                      id="vehicle-corp-rate-km"
+                      name="corporateRatePerKm"
+                      inputMode="decimal"
+                      placeholder={
+                        editor && isTrailerVehicle(editor)
+                          ? "—"
+                          : activeTemplate?.corporateRatePerKm != null
+                            ? (activeTemplate.corporateRatePerKm / 100).toFixed(2)
+                            : "1.50"
+                      }
+                      defaultValue={editor?.corporateRatePerKm != null ? (editor.corporateRatePerKm / 100).toFixed(2) : ""}
+                      className={fieldClass}
+                    />
+                  </div>
+                  <div className="flex min-w-0 flex-col justify-end">
+                    <label className={labelClass} htmlFor="vehicle-pub-rate-km">{copy.kmPublicLabel}</label>
+                    <input
+                      id="vehicle-pub-rate-km"
+                      name="publicRatePerKm"
+                      inputMode="decimal"
+                      placeholder={
+                        editor && isTrailerVehicle(editor)
+                          ? "—"
+                          : activeTemplate?.publicRatePerKm != null
+                            ? (activeTemplate.publicRatePerKm / 100).toFixed(2)
+                            : "1.75"
+                      }
+                      defaultValue={editor?.publicRatePerKm != null ? (editor.publicRatePerKm / 100).toFixed(2) : ""}
+                      className={fieldClass}
+                    />
+                  </div>
+                </div>
+                <p className="m-0 text-[12px] leading-4 text-zinc-600">{copy.kmAllowanceHint}</p>
               </div>
 
               <PhotographField
