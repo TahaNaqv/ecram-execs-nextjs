@@ -177,7 +177,7 @@ export function PortalBooking({
         messages={messages}
         fleetDict={fleetDict}
         vehicleAdvise={vehicleAdvise}
-        vehicles={liveVehicles.filter((v) => !unavailable.has(normalizeVehicleKey(v.key) ?? v.key))}
+        vehicles={liveVehicles.filter((v) => Boolean(v.expected) || !unavailable.has(normalizeVehicleKey(v.key) ?? v.key))}
         rateOverrides={liveOverrides}
         closeProtectionRates={liveCloseProtectionRates}
         initialTrip={initialTrip}

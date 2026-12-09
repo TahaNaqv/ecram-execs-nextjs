@@ -582,6 +582,7 @@ function ShowcaseStage({
   copy,
   usage,
   comingSoon,
+  comingSoonExpected,
   onToggle,
 }: {
   vehicle: EditableVehicleRow;
@@ -589,6 +590,7 @@ function ShowcaseStage({
   copy: VehicleCopy;
   usage: FleetUsage | undefined;
   comingSoon?: boolean;
+  comingSoonExpected?: string;
   onToggle: () => void;
 }) {
   const [index, setIndex] = useState(0);
@@ -624,7 +626,9 @@ function ShowcaseStage({
         <Link href="/admin/requests/schedule" className="rounded-full bg-zinc-950 px-3 py-1 text-xs font-semibold text-white">{copy.calendarLink}</Link>
         <span className="inline-flex items-center rounded-full border border-zinc-200 bg-white px-2 py-1">
           {comingSoon ? (
-            <span className="px-2 text-[11px] font-semibold text-amber-800">{copy.soonToggle}</span>
+            <span className="px-2 text-[11px] font-semibold text-amber-800">
+              {comingSoonExpected ? `${copy.soonToggle} · ${comingSoonExpected}` : copy.soonToggle}
+            </span>
           ) : (
             <AvailabilitySwitch on={vehicle.status === "available"} onClick={onToggle} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
           )}
@@ -662,6 +666,7 @@ export function FleetComplianceSentinel({
   services,
   usage,
   comingSoonKeys = [],
+  comingSoonExpected,
   copy,
   locale,
   dateCopy,
@@ -670,17 +675,24 @@ export function FleetComplianceSentinel({
   services: VehicleServiceRow[];
   usage: Record<string, FleetUsage>;
   comingSoonKeys?: string[];
+  comingSoonExpected?: Record<string, string>;
   copy: VehicleCopy;
   locale: Locale;
   dateCopy: AdminDateCopy;
 }) {
-  const soon = new Set(comingSoonKeys);
-  const modelComingSoon = (row: { id: string; modelKey?: string | null }) => {
+  const soon = new Set(comingSoonExpected ? Object.keys(comingSoonExpected) : comingSoonKeys);
+  const modelSoonKey = (row: { id: string; modelKey?: string | null }) => {
     const key =
       vehicleModel(row) ??
       (row.modelKey && soon.has(row.modelKey) ? row.modelKey : null) ??
+      (soon.has(row.id) ? row.id : null) ??
       (isCatalogPlaceholder(row.id) ? row.id.slice(CATALOG_PREFIX.length) : null);
-    return Boolean(key && soon.has(key));
+    return key && soon.has(key) ? key : null;
+  };
+  const modelComingSoon = (row: { id: string; modelKey?: string | null }) => Boolean(modelSoonKey(row));
+  const modelExpected = (row: { id: string; modelKey?: string | null }) => {
+    const key = modelSoonKey(row);
+    return key ? comingSoonExpected?.[key] : undefined;
   };
   const router = useRouter();
   const [vehicleList, setVehicleList] = useState<EditableVehicleRow[]>(vehicles);
@@ -1029,6 +1041,7 @@ export function FleetComplianceSentinel({
                 copy={copy}
                 usage={usage[selected.id]}
                 comingSoon={modelComingSoon(selected)}
+                comingSoonExpected={modelExpected(selected)}
                 onToggle={() => {
                   if (!isCatalogPlaceholder(selected.id)) handleToggle(selected.id, selected.status);
                 }}
@@ -1052,6 +1065,7 @@ export function FleetComplianceSentinel({
                 <tbody className="divide-y divide-zinc-100">
                   {shown.map((veh) => {
                     const comingSoon = modelComingSoon(veh);
+                    const expectedWhen = modelExpected(veh);
                     const isAvailable = veh.status === "available" && !comingSoon;
                     return (
                       <tr key={veh.id} className="transition-colors hover:bg-zinc-50/60">
@@ -1061,7 +1075,11 @@ export function FleetComplianceSentinel({
                             <div className="min-w-0">
                               <p className="m-0 truncate font-medium text-zinc-950">{veh.name}</p>
                               <p className="m-0 mt-0.5 font-mono text-[11px] text-zinc-500">{veh.licensePlate ?? "—"}</p>
-                              {comingSoon ? <p className="m-0 mt-0.5 text-[11px] font-medium text-amber-700">{copy.soonToggle}</p> : null}
+                              {comingSoon ? (
+                                <p className="m-0 mt-0.5 text-[11px] font-medium text-amber-700">
+                                  {expectedWhen ? `${copy.soonToggle} · ${expectedWhen}` : copy.soonToggle}
+                                </p>
+                              ) : null}
                             </div>
                           </div>
                         </td>

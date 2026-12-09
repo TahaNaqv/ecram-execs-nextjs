@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 import { refresh, revalidatePath, updateTag } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
-import { cleanComingSoon, COMING_SOON_KEY, FLEET_CACHE_TAG, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
+import { cleanComingSoon, COMING_SOON_KEY, FLEET_CACHE_TAG, MAX_EXPECTED_LENGTH, type ComingSoon } from "@/lib/fleet/catalog";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { LOCALES } from "@/lib/i18n/config";
@@ -16,7 +16,7 @@ import { FLEET, UPCOMING } from "@/lib/fleet/vehicles";
  * Q2 2027). Each model has a "soon:<key>" flag and an "expected:<key>" text — fleet cars and announced upcoming models
  * use the same toggle. The website and the concierge follow at once.
  */
-export async function saveComingSoon(formData: FormData): Promise<{ ok: true } | { error: string }> {
+export async function saveComingSoon(formData: FormData): Promise<{ ok: true; soon: ComingSoon } | { error: string }> {
   const admin = await requireArea("/admin/vehicles");
   const t = (await adminDictionary()).admin.vehicles;
   const chosen: Record<string, string> = {};
@@ -39,9 +39,13 @@ export async function saveComingSoon(formData: FormData): Promise<{ ok: true } |
   // Expired at once: the next visitor to the booking form and the fleet page sees the change
   updateTag(FLEET_CACHE_TAG);
   revalidatePath("/[locale]/admin", "layout");
+  revalidatePath("/[locale]/fleet", "page");
   revalidatePath("/[locale]/book", "page");
+  revalidatePath("/[locale]/corporate-partner/account/new-booking", "page");
+  revalidatePath("/[locale]", "page");
   for (const locale of LOCALES) {
     revalidatePath(localizedPath("/fleet", locale), "page");
+    revalidatePath(`/${locale}/fleet`, "page");
     revalidatePath(localizedPath("/book", locale), "page");
     revalidatePath(localizedPath("/corporate-partner/account/new-booking", locale), "page");
     revalidatePath(`/${locale}`);
@@ -49,5 +53,5 @@ export async function saveComingSoon(formData: FormData): Promise<{ ok: true } |
   revalidatePath("/admin/vehicles");
   revalidatePath("/admin");
   refresh();
-  return { ok: true };
+  return { ok: true, soon: value };
 }

@@ -291,6 +291,12 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
     const rates = ratesOf(row);
     const corpOv = overrides[row.id]?.corporate;
     const trailer = isTrailerVehicle(row);
+    const upcomingKey =
+      row.modelKey && UPCOMING.some((u) => u.key === row.modelKey)
+        ? row.modelKey
+        : UPCOMING.some((u) => u.key === row.id)
+          ? row.id
+          : null;
     offers.push({
       key: row.id,
       name: row.name,
@@ -309,6 +315,7 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
       includedKmPerHour: trailer ? null : (row.includedKmPerHour ?? overrides[row.id]?.includedKmPerHour ?? 40),
       corporateRatePerKm: row.corporateRatePerKm ?? overrides[row.id]?.corporateRatePerKm ?? extraKmRate("corporate", row.id, overrides),
       publicRatePerKm: row.publicRatePerKm ?? overrides[row.id]?.publicRatePerKm ?? extraKmRate("public", row.id, overrides),
+      expected: upcomingKey ? (soon[upcomingKey] ?? null) : null,
     });
   }
   return offers;
@@ -328,7 +335,7 @@ export async function customRates(): Promise<CustomRates> {
 /** Keys in a booking that cannot be booked: a custom key that is not a listed, available vehicle, or a model coming soon. */
 export async function unknownFleetKeys(keys: string[]): Promise<string[]> {
   const soon = await comingSoon();
-  const notYet = keys.filter((key) => key && soon[normalizeVehicleKey(key) ?? ""]);
+  const notYet = keys.filter((key) => key && soon[normalizeVehicleKey(key) ?? key]);
   const custom = keys.filter((key) => key && key !== "advise" && !normalizeVehicleKey(key));
   if (custom.length === 0) return notYet;
   const known = new Set((await listedRows()).filter((row) => row.status === "available").map((row) => row.id));

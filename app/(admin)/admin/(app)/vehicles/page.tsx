@@ -3,13 +3,12 @@ import { requireAdmin } from "@/lib/auth/session";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
-import { FleetComplianceSentinel } from "./compliance-sentinel";
 import { getAllVehicles, getFleetUsage, getKmRateCardRows, getUpcomingServices } from "@/lib/admin/live-queries";
 import { formatStamp } from "@/lib/corporate/format";
 import { fleetBaseSetting } from "@/lib/fleet/base-store";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { FleetBaseCard } from "./base-card";
-import { ComingSoonCard } from "./coming-soon-card";
+import { VehiclesComingSoonSync } from "./vehicles-coming-soon-sync";
 import { KmRateCard } from "./km-rate-card";
 import { catalogSoonModels, comingSoon, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
 
@@ -62,20 +61,13 @@ async function VehiclesContent() {
         copy={admin.vehicles}
       />
 
-      {/* Keyed on what is saved: after Save the form is rebuilt from the stored values (a form action resets its inputs) */}
-      <ComingSoonCard
-        key={JSON.stringify(soon)}
-        models={catalogSoonModels(soon)}
-        max={MAX_EXPECTED_LENGTH}
-        copy={admin.vehicles}
-      />
-
-      
-      <FleetComplianceSentinel
+      <VehiclesComingSoonSync
+        initialSoon={soon}
+        initialModels={catalogSoonModels(soon)}
+        maxExpectedLength={MAX_EXPECTED_LENGTH}
         vehicles={vehicles}
         services={services}
         usage={usage}
-        comingSoonKeys={Object.keys(soon)}
         copy={admin.vehicles}
         locale={me.locale}
         dateCopy={{

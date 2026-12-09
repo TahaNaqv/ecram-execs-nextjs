@@ -302,7 +302,7 @@ export function BookingFlow({
 }) {
   const vehicles = offered.filter((v) => !v.expected);
   const soonCars = offered.filter((v) => v.expected);
-  const initialTrip = withoutCars(givenTrip, soonCars);
+  const initialTrip = withoutCars(givenTrip, soonCars, vehicles);
   const [trip, setTrip] = useState<Trip>(initialTrip);
   const [draft, setDraft] = useState<Trip>(initialTrip);
   const [journeyEdit, setJourneyEdit] = useState(0);
@@ -365,15 +365,41 @@ export function BookingFlow({
       setJourneyEdit((n) => n + 1);
       focused.current = initialStep;
     } else if (saved) {
-      setTrip(saved.trip);
-      setDraft(saved.draft);
+      const cleanedTrip = withoutCars(saved.trip, soonCars, vehicles);
+      const cleanedDraft = withoutCars(saved.draft, soonCars, vehicles);
+      const strippedAllCars =
+        cleanedTrip !== saved.trip &&
+        cleanedTrip.cars.length === 0 &&
+        !cleanedTrip.vehicle &&
+        (saved.step === "extras" || saved.step === "details" || saved.step === "review");
+      const nextStep: BookingStep = strippedAllCars ? "car" : saved.step;
+      setTrip(cleanedTrip);
+      setDraft(cleanedDraft);
       setEntered(saved.entered);
-      setStep(saved.step);
+      setStep(nextStep);
       setJourneyEdit((n) => n + 1);
-      focused.current = saved.step;
+      focused.current = nextStep;
     }
     setReady(true);
-  }, [sealedHref, persistKey, initCore, initialTrip, initialStep]);
+  }, [sealedHref, persistKey, initCore, initialTrip, initialStep, soonCars, vehicles]);
+
+  const availabilitySignature = `${vehicles.map((v) => v.key).join(",")}|${soonCars.map((v) => `${v.key}:${v.expected ?? ""}`).join(",")}`;
+  const [syncedAvailability, setSyncedAvailability] = useState(availabilitySignature);
+  if (syncedAvailability !== availabilitySignature) {
+    setSyncedAvailability(availabilitySignature);
+    const cleanedTrip = withoutCars(trip, soonCars, vehicles);
+    const cleanedDraft = withoutCars(draft, soonCars, vehicles);
+    if (cleanedTrip !== trip) setTrip(cleanedTrip);
+    if (cleanedDraft !== draft) setDraft(cleanedDraft);
+    if (
+      cleanedTrip !== trip &&
+      cleanedTrip.cars.length === 0 &&
+      !cleanedTrip.vehicle &&
+      (step === "extras" || step === "details" || step === "review")
+    ) {
+      setStep("car");
+    }
+  }
 
   useEffect(() => {
     if (!ready || sealedHref || result.pending) return;
@@ -720,12 +746,21 @@ function trailerBlockReason(trip: Trip, t: { trailerNeedsCar: string; trailerNoT
   return carsTowTrailer(keys) ? null : t.trailerNoTow;
 }
 
-function withoutCars(trip: Trip, notBookable: OfferedVehicle[]): Trip {
-  if (notBookable.length === 0) return trip;
-  const keys = new Set(notBookable.map((v) => normalizeVehicleKey(v.key) ?? v.key));
-  const blocked = (key: string) => keys.has(normalizeVehicleKey(key) ?? key);
+function withoutCars(trip: Trip, notBookable: OfferedVehicle[], bookable?: OfferedVehicle[]): Trip {
+  const blockedKeys = new Set(notBookable.map((v) => normalizeVehicleKey(v.key) ?? v.key));
+  const allowedKeys =
+    bookable && bookable.length > 0 ? new Set(bookable.map((v) => normalizeVehicleKey(v.key) ?? v.key)) : null;
+  const blocked = (key: string) => {
+    if (!key || key === "advise") return false;
+    const normalized = normalizeVehicleKey(key) ?? key;
+    if (blockedKeys.has(normalized)) return true;
+    if (allowedKeys && !allowedKeys.has(normalized)) return true;
+    return false;
+  };
   if (!blocked(trip.vehicle) && !trip.cars.some((car) => blocked(car.key))) return trip;
-  return { ...trip, vehicle: blocked(trip.vehicle) ? "" : trip.vehicle, cars: trip.cars.filter((car) => !blocked(car.key)) };
+  const nextCars = trip.cars.filter((car) => !blocked(car.key));
+  const nextVehicle = blocked(trip.vehicle) ? (nextCars[0]?.key ?? "") : trip.vehicle;
+  return normalizeTrip({ ...trip, vehicle: nextVehicle, cars: nextCars });
 }
 
 const MULTI_CAR_TEXT = {
@@ -1115,11 +1150,12 @@ function CarStep({
 
         {soon.flatMap((offer) => {
           const known = FLEET.find((vehicle) => vehicle.key === normalizeVehicleKey(offer.key));
-          if (!known) return [];
-          const image = offer.images?.[0] ?? known.images[0];
-          const seats = offer.seats ?? known.specs?.passengers ?? null;
+          const name = offer.name || known?.name || "";
+          if (!name) return [];
+          const image = offer.images?.[0] ?? known?.images[0];
+          const seats = offer.seats ?? known?.specs?.passengers ?? null;
           return [
-            <li key={known.key} className="relative">
+            <li key={known?.key ?? offer.key} className="relative">
               <div aria-disabled="true" className="box-border flex h-full flex-col rounded-2xl border border-solid border-ink-225 bg-white p-2 text-ink-950">
                 {image ? (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -1128,7 +1164,7 @@ function CarStep({
                   <span className="block aspect-[16/9.5] w-full rounded-[11px] bg-ink-100" />
                 )}
                 <span className="flex min-w-0 items-center justify-between gap-3 px-1.5 pt-3 pb-1.5">
-                  <span className="min-w-0 text-[15px] font-semibold text-ink-700">{known.name}</span>
+                  <span className="min-w-0 text-[15px] font-semibold text-ink-700">{name}</span>
                   {seats !== null && (
                     <span className="flex shrink-0 items-center gap-1.5 text-[13px] whitespace-nowrap text-ink-600">
                       <SeatIcon />
@@ -1141,17 +1177,19 @@ function CarStep({
                   {interpolate(t.carExpected, { when: offer.expected ?? "" })}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => onDetails(known)}
-                aria-label={interpolate(t.carDetails, { car: known.name })}
-                className="absolute top-[18px] right-[18px] grid size-9 cursor-pointer place-items-center rounded-full border-0 bg-[#ffffff] text-[#10224f] shadow-sm hover:bg-[#e8eeff]"
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9" />
-                  <path d="M12 11v6M12 7.5v.5" />
-                </svg>
-              </button>
+              {known ? (
+                <button
+                  type="button"
+                  onClick={() => onDetails(known)}
+                  aria-label={interpolate(t.carDetails, { car: name })}
+                  className="absolute top-[18px] right-[18px] grid size-9 cursor-pointer place-items-center rounded-full border-0 bg-[#ffffff] text-[#10224f] shadow-sm hover:bg-[#e8eeff]"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 11v6M12 7.5v.5" />
+                  </svg>
+                </button>
+              ) : null}
               <span className="pointer-events-none absolute top-[18px] left-[18px] inline-flex h-8 items-center rounded-full bg-[#ffffff] px-3 text-[11px] font-semibold tracking-[0.14em] whitespace-nowrap text-[#10224f] uppercase shadow-sm">
                 {t.carComingSoon}
               </span>

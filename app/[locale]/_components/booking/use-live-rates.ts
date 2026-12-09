@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { OfferedVehicle } from "@/lib/fleet/vehicles";
+import { normalizeVehicleKey, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import type { CloseProtectionRateOverrides } from "@/lib/pricing/close-protection";
 import type { RateOverrides } from "@/lib/pricing/rates";
 
 type RatesResponse = {
   vehicles?: OfferedVehicle[];
+  comingSoon?: Record<string, string>;
   rateOverrides?: RateOverrides;
   closeProtectionRates?: CloseProtectionRateOverrides;
   unavailable?: string[];
@@ -42,8 +43,22 @@ export function useLiveFleetRates(
         .then((r) => (r.ok ? r.json() : null))
         .then((data: RatesResponse | null) => {
           if (!active || !data) return;
+          const soonMap =
+            data.comingSoon && typeof data.comingSoon === "object" && !Array.isArray(data.comingSoon)
+              ? data.comingSoon
+              : null;
+          const nextVehicles = Array.isArray(data.vehicles)
+            ? soonMap
+              ? data.vehicles.map((vehicle) => {
+                  const normalized = normalizeVehicleKey(vehicle.key);
+                  const expected =
+                    soonMap[vehicle.key] ?? (normalized ? soonMap[normalized] : undefined) ?? null;
+                  return { ...vehicle, expected };
+                })
+              : data.vehicles
+            : undefined;
           setLive((prev) => ({
-            vehicles: Array.isArray(data.vehicles) ? data.vehicles : prev?.vehicles,
+            vehicles: nextVehicles ?? prev?.vehicles,
             rateOverrides: data.rateOverrides && typeof data.rateOverrides === "object" ? data.rateOverrides : prev?.rateOverrides,
             closeProtectionRates:
               data.closeProtectionRates && typeof data.closeProtectionRates === "object"

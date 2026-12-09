@@ -9,7 +9,7 @@ import { bookableFleet, comingSoon } from "@/lib/fleet/catalog";
 import { MAX_GALLERY_IMAGES, UPCOMING, vehicleByKey, type Amenity, type FleetVehicle, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import { TRAILER_GALLERY, TRAILER_KEY } from "@/lib/pricing/extras";
 import { SiteFooter, SiteHeader } from "../_components/sections";
-import { VehicleGallery } from "../_components/vehicle-gallery";
+import { LiveFleetList, type FleetCardData, type FleetRow } from "./live-fleet-list";
 
 /**
  * The fleet on a page of its own (the client, 22 Nov 2026): a photo, the specs and the availability of every vehicle,
@@ -30,16 +30,14 @@ const AMENITY_KEY = {
   refreshments: "amenityRefreshments",
 } as const satisfies Record<Amenity, keyof Dictionary["fleetSection"]>;
 
-type Row = [label: string, value: string];
-
 /**
  * The same rows for every car: passengers, range, luggage and the comfort features. No prices (see the note above), so
  * the eSprinter, the one car with hourly rates, reads like the rest (the client, 27 Nov 2026).
  */
-function specRows(offer: OfferedVehicle, vehicle: FleetVehicle | undefined, d: Dictionary, locale: "en" | "nl"): Row[] {
+function specRows(offer: OfferedVehicle, vehicle: FleetVehicle | undefined, d: Dictionary, locale: "en" | "nl"): FleetRow[] {
   const t = d.fleetPage;
   const specs = vehicle?.specs;
-  const rows: Row[] = [];
+  const rows: FleetRow[] = [];
   const passengers = specs?.passengers ?? offer.seats;
   if (passengers) rows.push([t.passengers, interpolate(t.passengersValue, { count: passengers })]);
   if (specs && vehicle?.drivetrain !== "ice" && specs.rangeKm > 0) {
@@ -53,100 +51,15 @@ function specRows(offer: OfferedVehicle, vehicle: FleetVehicle | undefined, d: D
   return rows;
 }
 
-function Availability({ expected, t }: { expected?: string; t: Dictionary["fleetPage"] }) {
-  const soon = Boolean(expected);
-  return (
-    <span
-      className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[12.5px] font-medium tracking-[0.04em] ${
-        soon ? "border-red-500/45 bg-red-500/12 text-red-300" : "border-emerald-500/45 bg-emerald-500/12 text-emerald-300"
-      }`}
-    >
-      <span aria-hidden="true" className={`size-2 rounded-full ${soon ? "bg-red-400" : "bg-emerald-400"}`} />
-      {soon ? interpolate(t.expected, { when: expected! }) : t.availableNow}
-    </span>
-  );
-}
-
-type Card = { key: string; name: string; images: string[]; rows: Row[]; pending?: boolean; expected?: string; note?: string; alt?: string };
-
-function VehicleCard({ card, index, d }: { card: Card; index: number; d: Dictionary }) {
-  const t = d.fleetPage;
-  const headingId = `vehicle-${index}`;
-  return (
-    <article
-      aria-labelledby={headingId}
-      className={`grid overflow-hidden rounded-2xl border border-ink-800 bg-ink-900 shadow-sm ${
-        card.images.length > 0 ? "md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] md:items-center" : ""
-      }`}
-    >
-      {card.images.length > 0 && (
-        <div className="p-3 sm:p-4 md:p-5">
-          <div className="relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-ink-800/80 bg-ink-850 [&_img]:h-full [&_img]:w-full [&_img]:object-cover">
-            <VehicleGallery
-              name={card.name}
-              images={card.images}
-              alt={card.alt ?? interpolate(d.fleetSection.imageAlt, { name: card.name })}
-              sizes="(max-width: 768px) 100vw, 55vw"
-              copy={{
-                label: d.fleetSection.galleryLabel,
-                prev: d.fleetSection.galleryPrev,
-                next: d.fleetSection.galleryNext,
-                enlarge: d.fleetSection.galleryEnlarge,
-                close: d.fleetSection.galleryClose,
-                counter: d.fleetSection.galleryCounter,
-                lightbox: d.fleetSection.galleryLightbox,
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      <div className="flex min-w-0 flex-col gap-3.5 p-5 md:py-6 md:pr-7 md:pl-2">
-        <h2 id={headingId} className="m-0 font-serif text-[24px] leading-[1.12] font-light text-white md:text-[26px]">
-          {card.name}
-        </h2>
-        {card.note && <p className="m-0 -mt-1.5 text-[13px] font-light text-ink-400">{card.note}</p>}
-
-        {(card.rows.length > 0 || card.pending) && (
-          <div className="flex flex-col gap-1.5">
-            <span className="font-display text-[11px] tracking-[0.28em] text-ink-450 uppercase">{t.specsLabel}</span>
-            {card.rows.length > 0 ? (
-              <dl className="m-0 flex flex-col">
-                {card.rows.map(([label, value]) => (
-                  <div
-                    key={label}
-                    className="grid grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)] gap-3 border-t border-ink-800/80 py-1.5 text-[13px] last:border-b"
-                  >
-                    <dt className="text-ink-450">{label}</dt>
-                    <dd className="m-0 text-ink-150">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-            ) : (
-              <p className="m-0 border-y border-ink-800/80 py-2 text-[13px] font-light text-ink-400">{t.specsPending}</p>
-            )}
-          </div>
-        )}
-
-        <div className="mt-1 flex flex-col gap-1.5 pt-1">
-          <span className="font-display text-[11px] tracking-[0.28em] text-ink-450 uppercase">{t.availabilityLabel}</span>
-          <div>
-            <Availability expected={card.expected} t={t} />
-          </div>
-        </div>
-      </div>
-    </article>
-  );
-}
-
 async function FleetList() {
   await connection();
   const d = await getDict();
   const locale = await currentLocale();
   const [offers, soon] = await Promise.all([bookableFleet(), comingSoon()]);
+  const offerKeys = new Set(offers.map((offer) => offer.key));
 
   // The cars that can be booked, in the booking form's order, then the ones announced for later (lib/fleet/vehicles.ts UPCOMING)
-  const cards: Card[] = [
+  const cards: FleetCardData[] = [
     ...offers.map((offer) => {
       const vehicle = vehicleByKey(offer.key);
       return {
@@ -170,24 +83,24 @@ async function FleetList() {
         [d.fleetPage.trailerSecurity, d.fleetPage.trailerSecurityValue],
       ],
     },
-    ...UPCOMING.map((car) => ({
+    ...UPCOMING.filter((car) => !offerKeys.has(car.key)).map((car) => ({
       key: car.key,
       name: car.name,
       images: car.images,
       rows: [],
       pending: true,
-      expected: soon[car.key] ?? car.expected,
+      expected: soon[car.key] ?? undefined,
     })),
   ];
 
   return (
-    <ol role="list" className="m-0 flex list-none flex-col gap-8 p-0 md:gap-10">
-      {cards.map((card, i) => (
-        <li key={card.key}>
-          <VehicleCard card={card} index={i} d={d} />
-        </li>
-      ))}
-    </ol>
+    <LiveFleetList
+      initialCards={cards}
+      initialSoon={soon}
+      fleetPage={d.fleetPage}
+      fleetSection={d.fleetSection}
+      comingSoonLabel={d.booking.carComingSoon}
+    />
   );
 }
 
