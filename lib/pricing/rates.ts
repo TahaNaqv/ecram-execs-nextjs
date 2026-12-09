@@ -445,9 +445,24 @@ export function vatByRate(p: Price): { low: number; high: number } {
 export const hasHighRateExtras = (p: Price) =>
   extraLines(p).some((line) => line.vatRate === SERVICE_FEE_VAT_RATE && (centsOf(line.amount) ?? 0) > 0);
 
+/** True when a booking's stored priceEstimate already contains a pre-generated/selected Close Protection item. */
+export function hasPreGeneratedCloseProtection(price: Price | null | undefined): boolean {
+  if (!price) return false;
+  if (Array.isArray(price.extras) && price.extras.some((line) => isCloseProtectionExtraLine(line) || line.onRequest)) {
+    return true;
+  }
+  return Boolean(
+    price.closeProtectionSelected ||
+      price.closeProtectionTier ||
+      (typeof price.customSecurityCents === "number" && price.customSecurityCents > 0) ||
+      (typeof price.closeProtectionRateCents === "number" && price.closeProtectionRateCents > 0),
+  );
+}
+
 /**
  * Applies an Admin-entered custom Close Protection net amount (cents excl. 21% VAT) onto a booking's
- * price breakdown, recalculating extras VAT and grand total and clearing manual-quote lock flags.
+ * price breakdown, replacing any pre-generated/existing Close Protection item in a single pass so
+ * extras VAT and grand total never sum old and manual Close Protection amounts.
  */
 export function applyCustomCloseProtectionRate(
   price: Price,
@@ -458,38 +473,38 @@ export function applyCustomCloseProtectionRate(
   const vatAmount = closeProtectionVatCents(net);
   const tier: CloseProtectionTierKey = options?.tier ?? price.closeProtectionTier ?? "cp_24h_2officers";
   const label = options?.label?.trim() || price.closeProtectionLabel || closeProtectionPackageTitle(tier);
-  const existingExtras = Array.isArray(price.extras) ? price.extras : [];
-  let replaced = false;
-  const updatedExtras: ExtraLine[] = existingExtras.map((line) => {
-    if (isCloseProtectionExtraLine(line) || line.key === tier || line.onRequest) {
-      replaced = true;
-      return {
-        key: tier,
-        count: 1,
-        unit: net,
-        amount: net,
-        vatRate: CLOSE_PROTECTION_VAT_RATE,
-        vat: vatAmount,
-      };
-    }
-    return line;
-  });
-  if (!replaced) {
-    updatedExtras.push({
+  // Strip ALL existing Close Protection / on-request lines first so only one CP line exists.
+  const nonCpExtras: ExtraLine[] = (Array.isArray(price.extras) ? price.extras : []).filter(
+    (line) => !isCloseProtectionExtraLine(line) && !line.onRequest,
+  );
+  const updatedExtras: ExtraLine[] = [
+    ...nonCpExtras,
+    {
       key: tier,
       count: 1,
       unit: net,
       amount: net,
       vatRate: CLOSE_PROTECTION_VAT_RATE,
       vat: vatAmount,
-    });
-  }
+    },
+  ];
   const extrasNet = updatedExtras.reduce((sum, line) => sum + (centsOf(line.amount) ?? 0), 0);
   const extrasVat = updatedExtras.reduce((sum, line) => sum + (centsOf(line.vat) ?? 0), 0);
   const rides = centsOf(price.rides) ?? 0;
   const ridesVat = centsOf(price.vat) ?? 0;
   const fee = centsOf(price.fee) ?? SERVICE_FEE_CENTS;
   const feeVat = centsOf(price.feeVat) ?? Math.round(fee * SERVICE_FEE_VAT_RATE);
+  const singleEntry = {
+    tier,
+    packageKey: tier,
+    description: label,
+    amountExclVat: Math.round(net) / 100,
+    vatRate: CLOSE_PROTECTION_VAT_RATE,
+  };
+  const normalizedCpList =
+    Array.isArray(options?.closeProtection) && options.closeProtection.length > 0 && typeof options.closeProtection[0] === "object" && options.closeProtection[0] !== null
+      ? [{ ...(options.closeProtection[0] as Record<string, unknown>), ...singleEntry }]
+      : [singleEntry];
   return {
     ...price,
     extras: updatedExtras,
@@ -498,7 +513,7 @@ export function applyCustomCloseProtectionRate(
     closeProtectionSelected: true,
     closeProtectionLabel: label,
     closeProtectionRateCents: net,
-    ...(options?.closeProtection !== undefined ? { closeProtection: options.closeProtection } : {}),
+    closeProtection: normalizedCpList,
     customSecurityCents: net,
     onRequest: false,
     pricePending: false,

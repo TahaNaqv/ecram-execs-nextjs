@@ -1,6 +1,6 @@
 import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { can } from "@/lib/admin/access";
 import { MANUAL_PAID_BLOCKED, setBookingStatus } from "@/lib/admin/approve";
@@ -8,7 +8,7 @@ import { chargesFor } from "@/lib/admin/charges";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
-import { confirmToClient, emailEnquiryStatus, emailPartnerBooking } from "@/lib/email";
+import { emailUpdatedReceipt } from "@/lib/email";
 import { mollieConfig, mollieConfigured } from "@/lib/mollie/config";
 import { bookingReceivedCents } from "@/lib/mollie/pay";
 import { getInvoiceUrl, invoiceBlocksStatus, isSent, liveInvoice, syncBooking } from "@/lib/moneybird/sync";
@@ -108,10 +108,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const primary = entries[0];
       const activeCharges = await chargesFor(id).then((rows) => rows.filter((c) => c.status === "active"));
 
-      if (activeCharges.length > 0) {
+      const hasInvoicedActiveCharge = activeCharges.some((c) => Boolean(c.invoiceNumber));
+      const canOverwriteActiveCharges = regenerateReceipt && activeCharges.length > 0 && !hasInvoicedActiveCharge;
+
+      if (activeCharges.length > 0 && !canOverwriteActiveCharges) {
         // Close Protection is already applied via booking_charges (already included in quotedAmount for
         // balance billing, or billed on its own invoice for separate billing). Never re-apply onto
-        // priceEstimate / quotedAmount during status changes, Notify Client, or receipt regeneration.
+        // priceEstimate / quotedAmount during status changes, Notify Client, or when separately invoiced.
         if (regenerateReceipt && cpSelected && primary) {
           const rawAmount = Number(primary.amountExclVat);
           const requestedNetCents = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) : null;
@@ -122,7 +125,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             return NextResponse.json(
               {
                 error:
-                  "Close protection is already active on this booking's charges. Cancel or update it in the Close Protection Charge section instead of adding it again.",
+                  "An invoiced Close Protection charge already exists on this booking. Cancel/credit it in the Close Protection Charge section instead of replacing it here.",
               },
               { status: 409 },
             );
@@ -177,7 +180,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             !before.closeProtection ||
             existingNetCents !== netCents ||
             existingTier !== tier ||
-            existingLabel !== label;
+            existingLabel !== label ||
+            canOverwriteActiveCharges;
 
           if (cpChanged) {
             if (!can(admin.role, admin.permissions, "approve")) {
@@ -249,6 +253,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
               before.paymentPlan ?? (mollieConfigured() ? planFor(before.pickupAt, amsterdamToday()) : null);
 
             await db.transaction(async (tx) => {
+              if (canOverwriteActiveCharges) {
+                await tx
+                  .update(schema.bookingCharges)
+                  .set({ status: "cancelled", cancelledAt: new Date(), cancelledBy: admin.id })
+                  .where(
+                    and(
+                      eq(schema.bookingCharges.requestId, id),
+                      eq(schema.bookingCharges.kind, "close_protection"),
+                      eq(schema.bookingCharges.status, "active"),
+                    ),
+                  );
+              }
               await tx
                 .update(schema.quoteRequests)
                 .set({
@@ -340,37 +356,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       let emailed: boolean | null = sendMail ? false : null;
       if (sendMail) {
         try {
-          if (latest.status === "new") {
-            await confirmToClient(latest);
-            emailed = true;
-          } else if (latest.corporateContactId && latest.source !== "website-corporate") {
-            const [partner] = await db
-              .select({
-                email: schema.corporateContacts.email,
-                name: schema.corporateContacts.name,
-                locale: schema.corporateContacts.locale,
-              })
-              .from(schema.corporateContacts)
-              .where(eq(schema.corporateContacts.id, latest.corporateContactId))
-              .limit(1);
-            if (partner) {
-              const kind =
-                latest.status === "paid"
-                  ? "confirmed"
-                  : (latest.status as "contacted" | "quoted" | "confirmed" | "completed" | "cancelled");
-              const sent = await emailPartnerBooking({ request: latest, to: partner, kind });
-              emailed = sent !== false;
-            } else {
-              emailed = null;
-            }
-          } else {
-            const kind =
-              latest.status === "paid"
-                ? "confirmed"
-                : (latest.status as "contacted" | "quoted" | "confirmed" | "completed" | "cancelled");
-            const sent = await emailEnquiryStatus({ request: latest, kind });
-            emailed = sent !== false;
-          }
+          const remainingActiveCharges = await chargesFor(latest.id).then((rows) =>
+            rows.filter((c) => c.status === "active"),
+          );
+          emailed = await emailUpdatedReceipt(latest, {
+            invoiceUrl,
+            charges: remainingActiveCharges,
+          });
         } catch (err) {
           emailed = false;
           console.error(`[authorise] receipt email failed for ${latest.reference}`, err);

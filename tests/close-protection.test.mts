@@ -13,6 +13,7 @@ import {
 import { extraName, extrasLine, type ExtraNames } from "../lib/pricing/extras.ts";
 import {
   applyCustomCloseProtectionRate,
+  hasPreGeneratedCloseProtection,
   priceBooking,
   priceNet,
   removeCloseProtectionFromPrice,
@@ -206,3 +207,29 @@ const removed = removeCloseProtectionFromPrice(pAddon);
 assert.equal(removed.total, base.total);
 assert.equal(removed.closeProtectionTier, undefined);
 assert.equal(removed.extras, undefined);
+assert.equal(hasPreGeneratedCloseProtection(p8h), true);
+assert.equal(hasPreGeneratedCloseProtection(removed), false);
+
+// 8. Admin manual override overwrites pre-generated CP in a single pass (no double CP or VAT)
+const overwritten = applyCustomCloseProtectionRate(p8h, 45000, {
+  tier: "cp_8h_1officer",
+  label: "Custom Close Protection",
+});
+assert.equal(overwritten.extras?.length, 1);
+assert.equal(overwritten.extras?.[0]?.amount, 45000);
+assert.equal(overwritten.extras?.[0]?.vat, 9450);
+assert.equal(vatByRate(overwritten).high - baseVat.high, 9450);
+assert.equal(overwritten.total - base.total, 45000 + 9450);
+assert.equal(overwritten.closeProtectionLabel, "Custom Close Protection");
+assert.equal(overwritten.customSecurityCents, 45000);
+
+// Overwriting a second time replaces again without accumulating
+const overwrittenAgain = applyCustomCloseProtectionRate(overwritten, 52000, {
+  tier: "cp_12h_1officer",
+  label: "VIP Close Protection",
+});
+assert.equal(overwrittenAgain.extras?.length, 1);
+assert.equal(overwrittenAgain.extras?.[0]?.amount, 52000);
+assert.equal(overwrittenAgain.extras?.[0]?.vat, 10920);
+assert.equal(vatByRate(overwrittenAgain).high - baseVat.high, 10920);
+assert.equal(overwrittenAgain.total - base.total, 52000 + 10920);

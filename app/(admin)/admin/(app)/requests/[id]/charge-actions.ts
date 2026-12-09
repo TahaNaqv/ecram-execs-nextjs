@@ -8,7 +8,8 @@ import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { mollieConfig, mollieConfigured } from "@/lib/mollie/config";
 import { bookingReceivedCents } from "@/lib/mollie/pay";
-import { isSent, liveInvoice } from "@/lib/moneybird/sync";
+import { emailUpdatedReceipt } from "@/lib/email";
+import { getInvoiceUrl, isSent, liveInvoice } from "@/lib/moneybird/sync";
 import { CLOSE_PROTECTION_VAT_BP, withVat } from "@/lib/payments/charges";
 import { amsterdamDay, planFor } from "@/lib/payments/schedule";
 import { closeProtectionVatCents } from "@/lib/pricing/close-protection";
@@ -120,8 +121,8 @@ export async function setCustomCloseProtectionQuoteAction(
   const newQuotedAmount = (grossCents / 100).toFixed(2);
   const paymentPlan = before.paymentPlan ?? (mollieConfigured() ? planFor(before.pickupAt, amsterdamDay()) : null);
 
-  await db.transaction(async (tx) => {
-    await tx
+  const updatedRow = await db.transaction(async (tx) => {
+    const [saved] = await tx
       .update(schema.quoteRequests)
       .set({
         priceEstimate: updatedPrice,
@@ -130,14 +131,23 @@ export async function setCustomCloseProtectionQuoteAction(
         paymentPlan,
         updatedAt: new Date(),
       })
-      .where(eq(schema.quoteRequests.id, requestId));
+      .where(eq(schema.quoteRequests.id, requestId))
+      .returning();
     await tx.insert(schema.requestEvents).values({
       requestId,
       adminId: admin.id,
       event: "changes",
       params: { changes: [{ kind: "quote", from: before.quotedAmount, to: newQuotedAmount }] },
     });
+    return saved;
   });
+
+  if (updatedRow) {
+    const invoiceUrl = getInvoiceUrl(existingInvoice);
+    await emailUpdatedReceipt(updatedRow, { invoiceUrl }).catch((err) => {
+      console.error(`[charge-actions] updated receipt email failed for ${updatedRow.reference}`, err);
+    });
+  }
 
   revalidatePath("/admin");
   revalidatePath("/admin/requests");

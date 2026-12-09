@@ -10,7 +10,12 @@ import { moneybird } from "@/lib/moneybird/client";
 import { mollieConfig } from "@/lib/mollie/config";
 import { CLOSE_PROTECTION_VAT_BP, chargeBilling } from "@/lib/payments/charges";
 import { balanceDueOn } from "@/lib/payments/schedule";
-import { bookingTotalEuros } from "@/lib/pricing/rates";
+import {
+  bookingTotalEuros,
+  centsOf,
+  hasPreGeneratedCloseProtection,
+  removeCloseProtectionFromPrice,
+} from "@/lib/pricing/rates";
 
 const q = schema.quoteRequests;
 const c = schema.bookingCharges;
@@ -178,6 +183,45 @@ export async function addCloseProtection(input: {
     });
     const billing = invoiceAlreadySent ? "separate" : computedBilling;
 
+    const canOverwriteExistingCp = !invoiceAlreadySent && paid === 0 && open !== 0 && r.status !== "paid" && r.paymentStatus !== "PAID";
+
+    // Overwrite any pre-generated Close Protection on priceEstimate and cancel any prior un-invoiced
+    // Close Protection charges so only one Close Protection charge exists on the booking.
+    let strippedPrice = r.priceEstimate ?? null;
+    let removedPreGenGrossCents = 0;
+    let cancelledBalanceCents = 0;
+
+    if (canOverwriteExistingCp) {
+      if (r.priceEstimate && hasPreGeneratedCloseProtection(r.priceEstimate)) {
+        const prevSnapTotal = centsOf(r.priceEstimate.total) ?? 0;
+        strippedPrice = removeCloseProtectionFromPrice(r.priceEstimate);
+        removedPreGenGrossCents = Math.max(0, prevSnapTotal - (centsOf(strippedPrice.total) ?? 0));
+      }
+
+      const priorUninvoiced = await tx
+        .select({ id: c.id, amountCents: c.amountCents, billing: c.billing })
+        .from(c)
+        .where(
+          and(
+            eq(c.requestId, r.id),
+            eq(c.kind, "close_protection"),
+            eq(c.status, "active"),
+            isNull(c.invoiceNumber),
+            isNull(c.moneybirdId),
+          ),
+        );
+
+      for (const prev of priorUninvoiced) {
+        await tx
+          .update(c)
+          .set({ status: "cancelled", cancelledAt: new Date(), cancelledBy: input.adminId })
+          .where(eq(c.id, prev.id));
+        if (prev.billing === "balance") cancelledBalanceCents += prev.amountCents;
+      }
+    }
+
+    const baseTotalCents = Math.max(0, total - removedPreGenGrossCents - cancelledBalanceCents);
+
     const [charge] = await tx
       .insert(c)
       .values({
@@ -192,12 +236,21 @@ export async function addCloseProtection(input: {
       .returning();
 
     const changes: RequestEventChange[] = [{ kind: "closeProtection", amount: euros(input.amountCents), billing }];
-    const set: Partial<typeof q.$inferInsert> = { closeProtection: true, updatedAt: new Date() };
+    const set: Partial<typeof q.$inferInsert> = {
+      closeProtection: true,
+      ...(strippedPrice !== r.priceEstimate ? { priceEstimate: strippedPrice } : {}),
+      updatedAt: new Date(),
+    };
     if (billing === "balance") {
       const before = bookingTotalEuros(r);
-      const after = euros(total + input.amountCents);
+      const after = euros(baseTotalCents + input.amountCents);
       set.quotedAmount = after;
-      changes.push({ kind: "quote", from: before, to: after });
+      if (before !== after) changes.push({ kind: "quote", from: before, to: after });
+    } else if (removedPreGenGrossCents > 0 || cancelledBalanceCents > 0) {
+      const before = bookingTotalEuros(r);
+      const after = euros(baseTotalCents);
+      set.quotedAmount = after;
+      if (before !== after) changes.push({ kind: "quote", from: before, to: after });
     }
 
     await tx.update(q).set(set).where(eq(q.id, r.id));
@@ -268,20 +321,15 @@ export async function addCloseProtection(input: {
   let emailed: boolean | null = null;
   if (input.notify) {
     const { emailCloseProtection } = await import("@/lib/email");
-    const chargeWithInvoice = {
-      ...charge,
-      ...(resolvedInvoiceUrl ? { invoiceUrl: resolvedInvoiceUrl } : {}),
-    };
-    emailed = await (
-      emailCloseProtection as (
-        req: typeof booking,
-        chargeRow: typeof chargeWithInvoice,
-        balanceDue: string | null,
-        attachments?: EmailAttachment[],
-      ) => Promise<boolean>
-    )(
+    emailed = await emailCloseProtection(
       booking,
-      chargeWithInvoice,
+      {
+        description: charge.description,
+        amountCents: charge.amountCents,
+        vatBasisPoints: charge.vatBasisPoints,
+        billing: charge.billing,
+        invoiceUrl: resolvedInvoiceUrl,
+      },
       result.billing === "balance" ? balanceDueOn(booking.paymentPlan, booking.pickupAt) : null,
       attachments,
     ).catch((err) => {

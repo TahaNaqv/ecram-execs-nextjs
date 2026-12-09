@@ -330,6 +330,7 @@ function computeGrandTotal(
   request: QuoteRequest,
   closeProtectionItems: CloseProtectionEntry[],
   fromCharges: boolean,
+  initialBalanceChargesGross = 0,
 ): number | null {
   const baseEuros = bookingTotalEuros(request);
   const baseAmount = baseEuros != null && Number.isFinite(Number(baseEuros)) ? Number(baseEuros) : null;
@@ -343,20 +344,15 @@ function computeGrandTotal(
       return round2(sum + net + vatAmt);
     }, 0);
 
-  if (fromCharges) {
-    const quotedAlreadyIncludesBalance = request.quotedAmount != null;
-    const additionalCp = grossOf(
-      closeProtectionItems.filter((item) => !quotedAlreadyIncludesBalance || item.billing !== "balance"),
-    );
-    if (baseAmount == null && additionalCp === 0) return null;
-    return round2((baseAmount ?? 0) + additionalCp);
-  }
-
   const storedCp = storedCpInPrice(request.priceEstimate);
   const previewCp = grossOf(closeProtectionItems);
   if (baseAmount == null && previewCp === 0) return null;
-  const baseWithoutBookingCp = baseAmount != null ? round2(Math.max(0, baseAmount - storedCp.grossCents / 100)) : 0;
-  return round2(baseWithoutBookingCp + previewCp);
+
+  const alreadyIncludedCp = fromCharges
+    ? round2((request.quotedAmount != null ? initialBalanceChargesGross : 0) + storedCp.grossCents / 100)
+    : round2(storedCp.grossCents / 100);
+  const baseWithoutCp = baseAmount != null ? round2(Math.max(0, baseAmount - alreadyIncludedCp)) : 0;
+  return round2(baseWithoutCp + previewCp);
 }
 
 export type RouteMapProps = {
@@ -382,6 +378,7 @@ export function AutoPricingGateway({
   closeProtectionRates,
   invoiceSent = false,
   paymentReceived = false,
+  hasInvoicedCpCharge = false,
   onCloseProtectionSaved,
   children,
 }: {
@@ -399,6 +396,7 @@ export function AutoPricingGateway({
   closeProtectionRates?: CloseProtectionRateOverrides;
   invoiceSent?: boolean;
   paymentReceived?: boolean;
+  hasInvoicedCpCharge?: boolean;
   onCloseProtectionSaved?: (items: CloseProtectionEntry[]) => void;
   children?: React.ReactNode;
 }) {
@@ -507,19 +505,27 @@ export function AutoPricingGateway({
     : round2(cpItems[0]?.amountExclVat ?? matchedPkg?.defaultExclVat ?? 0);
 
   // Pre-addition / mutation guard for booking-level Close Protection:
-  // Once cancelled/completed, invoiced, paid, or managed via booking_charges, do not alter booking-level CP here.
+  // Once cancelled/completed, invoiced, paid, or backed by an invoiced separate CP charge, do not alter booking-level CP here.
   const cpLockReason =
     request.status === "cancelled" || request.declinedAt
       ? "Close protection cannot be added or modified on a cancelled booking."
       : request.status === "completed"
         ? "Close protection cannot be added or modified on a completed booking."
-        : hasActiveCharges
-          ? "Close protection is managed via the Close Protection Charge section above."
+        : hasInvoicedCpCharge
+          ? "An invoiced Close Protection charge already exists on this booking. Manage or credit it in the Close Protection Charge section above."
           : invoiceSent
             ? "An invoice has already been sent for this booking. Use the Close Protection Charge section above to add a separate charge."
             : paymentReceived || request.status === "paid"
               ? "Payment has already been received for this booking. Use the Close Protection Charge section above to add a separate charge."
               : null;
+
+  const initialBalanceChargesGross = (initialCloseProtection ?? [])
+    .filter((item) => item.billing === "balance")
+    .reduce((sum, item) => {
+      const rate = item.vatRate ?? CLOSE_PROTECTION_VAT_RATE;
+      const net = round2(item.amountExclVat);
+      return net > 0 ? round2(sum + net + round2(net * rate)) : sum;
+    }, 0);
 
   // Mandatory gate: when Close Protection is selected and on request, admin must enter a price > 0.
   const cpPriceRequiredAndMissing = isOnRequest && !hasValidEnteredAmount;
@@ -546,7 +552,7 @@ export function AutoPricingGateway({
     : [];
 
   const fare = fareRows(request.priceEstimate, copy, addOnNames, effectivePreviewItems);
-  const grandTotal = computeGrandTotal(request, effectivePreviewItems, hasActiveCharges);
+  const grandTotal = computeGrandTotal(request, effectivePreviewItems, hasActiveCharges, initialBalanceChargesGross);
 
   const collection = request.collection ?? "—";
   const destination =

@@ -16,7 +16,9 @@ import { guestUrl } from "@/lib/quotes/guest-link";
 import { stopsWithWaits } from "@/lib/quotes/stops";
 import { siteConfig } from "@/lib/site-config";
 import { bookingTotalEuros, formatCents, formatCurrency, formatCurrencyEn, lineDay, priceNet, type Price } from "@/lib/pricing/rates";
-import { extrasLine, type ExtraNames } from "@/lib/pricing/extras";
+import { extraName, extrasLine, type ExtraNames } from "@/lib/pricing/extras";
+import { isCloseProtectionExtraLine } from "@/lib/pricing/close-protection";
+import { receiptLineItems } from "@/lib/pricing/receipt-lines";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { templateOverride, type TemplateKey } from "@/lib/admin/templates";
 import { mollieConfigured } from "@/lib/mollie/config";
@@ -713,39 +715,171 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number, payme
  * Close protection was added to the booking after it was made (lib/admin/charges.ts): the amount, and how it is collected,
  * with a link to the booking's page (where a card payment's customer agrees to it being added to the card charge).
  */
+type EmailAttachment = { filename: string; content: Buffer; contentType?: string };
+type ReceiptChargeLine = { description: string; amountCents: number; vatBasisPoints: number; billing?: string };
+
+/** Builds an HTML receipt breakdown table strictly from the booking's current single-pass priceEstimate + active charges. */
+function receiptBreakdownTableHtml(
+  q: QuoteRequest,
+  d: Awaited<ReturnType<typeof getDictionary>>,
+  charges: readonly ReceiptChargeLine[] = [],
+): string {
+  const cell = "padding:4px 0;font-family:Arial,sans-serif;font-size:13px";
+  const rows: string[] = [];
+  const price = q.priceEstimate;
+  if (price) {
+    const names = (price.extras ?? []).map((line) =>
+      isCloseProtectionExtraLine(line) && price.closeProtectionLabel
+        ? price.closeProtectionLabel
+        : extraName(d.addOns, line),
+    );
+    const items = receiptLineItems(
+      price,
+      {
+        receiptRides: d.booking.receiptRides,
+        receiptKm: d.booking.receiptKm,
+        priceServiceFee: d.booking.priceServiceFee,
+        priceVat: d.booking.priceVat,
+        priceVatHigh: d.booking.priceVatHigh,
+        priceFeeVat: d.booking.priceFeeVat,
+      },
+      names,
+    );
+    if (items) {
+      for (const item of items) {
+        const border = item.divider ? ";border-top:1px solid #e4e4e7;padding-top:6px" : "";
+        const displayLabel = item.section ? `${item.section}: ${item.label}` : item.label;
+        rows.push(
+          `<tr><td style="${cell};padding-right:24px;color:#52525b${border}">${esc(displayLabel)}</td><td style="${cell};text-align:right;white-space:nowrap${border}">${esc(formatCurrencyEn(item.cents / 100))}</td></tr>`,
+        );
+      }
+    }
+  }
+
+  for (const charge of charges) {
+    if (!(charge.amountCents > 0)) continue;
+    const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
+    const pct = Math.round(charge.vatBasisPoints / 100);
+    rows.push(
+      `<tr><td style="${cell};padding-right:24px;color:#52525b;border-top:1px solid #e4e4e7;padding-top:6px">${esc(charge.description)} (excl. VAT)</td><td style="${cell};text-align:right;white-space:nowrap;border-top:1px solid #e4e4e7;padding-top:6px">${esc(formatCurrencyEn(netCents / 100))}</td></tr>`,
+      `<tr><td style="${cell};padding-right:24px;color:#52525b">${esc(charge.description)} (${pct}% VAT)</td><td style="${cell};text-align:right;white-space:nowrap">${esc(formatCurrencyEn(vatCents / 100))}</td></tr>`,
+    );
+  }
+
+  const baseEuros = bookingTotalEuros(q);
+  const separateCents = charges.filter((c) => c.billing === "separate" && c.amountCents > 0).reduce((s, c) => s + c.amountCents, 0);
+  const totalAmount =
+    baseEuros != null
+      ? Number(baseEuros) + separateCents / 100
+      : charges.reduce((s, c) => s + Math.max(0, c.amountCents), 0) / 100;
+
+  if (rows.length === 0 && !(totalAmount > 0)) return "";
+  if (totalAmount > 0) {
+    rows.push(
+      `<tr><td style="${cell};padding-right:24px;border-top:2px solid #18181b;padding-top:8px;font-weight:bold">${esc(d.admin.requestDetail.rateCardTotal)}</td><td style="${cell};text-align:right;white-space:nowrap;border-top:2px solid #18181b;padding-top:8px;font-weight:bold">${esc(formatCurrencyEn(totalAmount))}</td></tr>`,
+    );
+  }
+  return `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:520px;margin:12px 0 18px">${rows.join("")}</table>`;
+}
+
 export async function emailCloseProtection(
   q: QuoteRequest,
-  charge: { amountCents: number; vatBasisPoints: number; billing: "balance" | "separate" },
+  charge: { description?: string; amountCents: number; vatBasisPoints: number; billing: "balance" | "separate"; invoiceUrl?: string | null },
   balanceOn: string | null,
+  attachments?: EmailAttachment[],
 ) {
   if (!q.email) return false;
   // English VAT labels and euro figures for the confirmation breakdown (QA: English-only money copy)
-  const { email: t } = await getDictionary("en");
+  const dict = await getDictionary("en");
+  const { email: t } = dict;
   // The amount the team typed excl. VAT, with the VAT under it and the total (the client, 29 Nov 2026)
   const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
   const cell = "padding:2px 0;font-family:Arial,sans-serif;font-size:14px";
   const amounts = `
       <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 16px">
-        <tr><td style="${cell};padding-right:24px">${esc(t.cpNet)}</td><td style="${cell};text-align:right">${esc(formatCurrencyEn(netCents / 100))}</td></tr>
+        <tr><td style="${cell};padding-right:24px">${esc(charge.description?.trim() || t.cpNet)}</td><td style="${cell};text-align:right">${esc(formatCurrencyEn(netCents / 100))}</td></tr>
         <tr><td style="${cell};padding-right:24px">${esc(interpolate(t.cpVat, { rate: String(charge.vatBasisPoints / 100) }))}</td><td style="${cell};text-align:right">${esc(formatCurrencyEn(vatCents / 100))}</td></tr>
         <tr><td style="${cell};padding-right:24px;border-top:1px solid #d4d4d8;font-weight:bold">${esc(t.cpTotal)}</td><td style="${cell};text-align:right;border-top:1px solid #d4d4d8;font-weight:bold">${esc(formatCurrencyEn(charge.amountCents / 100))}</td></tr>
       </table>`;
+  const receiptTable = receiptBreakdownTableHtml(q, dict, [
+    {
+      description: charge.description?.trim() || "Close protection",
+      amountCents: charge.amountCents,
+      vatBasisPoints: charge.vatBasisPoints,
+      billing: charge.billing,
+    },
+  ]);
   const date = balanceOn
     ? new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${balanceOn}T12:00:00Z`))
     : null;
   const how = charge.billing === "separate" ? t.cpSeparate : date ? interpolate(t.cpBalanceOn, { date }) : t.cpBalance;
   const link = customerLink(q);
+  const invoiceLink = charge.invoiceUrl?.trim() || null;
   const html = `
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
       <p>${esc(interpolate(t.cpIntro, { reference: q.reference }))}</p>
       ${amounts}
+      ${receiptTable ? `<p style="font-family:Arial,sans-serif;font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;color:#52525b;margin:16px 0 4px">Updated booking summary</p>${receiptTable}` : ""}
       <p>${esc(how)}</p>
+      ${invoiceLink ? `<p><a href="${esc(invoiceLink)}">${esc(t.statusInvoiceLink)}</a></p>` : ""}
       ${link ? `<p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>` : ""}
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
-  return send("quote", q.reference, "close protection", { from: mailFrom(), to: [q.email], subject: interpolate(t.cpSubject, { reference: q.reference }), html });
+  return send("quote", q.reference, "close protection", {
+    from: mailFrom(),
+    to: [q.email],
+    subject: interpolate(t.cpSubject, { reference: q.reference }),
+    html,
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+  });
+}
+
+/**
+ * Emails the customer an updated booking receipt (with the overwritten Close Protection amount, recalculated
+ * 9%/21% VAT, total, booking link, and invoice link when available) via the existing Resend/SMTP pipeline.
+ */
+export async function emailUpdatedReceipt(
+  q: QuoteRequest,
+  opts?: {
+    invoiceUrl?: string | null;
+    charges?: readonly ReceiptChargeLine[];
+    attachments?: EmailAttachment[];
+  },
+): Promise<boolean> {
+  if (!q.email) return false;
+  const dict = await getDictionary(spokenLocale(q.locale));
+  const { email: t, services, quoteForm } = dict;
+  const { phone, email } = siteConfig.contact;
+  const row: Row = (label, value) => `<tr><td style="color:#71717a;vertical-align:top;padding-right:16px">${esc(label)}</td><td>${esc(value)}</td></tr>`;
+  const details = summaryRows(q, t, services, quoteForm, row, dict.addOns, dict.booking);
+  const receiptTable = receiptBreakdownTableHtml(q, dict, opts?.charges ?? []);
+  const link = customerLink(q);
+  const invoiceLink = opts?.invoiceUrl?.trim() || null;
+  const subject = `Updated booking receipt · ${q.reference}`;
+  const html = `
+    <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
+      <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
+      <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
+      <p>Your booking <strong>${esc(q.reference)}</strong> has been updated. Please find the updated receipt and price breakdown below.</p>
+      <table cellpadding="4" style="font-family:Arial,sans-serif;font-size:13px;border-collapse:collapse;margin:12px 0">
+        ${details.join("")}
+      </table>
+      ${receiptTable}
+      ${invoiceLink ? `<p><a href="${esc(invoiceLink)}">${esc(t.statusInvoiceLink)}</a></p>` : ""}
+      ${link ? `<p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>` : ""}
+      <p>${esc(phone ? interpolate(t.quoteReplyPhone, { phone }) : t.quoteReply)}</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+    </div>`;
+  return send("quote", q.reference, "updated receipt", {
+    from: mailFrom(),
+    to: [q.email],
+    ...(email || process.env.NOTIFY_EMAIL_TO ? { reply_to: email || process.env.NOTIFY_EMAIL_TO!.split(",")[0].trim() } : {}),
+    subject,
+    html,
+    ...(opts?.attachments && opts.attachments.length > 0 ? { attachments: opts.attachments } : {}),
+  });
 }
 
 export type PartnerEmailKind = "contacted" | "quoted" | "confirmed" | "completed" | "cancelled" | "reply" | "invoice";
@@ -1101,7 +1235,15 @@ function provider(): "resend" | "smtp" | null {
 
 let smtp: Transporter | undefined;
 
-type Payload = { from: string; to: string[]; cc?: string[]; reply_to?: string; subject: string; html: string };
+type Payload = {
+  from: string;
+  to: string[];
+  cc?: string[];
+  reply_to?: string;
+  subject: string;
+  html: string;
+  attachments?: EmailAttachment[];
+};
 
 async function sendSmtp(tag: string, reference: string, kind: string, payload: Payload): Promise<boolean> {
   try {
@@ -1113,8 +1255,8 @@ async function sendSmtp(tag: string, reference: string, kind: string, payload: P
       auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
       connectionTimeout: 10_000,
     });
-    const { reply_to, cc, ...rest } = payload;
-    await smtp.sendMail({ ...rest, cc, replyTo: reply_to });
+    const { reply_to, cc, attachments, ...rest } = payload;
+    await smtp.sendMail({ ...rest, cc, replyTo: reply_to, ...(attachments?.length ? { attachments } : {}) });
     console.info(`[${tag}] ${reference} ${kind} sent via SMTP`);
     return true;
   } catch (err) {
@@ -1142,10 +1284,21 @@ async function sendResend(tag: string, reference: string, kind: string, payload:
     let wait = 0;
     outcome = "refused";
     try {
+      const resendPayload = {
+        ...payload,
+        ...(payload.attachments?.length
+          ? {
+              attachments: payload.attachments.map((att) => ({
+                filename: att.filename,
+                content: att.content.toString("base64"),
+              })),
+            }
+          : {}),
+      };
       const res = await fetch(process.env.RESEND_API_URL ?? "https://api.resend.com/emails", {
         method: "POST",
         headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(resendPayload),
         signal: AbortSignal.timeout(7_000),
       });
       if (res.ok) {

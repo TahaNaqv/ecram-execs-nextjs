@@ -63,8 +63,8 @@ import { localizedPath } from "@/lib/i18n/pathnames";
 import { browserMapKey, routeMapLinks } from "@/lib/fleet/map";
 import { AutoPricingGateway } from "../../../_components/auto-pricing-gateway";
 import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
-import { hasPendingOnRequestCloseProtection } from "@/lib/pricing/close-protection";
-import { bookingTotalEuros, formatCurrency, formatCurrencyEn, hasHighRateExtras, legSpansDays, lineDay, type Price, VAT_RATE, vatByRate, storedQuoteEuros } from "@/lib/pricing/rates";
+import { hasPendingOnRequestCloseProtection, isCloseProtectionExtraLine } from "@/lib/pricing/close-protection";
+import { bookingTotalEuros, formatCurrency, formatCurrencyEn, legSpansDays, lineDay, type Price, VAT_RATE, vatByRate, storedQuoteEuros } from "@/lib/pricing/rates";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { extraName, extrasLine, type ExtraNames } from "@/lib/pricing/extras";
 
@@ -395,6 +395,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           closeProtectionRates={cpRates}
           invoiceSent={invoiceAlreadySent}
           paymentReceived={paymentAlreadyReceived}
+          hasInvoicedCpCharge={activeCpCharges.some((c) => Boolean(c.invoiceNumber))}
           bookingLink={
             r.corporateContactId
               ? `${process.env.SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", r.locale)}?ref=${encodeURIComponent(r.reference)}`
@@ -647,11 +648,29 @@ function RateCardPrice({
           ))}
           {line(rd.rateCardVat, euro(vatByRate(price).low))}
           <div className="mt-1 border-t border-zinc-100 pt-1">
-            {extrasOf(price).filter((e) => e.vatRate !== VAT_RATE).map((e) => (
-              <div key={e.key}>{line(`${e.count} × ${extraName(names, e)} (${Math.round((e.vatRate ?? 0) * 100)}% BTW)`, euro(e.amount))}</div>
-            ))}
+            {extrasOf(price)
+              .filter((e) => e.vatRate !== VAT_RATE && (cpCharges.length === 0 || !isCloseProtectionExtraLine(e)))
+              .map((e) => {
+                const labelText =
+                  isCloseProtectionExtraLine(e) && price.closeProtectionLabel
+                    ? `${price.closeProtectionLabel} (${Math.round((e.vatRate ?? 0) * 100)}% BTW)`
+                    : `${e.count} × ${extraName(names, e)} (${Math.round((e.vatRate ?? 0) * 100)}% BTW)`;
+                return <div key={e.key}>{line(labelText, euro(e.amount))}</div>;
+              })}
             {line(rd.rateCardFee, euro(price.fee))}
-            {vatByRate(price).high ? line(hasHighRateExtras(price) ? rd.rateCardVatHigh : rd.rateCardFeeVat, euro(vatByRate(price).high)) : null}
+            {(() => {
+              const hiddenCpVat =
+                cpCharges.length > 0
+                  ? extrasOf(price)
+                      .filter((e) => e.vatRate !== VAT_RATE && isCloseProtectionExtraLine(e))
+                      .reduce((sum, e) => sum + (typeof e.vat === "number" ? e.vat : 0), 0)
+                  : 0;
+              const highVat = Math.max(0, vatByRate(price).high - hiddenCpVat);
+              const hasNonCpHighExtras = extrasOf(price).some(
+                (e) => e.vatRate !== VAT_RATE && (cpCharges.length === 0 || !isCloseProtectionExtraLine(e)) && (e.amount ?? 0) > 0,
+              );
+              return highVat ? line(hasNonCpHighExtras ? rd.rateCardVatHigh : rd.rateCardFeeVat, euro(highVat)) : null;
+            })()}
           </div>
           {cpCharges.length > 0 && (
             <div className="mt-1 border-t border-zinc-100 pt-1">
