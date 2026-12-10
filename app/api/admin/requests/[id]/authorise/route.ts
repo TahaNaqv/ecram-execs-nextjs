@@ -125,7 +125,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             return NextResponse.json(
               {
                 error:
-                  "An invoiced Close Protection charge already exists on this booking. Cancel/credit it in the Close Protection Charge section instead of replacing it here.",
+                  "An invoiced Close Protection charge already exists on this booking. Save a new amount as a separate Close Protection charge instead of replacing it here.",
               },
               { status: 409 },
             );
@@ -225,7 +225,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
               return NextResponse.json(
                 {
                   error:
-                    "An invoice has already been sent for this booking. Add Close Protection via the Close Protection Charge section so it is invoiced separately.",
+                    "An invoice has already been sent for this booking. Save Close Protection as a separate charge so it is invoiced on its own.",
                 },
                 { status: 409 },
               );
@@ -234,7 +234,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
               return NextResponse.json(
                 {
                   error:
-                    "Payment has already been received for this booking. Add Close Protection via the Close Protection Charge section instead of modifying the booking total.",
+                    "Payment has already been received for this booking. Save Close Protection as a separate charge instead of modifying the booking total.",
                 },
                 { status: 409 },
               );

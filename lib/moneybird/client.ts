@@ -28,7 +28,11 @@ export type MoneybirdSalesInvoice = {
   total_price_incl_tax: string;
   total_unpaid: string;
   url: string | null;
+  /** Hosted invoice page when Moneybird sends it separately from `url`. */
+  public_url?: string | null;
   payment_url?: string | null;
+  /** False when line `price` values are excl. VAT and Moneybird adds the tax. */
+  prices_are_incl_tax?: boolean;
   paid_at?: string | null;
   sent_at?: string | null;
   /** YYYY-MM-DD, from the invoice date and its payment term */

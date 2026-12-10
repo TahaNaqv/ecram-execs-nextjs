@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { externalInvoiceUrl, isMoneybirdExternalInvoiceUrl, isMoneybirdLoginUrl, publicInvoiceUrl } from "@/lib/moneybird/config";
 import { creditSplit, dueInDays, guestCustomerId, invoiceCents, invoiceGrossCents, invoiceLines, invoiceReference, netFromInclusive, rideSummary } from "@/lib/moneybird/invoice";
 import en from "@/lib/i18n/dictionaries/en.json" with { type: "json" };
 import type { Price } from "@/lib/pricing/rates";
@@ -98,6 +99,16 @@ assert.deepEqual(factuur.map((line) => [line.cents, line.rate]), [
   [1250, "high"],
 ]);
 assert.equal(invoiceGrossCents(factuur), 174833);
+const hosted = "https://moneybird.com/123/external/999/abc/sales_invoice";
+const login = "https://moneybird.com/123/sales_invoices/999";
+assert.equal(isMoneybirdLoginUrl(login), true);
+assert.equal(isMoneybirdLoginUrl(hosted), false);
+assert.equal(publicInvoiceUrl({ url: login, public_url: hosted }), hosted);
+assert.equal(publicInvoiceUrl({ url: login, moneybirdId: "999" }), null);
+assert.equal(isMoneybirdExternalInvoiceUrl(hosted), true);
+assert.equal(isMoneybirdExternalInvoiceUrl(login), false);
+assert.equal(externalInvoiceUrl({ url: login, public_url: hosted }), hosted);
+assert.equal(externalInvoiceUrl({ url: login, payment_url: "https://moneybird.com/123/pay/999" }), null);
 
 console.log("summary nl:", rideSummary({ ...booking, locale: "nl" }, labels));
 console.log("all invoice unit checks passed");

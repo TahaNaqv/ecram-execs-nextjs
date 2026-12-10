@@ -9,7 +9,7 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { AlertIcon, CheckIcon } from "../../../_components/icons";
 import { btn, Card, CardHeader, field, fieldLabel } from "../../../_components/ui";
 import { pushToast } from "../../../_components/action-feedback";
-import { OnRequestSecurityBanner, UNLOCK_APPROVAL_SUBTEXT } from "./on-request-cp-banner";
+import { UNLOCK_APPROVAL_SUBTEXT } from "./on-request-cp-banner";
 import { discussBooking, type DiscussState } from "./portal-actions";
 import { declineAction, type PaymentActionState } from "./payment-actions";
 import { removeTrailer, type CarsState } from "./cars-actions";
@@ -131,9 +131,6 @@ export function ReviewCard({
                 ? interpolate(t.payFull, { amount: pay.paid })
                 : interpolate(t.payFee, { amount: pay.paid, rest: pay.rest ?? "" })}
           </p>
-        )}
-        {cpPendingQuote && (
-          <OnRequestSecurityBanner requestId={requestId} canEdit={canApprove} cancelLabel={t.cancel} />
         )}
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-3">

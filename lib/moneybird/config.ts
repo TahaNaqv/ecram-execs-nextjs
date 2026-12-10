@@ -53,20 +53,80 @@ function isExternalInvoiceUrl(candidate: string | null | undefined): candidate i
 
 export type InvoiceUrlInput = {
   url?: string | null;
+  /** Hosted invoice link from Moneybird (`public_url` or the `url` field when it is the external page). */
+  public_url?: string | null;
+  publicUrl?: string | null;
   paymentUrl?: string | null;
   payment_url?: string | null;
   moneybirdId?: string | null;
   id?: string | null;
 };
 
+/**
+ * The Moneybird web app (`/{administration}/sales_invoices/{id}`). Opening it asks for a Moneybird login.
+ * The public invoice lives under `/external/…` and does not.
+ */
+export function isMoneybirdLoginUrl(candidate: string | null | undefined): boolean {
+  if (!candidate) return false;
+  let url: URL;
+  try {
+    url = new URL(candidate.trim());
+  } catch {
+    return false;
+  }
+  const host = url.hostname.replace(/^www\./, "");
+  if (host !== "moneybird.com" && host !== "moneybird.dev" && !host.endsWith(".moneybird.com") && !host.endsWith(".moneybird.dev")) return false;
+  const path = url.pathname.replace(/\/+$/, "");
+  if (path.includes("/external/")) return false;
+  return /\/sales_invoices(\/|$)/.test(path);
+}
+
+/**
+ * Moneybird's hosted invoice page: `/{administration}/external/{id}/{token}/sales_invoice`.
+ * This is the link "View invoice" opens. The web-app `/sales_invoices/{id}` URL is not this.
+ */
+export function isMoneybirdExternalInvoiceUrl(candidate: string | null | undefined): boolean {
+  if (!isExternalInvoiceUrl(candidate)) return false;
+  try {
+    const path = new URL(candidate.trim()).pathname.replace(/\/+$/, "");
+    return /\/external\/.+\/sales_invoice$/.test(path);
+  } catch {
+    return false;
+  }
+}
+
+/** The hosted `/external/…/sales_invoice` link, ignoring login URLs and other pages. */
+export function externalInvoiceUrl(inv: InvoiceUrlInput | null | undefined): string | null {
+  if (!inv) return null;
+  const candidates = [inv.public_url, inv.publicUrl, inv.url, inv.payment_url, inv.paymentUrl];
+  for (const candidate of candidates) {
+    if (candidate && isMoneybirdExternalInvoiceUrl(candidate)) return candidate.trim();
+  }
+  return null;
+}
+
+/**
+ * Direct hosted invoice the customer can open without a Moneybird account.
+ * Login-required app URLs are ignored. Null when Moneybird has not published one yet.
+ */
+export function publicInvoiceUrl(inv: InvoiceUrlInput | null | undefined): string | null {
+  if (!inv) return null;
+  const candidates = [inv.public_url, inv.publicUrl, inv.url, inv.paymentUrl, inv.payment_url];
+  for (const candidate of candidates) {
+    if (!isExternalInvoiceUrl(candidate) || isMoneybirdLoginUrl(candidate)) continue;
+    return candidate.trim();
+  }
+  return null;
+}
+
 /** Official external Moneybird URL (`url` / `payment_url` or direct `moneybird.com` invoice URL); never returns local proxy URLs. */
 export function getInvoiceUrl(inv: InvoiceUrlInput | null | undefined, options?: { preferPayment?: boolean }): string | null {
   if (!inv) return null;
   const payment = inv.paymentUrl ?? inv.payment_url ?? null;
-  const view = inv.url ?? null;
+  const view = inv.public_url ?? inv.publicUrl ?? inv.url ?? null;
   const ordered = options?.preferPayment ? [payment, view] : [view, payment];
   for (const candidate of ordered) {
-    if (isExternalInvoiceUrl(candidate)) return candidate;
+    if (isExternalInvoiceUrl(candidate) && !isMoneybirdLoginUrl(candidate)) return candidate.trim();
   }
   const mbId = inv.moneybirdId ?? (typeof inv.id === "string" && inv.id.length > 0 ? inv.id : null);
   return mbId ? moneybirdInvoiceLink(mbId) : null;

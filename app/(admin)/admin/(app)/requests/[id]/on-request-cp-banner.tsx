@@ -10,7 +10,8 @@ import { AlertIcon } from "../../../_components/icons";
 import { btn, field, fieldLabel } from "../../../_components/ui";
 import { setCustomCloseProtectionQuoteAction } from "./charge-actions";
 
-export const UNLOCK_APPROVAL_SUBTEXT = "Set custom security rate above to unlock approval.";
+export const UNLOCK_APPROVAL_SUBTEXT =
+  "Save the Close Protection charge (description and an amount greater than €0 excl. VAT) before approving this booking.";
 
 export function OnRequestSecurityBanner({
   requestId,

@@ -371,8 +371,17 @@ function PhotographField({
         </button>
       </div>
 
-      <p className="m-0 mt-2 text-[12px] leading-5 text-zinc-500">{spec}</p>
-      <p className="m-0 mt-1 text-[12px] leading-5 text-zinc-500">{hint}</p>
+      <p className="m-0 mt-2 text-xs font-medium leading-5 text-neutral-700">
+        {spec.includes(":") ? (
+          <>
+            <span className="font-semibold">{spec.slice(0, spec.indexOf(":") + 1)}</span>
+            {spec.slice(spec.indexOf(":") + 1)}
+          </>
+        ) : (
+          spec
+        )}
+      </p>
+      <p className="m-0 mt-1 text-xs leading-5 text-neutral-500">{hint}</p>
       {photoNotice ? (
         <p role="alert" className="m-0 mt-1 text-[12px] font-medium text-amber-700">
           {photoNotice}

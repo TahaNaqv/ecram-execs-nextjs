@@ -3,6 +3,7 @@ import { formatPickup, formatTimestamp } from "@/lib/admin/format";
 import { asPrice, grossEuros, vatOf } from "@/lib/admin/financials-vat";
 import type { Locale } from "@/lib/i18n/config";
 import { interpolate } from "@/lib/i18n/interpolate";
+import { isCloseProtectionExtraLine } from "@/lib/pricing/close-protection";
 import { extraName, type ExtraNames } from "@/lib/pricing/extras";
 import { formatReceiptLineLabel, receiptLineItems, type ReceiptWords } from "@/lib/pricing/receipt-lines";
 import { centsOf, formatCents, formatCurrency, type Price } from "@/lib/pricing/rates";
@@ -146,22 +147,43 @@ export function bookingReceiptBreakdown(
   const price = asPrice(row.priceEstimate);
   const card = price ? rateCardLines(price, baseGross, copy.words, copy.extras) : null;
   const vat = vatOf(baseGross, row.priceEstimate);
+  const priceCpVatCents = (price?.extras ?? [])
+    .filter((line) => isCloseProtectionExtraLine(line))
+    .reduce((sum, line) => sum + (centsOf(line.vat) ?? 0), 0);
+  const chargeHighVatCents = charges.reduce((sum, charge) => {
+    if (Math.round(charge.vatBasisPoints / 100) !== 21) return sum;
+    return sum + vatSplit(charge.amountCents, charge.vatBasisPoints).vatCents;
+  }, 0);
+  // Close protection stored on the price is already inside the 21% line. A separate charge
+  // replaces that VAT, so the charge's 21% is added without counting the price line twice.
+  const highAdjustCents = chargeHighVatCents - (charges.length > 0 ? priceCpVatCents : 0);
+  const highLabels = new Set([copy.vatHigh, copy.words.priceVatHigh, copy.words.priceFeeVat]);
+  const cardItems = price && card ? receiptLineItems(price, copy.words, (price.extras ?? []).map((line) => extraName(copy.extras, line))) : null;
+  const cardHighCents = cardItems?.find((item) => highLabels.has(item.label))?.cents ?? null;
+  const fallbackHighCents = Math.round(vat.high * 100);
+  const highCents = Math.max(0, (cardHighCents ?? fallbackHighCents) + highAdjustCents);
   const baseLines =
     card ??
     [
       { label: copy.net, value: formatCurrency(Math.round((baseGross - vat.low - vat.high) * 100) / 100) },
       { label: copy.vatLow, value: formatCurrency(vat.low) },
-      ...(vat.high ? [{ label: copy.vatHigh, value: formatCurrency(vat.high) }] : []),
+      ...(highCents > 0 ? [{ label: copy.vatHigh, value: formatCents(highCents, "nl") }] : []),
     ];
-  const chargeLines = charges.flatMap((charge) => {
-    const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
-    const pct = Math.round(charge.vatBasisPoints / 100);
-    return [
-      { label: `${charge.description} (excl. VAT)`, value: formatCents(netCents, "nl") },
-      { label: `${charge.description} (${pct}% VAT)`, value: formatCents(vatCents, "nl") },
-    ];
+  let replacedHigh = false;
+  const withCloseProtection = baseLines.map((line) => {
+    if (!highLabels.has(line.label) || replacedHigh) return line;
+    replacedHigh = true;
+    return { ...line, label: copy.vatHigh, value: formatCents(highCents, "nl") };
   });
-  const lines = [...baseLines, ...chargeLines];
+  const linesWithHigh =
+    !replacedHigh && highCents > 0
+      ? [...withCloseProtection, { label: copy.vatHigh, value: formatCents(highCents, "nl") }]
+      : withCloseProtection;
+  const chargeLines = charges.map((charge) => {
+    const { netCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
+    return { label: `${charge.description} (excl. VAT)`, value: formatCents(netCents, "nl") };
+  });
+  const lines = [...linesWithHigh, ...chargeLines];
   const totalLabel = price?.onRequest
     ? `${formatCurrency(totalWithSeparate)} (${copy.extras.closeProtectionOnRequest ?? "On Request"})`
     : price && !price.exact

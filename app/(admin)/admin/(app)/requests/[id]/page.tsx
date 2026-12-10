@@ -49,7 +49,6 @@ import { holdConflict } from "@/lib/fleet/availability";
 import { amsterdamDay, balanceDueOn, leadNotice } from "@/lib/payments/schedule";
 import { vatSplit } from "@/lib/payments/charges";
 import { chargesFor } from "@/lib/admin/charges";
-import { OnRequestSecurityBanner } from "./on-request-cp-banner";
 import { PaymentCard } from "./payment-card";
 import { MAX_PER_CAR } from "@/app/[locale]/_components/booking/trip";
 import { guestUrl } from "@/lib/quotes/guest-link";
@@ -246,11 +245,6 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
 
   return (
     <div className="mt-4 animate-fade-in">
-      {cpPendingQuote ? (
-        <div className="mb-4">
-          <OnRequestSecurityBanner requestId={r.id} canEdit={can(admin.role, admin.permissions, "approve")} cancelLabel={d.admin.review.cancel} />
-        </div>
-      ) : null}
       {/* Header */}
       <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
         <div className="flex min-w-0 items-start gap-4">
@@ -620,22 +614,18 @@ function RateCardPrice({
                       .filter((e) => e.vatRate !== VAT_RATE && isCloseProtectionExtraLine(e))
                       .reduce((sum, e) => sum + (typeof e.vat === "number" ? e.vat : 0), 0)
                   : 0;
-              const highVat = Math.max(0, vatByRate(price).high - hiddenCpVat);
-              const hasNonCpHighExtras = extrasOf(price).some(
-                (e) => e.vatRate !== VAT_RATE && (cpCharges.length === 0 || !isCloseProtectionExtraLine(e)) && (e.amount ?? 0) > 0,
-              );
-              return highVat ? line(hasNonCpHighExtras ? rd.rateCardVatHigh : rd.rateCardFeeVat, euro(highVat)) : null;
+              const chargeVat = cpCharges.reduce((sum, charge) => sum + vatSplit(charge.amountCents, charge.vatBasisPoints).vatCents, 0);
+              const highVat = Math.max(0, vatByRate(price).high - hiddenCpVat) + chargeVat;
+              return highVat ? line(rd.rateCardVatHigh, euro(highVat)) : null;
             })()}
           </div>
           {cpCharges.length > 0 && (
             <div className="mt-1 border-t border-zinc-100 pt-1">
               {cpCharges.map((charge) => {
-                const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
-                const ratePct = Math.round(charge.vatBasisPoints / 100);
+                const { netCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
                 return (
                   <div key={charge.id}>
                     {line(`${charge.description} (excl. VAT)`, euro(netCents))}
-                    {line(`${charge.description} (${ratePct}% VAT)`, euro(vatCents))}
                   </div>
                 );
               })}

@@ -7,7 +7,7 @@ import { spokenLocale, type Locale } from "@/lib/i18n/config";
 import { isCorporateBooking } from "@/lib/quotes/audience";
 import { formatCurrency } from "@/lib/pricing/rates";
 import { centsFromMoney, invoiceWorkflows, moneybird, moneyFromCents, MoneybirdError, salesTaxRates, type MoneybirdContact, type MoneybirdSalesInvoice } from "./client";
-import { getInvoiceUrl, moneybirdConfig } from "./config";
+import { externalInvoiceUrl, getInvoiceUrl, moneybirdConfig, publicInvoiceUrl } from "./config";
 export { getInvoiceUrl };
 import {
   creditSplit,
@@ -160,14 +160,18 @@ export const release = (id: string, patch: Partial<Row> = {}) => save(id, { ...p
 
 export function fromInvoice(inv: MoneybirdSalesInvoice): Partial<Row> {
   const state = String(inv.state);
+  const hosted = externalInvoiceUrl({ url: inv.url, public_url: inv.public_url, payment_url: inv.payment_url });
+  const payment = publicInvoiceUrl({ url: inv.payment_url, paymentUrl: inv.payment_url });
   return {
     moneybirdId: String(inv.id),
     number: inv.invoice_id ?? null,
     state,
     totalCents: centsFromMoney(inv.total_price_incl_tax),
     unpaidCents: centsFromMoney(inv.total_unpaid),
-    url: inv.url ?? null,
-    paymentUrl: inv.payment_url ?? inv.url ?? null,
+    // Only the hosted /external/…/sales_invoice link is stored. A missing url on a later
+    // read must not wipe one already saved (Moneybird omits it until the invoice is sent).
+    ...(hosted ? { url: hosted } : {}),
+    ...(payment ? { paymentUrl: payment } : {}),
     sentAt: inv.sent_at ? new Date(inv.sent_at) : (SENT_STATES as readonly string[]).includes(state) ? new Date() : null,
     paidAt: state === "paid" ? (inv.paid_at ? new Date(inv.paid_at) : new Date()) : null,
   };
@@ -468,8 +472,11 @@ async function issue(row: Row, r: Booking, partner: Partner | null): Promise<Syn
       await logEvent(row.requestId, "mb_invoice", inv.invoice_id);
       return { status: "done" };
     }
-    // A draft that no longer adds up (the price changed before it was sent) is made again
-    if (inv && centsFromMoney(inv.total_price_incl_tax) !== cents) {
+    // A draft that no longer adds up, or that still prices lines inclusive of VAT, is made again.
+    // Inclusive unit prices (523.20, 1,210.00, 15.13) with prices_are_incl_tax true match the booking
+    // total and would otherwise be sent on, so Moneybird would not show the excl-VAT lines.
+    const staleInclusiveDraft = Boolean(inv && !isFeeRow(row) && inv.prices_are_incl_tax !== false);
+    if (inv && (staleInclusiveDraft || centsFromMoney(inv.total_price_incl_tax) !== cents)) {
       await deleteDraft(String(inv.id));
       await save(row.id, { moneybirdId: null, state: "claimed" });
       inv = null;
@@ -491,7 +498,11 @@ async function issue(row: Row, r: Booking, partner: Partner | null): Promise<Syn
       await release(row.id, { state: "void", creditedAt: new Date(), lastError: null });
       return { status: "done" };
     }
-    const sent = await send(inv, (row.delivery as Delivery) ?? "Email", recipient(r, partner), invoiceEmail(r, partner, row, inv, cents));
+    let sent = await send(inv, (row.delivery as Delivery) ?? "Email", recipient(r, partner), invoiceEmail(r, partner, row, inv, cents));
+    if (!externalInvoiceUrl(sent)) {
+      const fresh = await getInvoice(String(sent.id)).catch(() => null);
+      if (fresh) sent = fresh;
+    }
     await release(row.id, { ...fromInvoice(sent), lastError: null });
     await logEvent(row.requestId, "mb_invoice", sent.invoice_id);
     return { status: "done" };
