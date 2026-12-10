@@ -1,9 +1,11 @@
 import type { Draft } from "@/lib/concierge/booking";
-import { MAX_BAGS, MAX_PASSENGERS } from "@/app/[locale]/_components/booking/trip";
+import { MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS } from "@/app/[locale]/_components/booking/trip";
+import { matchCloseProtectionPackage, normalizeCloseProtectionTier, type CloseProtectionTierKey } from "@/lib/pricing/close-protection";
 
 export type PartyBits = {
   passengers?: number;
   bags?: number;
+  small?: number;
   phone?: string;
   name?: string;
   email?: string;
@@ -14,8 +16,12 @@ const ALONE =
   /\b(?:i am|i'm|im)?\s*(?:travell?ing|traling|traveling)\s+alone\b|\b(?:just me|only me|by myself|on my own|solo)\b|\balone\b/i;
 const PAX =
   /\b(\d{1,2})\s*(?:passengers?|passngers?|passangers?|persons?|percons?|people|pax)\b/i;
-const BAGS = /\b(\d{1,2})\s*(?:large\s+)?(?:bags?|suitcases?|luggage)\b/i;
-const NO_BAGS = /\b(?:no|zero|none|0)\s+(?:large\s+)?(?:bags?|suitcases?|luggage)\b/i;
+const LARGE =
+  /\b(\d{1,2})\s*(?:large|grote)\s+(?:bags?|suitcases?|luggage|koffers?|bagage)\b|\b(\d{1,2})\s*(?:suitcases?|koffers?)\b|\b(\d{1,2})\s+(?:bags?|luggage|bagage)\b/i;
+const SMALL =
+  /\b(\d{1,2})\s*(?:small|kleine|hand)\s+(?:bags?|suitcases?|tassen|luggage|bagage|koffers?)\b|\b(\d{1,2})\s*(?:backpacks?|rugzakken|hand\s*luggage|handbagage)\b/i;
+const NO_BAGS = /\b(?:no|zero|none|geen)\s+(?:large\s+|grote\s+)?(?:bags?|suitcases?|luggage|koffers?|bagage)\b/i;
+const NO_SMALL = /\b(?:no|zero|none|geen)\s+(?:small|kleine|hand)\s+(?:bags?|tassen|luggage|bagage)\b/i;
 const NAME = /\b(?:my name is|i am called|name is|this is)\s+([A-Za-z][A-Za-z'’. -]{1,80})/i;
 const PHONE = /(?:\+|00)\d[\d\s().-]{6,}\d|\b0\d[\d\s().-]{7,}\d\b/;
 
@@ -83,14 +89,24 @@ export function readPartyDetails(message: string): PartyBits {
   else if (ALONE.test(text) || /\b1\s+(?:percon|person)\s+only\b/i.test(text)) out.passengers = 1;
 
   if (!out.phone) {
-    const bare = text.match(/\b(\d{8,15})\b/);
+    // Exactly 8 digits is a KVK / CoC number, not a phone.
+    const bare = text.match(/\b(\d{9,15})\b/);
     if (bare) out.phone = bare[1];
   }
 
-  if (NO_BAGS.test(text)) {
+  const largeMatch = text.match(LARGE);
+  const largeRaw = largeMatch?.slice(1).find((part) => part != null);
+  const smallMatch = text.match(SMALL);
+  if (NO_SMALL.test(text)) out.small = 0;
+  else if (smallMatch?.[1] != null) {
+    const small = clamp(Number(smallMatch[1]), 0, MAX_SMALL_BAGS);
+    if (small !== undefined) out.small = small;
+  }
+  if (NO_BAGS.test(text) && largeRaw == null && out.small === undefined) {
     out.bags = 0;
-  } else {
-    const bags = out.bags ?? clamp(Number(text.match(BAGS)?.[1]), 0, MAX_BAGS);
+    out.small = 0;
+  } else if (largeRaw != null) {
+    const bags = out.bags ?? clamp(Number(largeRaw), 0, MAX_BAGS);
     if (bags !== undefined) out.bags = bags;
   }
 
@@ -99,16 +115,128 @@ export function readPartyDetails(message: string): PartyBits {
   return out;
 }
 
-export function absorbParty(draft: Draft, message: string): Draft {
+const MONTHS: Record<string, number> = {
+  january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+  july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+  jan: 1, feb: 2, mar: 3, apr: 4, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+  januari: 1, februari: 2, maart: 3, mei: 5, juni: 6, juli: 7, augustus: 8, oktober: 10,
+};
+
+/** "Friday, 4 December 2026 at 10:36" or "2026-12-04T10:36" as Dutch wall-clock "YYYY-MM-DDTHH:mm". */
+export function readWallClock(message: string): string | undefined {
+  const iso = message.match(/\b(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})\b/);
+  if (iso) return `${iso[1]}T${iso[2]}:${iso[3]}`;
+  const named = message.match(
+    /\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-zÀ-ÿ]+)\s+(\d{4})(?:[,\s]+(?:at|om))?\s+(\d{1,2})[:.](\d{2})\b/i,
+  );
+  if (!named) return undefined;
+  const month = MONTHS[named[2].toLowerCase()];
+  const day = Number(named[1]);
+  const year = Number(named[3]);
+  const hour = Number(named[4]);
+  const minute = Number(named[5]);
+  if (!month || day < 1 || day > 31 || hour > 23 || minute > 59) return undefined;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}`;
+}
+
+/** An 8-digit KVK / CoC number, alone or labelled ("kvk number: 87826491"). */
+export function readKvk(message: string): string | undefined {
+  const labelled = message.match(
+    /\b(?:kvk|coc|k\.?v\.?k\.?|chamber of commerce|kamer van koophandel)(?:\s*(?:number|nummer|nr|no\.?|#))?\s*[:\-]?\s*(\d{8})\b/i,
+  );
+  if (labelled) return labelled[1];
+  const only = message.trim().match(/^(?:kvk|coc)?\s*[:\-]?\s*(\d{8})$/i);
+  if (only) return only[1];
+  return undefined;
+}
+
+/** Company name left after a KVK number is removed. Empty when the message was only the number. */
+export function readCompanyName(message: string): string | undefined {
+  const text = message
+    .replace(/\b(?:kvk|coc|k\.?v\.?k\.?|chamber of commerce|kamer van koophandel)(?:\s*(?:number|nummer|nr|no\.?|#))?\s*[:\-]?\s*\d{8}\b/gi, " ")
+    .replace(/\b\d{8}\b/g, " ")
+    .replace(/^(?:(?:my|our|the|het|ons)\s+)?(?:company(?:\s+name)?|bedrijf(?:snaam)?|organisatie|organization)\s*(?:is\s+|[:\-]\s*)?/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[,;:]+$/g, "");
+  if (text.length < 2 || text.length > 160) return undefined;
+  if (/^(?:none|no|nee|geen|yes|ja|private|business|zakelijk|ok|okay)$/i.test(text)) return undefined;
+  if (/\b(?:passenger|suitcase|koffer|bagage|pick-?up|ophalen|phone|telefoon)\b/i.test(text)) return undefined;
+  if (!/[A-Za-zÀ-ÿ]/.test(text)) return undefined;
+  return text;
+}
+
+export function absorbParty(draft: Draft, message: string, lastAssistant = ""): Draft {
   const bits = readPartyDetails(message);
   const next: Draft = { ...draft };
   if (bits.passengers !== undefined) next.passengers = bits.passengers;
   if (bits.bags !== undefined) next.bags = bits.bags;
+  if (bits.small !== undefined) next.small = bits.small;
   if (!next.phone && bits.phone) next.phone = bits.phone;
   if (!next.name && bits.name) next.name = bits.name;
   if (!next.email && bits.email) next.email = bits.email;
+
+  const askedLuggage = /suitcases?|small bags|koffers|kleine tassen|luggage|bagage/i.test(lastAssistant);
+  if (askedLuggage && next.passengers != null) {
+    const pair = message.trim().match(/^(\d{1,2})\s*(?:,|and|en)\s*(\d{1,2})\s*$/i);
+    const one = message.trim().match(/^(\d{1,2})\s*$/);
+    if (pair) {
+      if (next.bags == null) {
+        const bags = clamp(Number(pair[1]), 0, MAX_BAGS);
+        if (bags !== undefined) next.bags = bags;
+      }
+      if (next.small == null) {
+        const small = clamp(Number(pair[2]), 0, MAX_SMALL_BAGS);
+        if (small !== undefined) next.small = small;
+      }
+    } else if (one) {
+      const n = Number(one[1]);
+      if (next.bags == null) {
+        const bags = clamp(n, 0, MAX_BAGS);
+        if (bags !== undefined) next.bags = bags;
+      } else if (next.small == null) {
+        const small = clamp(n, 0, MAX_SMALL_BAGS);
+        if (small !== undefined) next.small = small;
+      }
+    }
+  }
   return next;
 }
+
+const BUSINESS_ASK = /company|bedrijf|kvk|coc|chamber of commerce|kamer van koophandel/i;
+
+/** Stores a KVK number and, when the question asked for it, a company name that was not already given. */
+export function absorbBusinessDetails(draft: Draft, message: string, lastAssistant: string): Draft {
+  const next: Draft = { ...draft };
+  const asked = BUSINESS_ASK.test(lastAssistant);
+  if (next.purpose === "business" || asked || /\b(?:kvk|coc)\b/i.test(message)) {
+    const kvk = readKvk(message);
+    if (kvk) next.kvk = kvk;
+  }
+  if (asked && !next.company) {
+    const company = readCompanyName(message);
+    if (company) next.company = company;
+  }
+  const mentionsProtection = /close protection|beveiliging|privébeveiliging/i.test(message) || askedProtection(lastAssistant);
+  if (next.closeProtection === undefined && mentionsProtection) {
+    const none =
+      /^(?:close protection|beveiliging)\s*:\s*(?:none|geen|no|nee)\b/i.test(message) ||
+      (askedProtection(lastAssistant) && /^(?:none|no|nee|geen|skip|overslaan)[.!]?\s*$/i.test(message));
+    if (none) next.closeProtection = "none";
+    else {
+      const tier = normalizeCloseProtectionTier(message) ?? matchCloseProtectionPackage(message)?.key;
+      if (tier) next.closeProtection = tier;
+    }
+  }
+  return next;
+}
+
+function askedProtection(lastAssistant: string) {
+  return /close protection|beveiliging/i.test(lastAssistant);
+}
+
+export type ConciergeProtection = CloseProtectionTierKey | "none";
 
 const FOLLOW =
   /\b(call\s*me(?:\s*back)?|callback|ring me|quote|custom(?:\s+arrangement)?|bespoke|whatsapp|speak to (?:a |the )?(?:person|human|someone|team)|reservations team)\b/i;

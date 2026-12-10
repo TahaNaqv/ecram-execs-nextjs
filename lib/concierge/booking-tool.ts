@@ -1,4 +1,5 @@
 import { MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS } from "@/app/[locale]/_components/booking/trip";
+import { CLOSE_PROTECTION_TIER_KEYS } from "@/lib/pricing/close-protection";
 import { VEHICLE_CHOICES } from "@/lib/fleet/vehicles";
 import { CHAT_EXTRA_KEYS, CHOCOLATE_OPTIONS, MAX_PER_EXTRA } from "@/lib/pricing/extras";
 import { PLACE_KINDS } from "@/lib/places/types";
@@ -70,6 +71,12 @@ export const BOOKING_TOOL = {
       passengerName: text('Name of the person travelling, only when who is "other"'),
       passengerPhone: text('Mobile number of the person travelling, only when who is "other"'),
       notes: text("A note for the chauffeur, for example a child seat or bulky luggage"),
+      closeProtection: {
+        type: ["string", "null"],
+        enum: [...CLOSE_PROTECTION_TIER_KEYS, "none"],
+        description:
+          'Private security / close protection package, or "none" when the visitor declines. Use the same package keys as the booking form.',
+      },
       extras: {
         type: ["array", "null"],
         description:

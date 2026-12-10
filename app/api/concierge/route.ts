@@ -1845,7 +1845,7 @@ import {
   unavailableVehicleKeys,
   type Draft,
 } from "@/lib/concierge/booking";
-import { absorbParty } from "@/lib/concierge/details";
+import { absorbBusinessDetails, absorbParty, readWallClock } from "@/lib/concierge/details";
 import {
   BOOKING_TOOL,
   SHOW_CARS_TOOL,
@@ -1854,6 +1854,7 @@ import {
 } from "@/lib/concierge/booking-tool";
 import { faqsFrom } from "@/lib/concierge/faqs";
 import { bookingRules, leadMinutesFrom, minHoursFrom } from "@/lib/admin/booking-rules";
+import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { hourlyDurations } from "@/lib/quotes/constants";
 import { bookingByChat, fleetNames, siteGuide } from "@/lib/concierge/guide";
 import { comingSoon, liveRateOverrides } from "@/lib/fleet/catalog";
@@ -1944,6 +1945,11 @@ function absorbExplicitLocations(draft: Draft, message: string, minHours?: numbe
     next.mode = "hourly";
   }
 
+  const clock = readWallClock(trimmed);
+  const wantsNewTime = /\b(?:change|update|wijzig|andere)\b[\s\S]{0,48}\b(?:date|time|datum|tijd|pick-?up|ophalen)\b/i.test(trimmed);
+  if (clock && (!next.at || wantsNewTime)) next.at = clock;
+  else if (wantsNewTime && !clock) delete next.at;
+
   // By-the-hour duration, within the range set in admin (Settings -> Booking rules)
   const record = next as Record<string, unknown>;
   if (next.mode === "hourly" && !record.hours && minHours !== undefined) {
@@ -2026,8 +2032,9 @@ function absorbOccasionAndContact(draft: Draft, message: string, history: Turn[]
     next.email = emailMatch[0].toLowerCase();
   }
 
+  const lastAssistant = [...history].reverse().find((t) => t.role === "assistant")?.content ?? "";
+
   if (!next.name) {
-    const lastAssistant = [...history].reverse().find((t) => t.role === "assistant")?.content ?? "";
     const askedForName = /\b(full name|your name|volledige naam|uw naam)\b/i.test(lastAssistant);
     const explicitName = /\b(?:my\s+(?:full\s+)?name\s+is|i\s+am|i'm|im|mijn\s+(?:volledige\s+)?naam\s+is|ik\s+ben)\b/i.test(message);
 
@@ -2039,7 +2046,7 @@ function absorbOccasionAndContact(draft: Draft, message: string, history: Turn[]
     }
   }
 
-  return next;
+  return absorbBusinessDetails(next, message, lastAssistant);
 }
 
 function recoverContact(draft: Draft, history: Turn[]): Draft {
@@ -2065,6 +2072,7 @@ type FlowTurn = {
   locationPicker?: { field: "from" | "to" };
   picker?: "at";
   cars?: boolean;
+  closeProtection?: boolean;
 };
 
 type FlowCtx = {
@@ -2174,6 +2182,24 @@ function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
     };
   }
 
+  if (draft.bags == null) {
+    return {
+      step: "journey",
+      text: t(
+        "How many large suitcases and how many small bags will you have?",
+        "Hoeveel grote koffers en hoeveel kleine tassen heeft u?",
+      ),
+    };
+  }
+
+  const luggageAsked = /large suitcases|small bags|grote koffers|kleine tassen/i.test(ctx.lastAssistant);
+  if (draft.small == null && luggageAsked && !draft.vehicle) {
+    return {
+      step: "journey",
+      text: t("How many small bags will you have?", "Hoeveel kleine tassen heeft u?"),
+    };
+  }
+
   if (!draft.vehicle) {
     return {
       step: "car",
@@ -2200,6 +2226,18 @@ function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
     };
   }
 
+  const afterExtras = /add-?ons?|extras|bijboekingen/i.test(ctx.lastAssistant);
+  if (draft.closeProtection === undefined && (!d.phone || afterExtras)) {
+    return {
+      step: "details",
+      closeProtection: true,
+      text: t(
+        "Would you like Private Security / Close Protection? Choose a package below, or None.",
+        "Wilt u privébeveiliging / close protection? Kies hieronder een pakket, of geen.",
+      ),
+    };
+  }
+
   const needPhone = !d.phone;
   const needPurpose = !d.purpose;
   if (needPhone || needPurpose) {
@@ -2218,13 +2256,16 @@ function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
   }
   const kvkOk = String(d.kvk ?? "").replace(/\D/g, "").length === 8;
   if (d.purpose === "business" && (!d.company || !kvkOk)) {
-    return {
-      step: "details",
-      text: t(
-        "As this is a business trip, please share your company name and its 8-digit KVK / CoC number.",
-        "Omdat dit een zakelijke rit is, deel de bedrijfsnaam en het KVK-nummer van 8 cijfers.",
-      ),
-    };
+    const text =
+      !d.company && !kvkOk
+        ? t(
+            "As this is a business trip, please share your company name and its 8-digit KVK / CoC number.",
+            "Omdat dit een zakelijke rit is, deel de bedrijfsnaam en het KVK-nummer van 8 cijfers.",
+          )
+        : !d.company
+          ? t("Please share the company name.", "Deel de bedrijfsnaam.")
+          : t("Please share the 8-digit KVK / CoC number.", "Deel het KVK-nummer van 8 cijfers.");
+    return { step: "details", text };
   }
   if (d.who === "other" && !d.passengerName) {
     return {
@@ -2338,6 +2379,17 @@ function recoverJourney(draft: Draft, history: Turn[], minHours: number): Draft 
   return journeyDraft(next) ? next : draft;
 }
 
+/** A pick-up already written in the chat ("Friday, 4 December 2026 at 10:36") stays on the draft. */
+function recoverClock(draft: Draft, history: Turn[]): Draft {
+  if (draft.at) return draft;
+  for (const turn of [...history].reverse()) {
+    if (turn.role !== "user") continue;
+    const at = readWallClock(turn.content);
+    if (at) return { ...draft, at };
+  }
+  return draft;
+}
+
 function firstNameOf(draft: Draft): string {
   const name = typeof draft.name === "string" ? draft.name.trim().split(/\s+/)[0] : "";
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : "";
@@ -2349,7 +2401,8 @@ function stepForDraft(draft: Draft, assessedReady: boolean): BookingStepName {
 
   const hasJourneyBasics =
     (draft.mode === "hourly" ? Boolean(draft.from && draft.hours && draft.at) : Boolean(draft.from && draft.to && draft.at)) &&
-    draft.passengers != null;
+    draft.passengers != null &&
+    draft.bags != null;
 
   if (!hasJourneyBasics) return "journey";
   if (!draft.vehicle) return "car";
@@ -2865,11 +2918,12 @@ export async function POST(req: Request) {
     }
 
     const locale = isLocale(body?.locale) ? body.locale : DEFAULT_LOCALE;
-    const [dict, rules, rateOverrides, unavailable] = await Promise.all([
+    const [dict, rules, rateOverrides, unavailable, cpRates] = await Promise.all([
       getDictionary(locale),
       bookingRules(),
       liveRateOverrides().catch(() => ({})),
       unavailableVehicleKeys().catch(() => new Set<string>()),
+      closeProtectionRateOverrides().catch(() => ({})),
     ]);
 
     const leadMinutes = leadMinutesFrom(rules);
@@ -2897,12 +2951,13 @@ export async function POST(req: Request) {
 
     const faqs = faqsFrom(section);
     const conversationHistory = cleanHistory(body?.conversationHistory, message);
+    const previousAssistant = [...conversationHistory].reverse().find((turn) => turn.role === "assistant")?.content ?? "";
     const wantsWhatsapp = /whatsapp|speak to a human|talk to human|call me|mens spreken|medewerker/i.test(message);
 
     const startDraft = cleanDraft(body?.draft);
     let withParty: Draft = startDraft;
     try {
-      withParty = absorbParty(startDraft, message);
+      withParty = absorbParty(startDraft, message, previousAssistant);
     } catch (err) {
       console.error("absorbParty failed:", err);
     }
@@ -2925,6 +2980,7 @@ export async function POST(req: Request) {
     // and the front-end cleared the draft), so the guest is not asked again.
     incoming = recoverContact(incoming, conversationHistory);
     incoming = recoverJourney(incoming, conversationHistory, minHours);
+    incoming = recoverClock(incoming, conversationHistory);
 
     // Pure browsing (fleet, add-ons, rates) needs no contact details; only booking does.
     const browsingOnly =
@@ -3292,16 +3348,16 @@ ${faqKnowledgeBase}
       const currentStep = stepForDraft(draft, Boolean(assessed?.ready));
       const needsBookingExtras = Boolean(hasBookingContext && assessed && !assessed.ready && assessed.missing.includes("extras"));
       const showExtrasInfo = asksAddOns && !needsBookingExtras && draft.extras === undefined && !isExtrasSkip(message);
-      const effectiveCars =
-        cars && cars.length > 0
+      const luggageReady = !bookingOpen || draft.bags != null;
+      const effectiveCars = luggageReady
+        ? cars && cars.length > 0
           ? cars
           : (currentStep === "car" || asksCars) && !draft.vehicle
             ? carsForDraft(draft, unavailable)
-            : undefined;
+            : undefined
+        : undefined;
       const recommendedCar =
-        currentStep === "car" || Boolean(effectiveCars && effectiveCars.length > 0)
-          ? singleRecommendedCar(draft, unavailable, dict)
-          : null;
+        effectiveCars && effectiveCars.length > 0 ? singleRecommendedCar(draft, unavailable, dict) : null;
 
       return {
         ...(Object.keys(draft).length > 0 ? { draft } : {}),
@@ -3317,7 +3373,7 @@ ${faqKnowledgeBase}
         ...(hasBookingContext && assessed?.ready && quote ? { quote } : {}),
         ...(effectiveCars && effectiveCars.length > 0 ? { cars: effectiveCars } : {}),
         ...(recommendedCar ? { recommendedCar } : {}),
-        ...(hasBookingContext && picker ? { picker } : {}),
+        ...(hasBookingContext && picker && !draft.at ? { picker } : {}),
         ...(hasBookingContext && currentPicker ? { locationPicker: currentPicker } : {}),
         ...(needsBookingExtras
           ? bookingExtrasPayload(dict.addOns, locale)
@@ -3368,8 +3424,9 @@ ${faqKnowledgeBase}
         const first = firstNameOf(draft);
         const ack = flowAck(startDraft, draft, locale, dict, first) || ackFromMessage(message, locale, first, draft);
         const sideQuestion = SIDE_QUESTION.test(message) && !PICKER_MESSAGE.test(message);
+        const nag = /still need|before that card|nog een paar gegevens/i.test(modelReply ?? "");
         let text: string;
-        if (!sideQuestion || !modelReply) {
+        if (!sideQuestion || !modelReply || nag) {
           text = `${ack} ${turn.text}`.trim();
         } else {
           const said = modelReply.trim();
@@ -3382,18 +3439,35 @@ ${faqKnowledgeBase}
       }
     };
 
+    const alignWidgets = (flowOut: { turn: FlowTurn } | null) => {
+      if (flowOut) {
+        picker = flowOut.turn.picker;
+        locationPicker = flowOut.turn.locationPicker;
+        cars = flowOut.turn.cars ? carsForDraft(draft, unavailable) : asksCars && draft.bags != null ? cars : undefined;
+      } else if (draft.at) {
+        picker = undefined;
+      } else if (!picker && !asksAddOns && needsDatePicker(draft)) {
+        picker = "at";
+      }
+      if (!flowOut) {
+        if (locationPicker?.field === "from" && draft.from) locationPicker = undefined;
+        if (locationPicker?.field === "to" && draft.to) locationPicker = undefined;
+      }
+      if (journeyDraft(draft) && draft.bags == null) cars = undefined;
+    };
+
+    const protectionPayload = (turn?: FlowTurn) =>
+      turn?.closeProtection && draft.closeProtection === undefined
+        ? { closeProtectionPicker: true as const, closeProtectionRates: cpRates }
+        : {};
+
     const fallback = async () => {
       if (asksCars && (!cars || cars.length === 0)) {
         cars = carsForDraft(draft, unavailable);
       }
       const match = bestMatch(message, faqs);
       const flowOut = runFlow(match?.answer ?? null);
-      if (flowOut) {
-        picker = flowOut.turn.picker;
-        cars = flowOut.turn.cars ? carsForDraft(draft, unavailable) : asksCars ? cars : undefined;
-      } else if (!picker && !asksAddOns && needsDatePicker(draft)) {
-        picker = "at";
-      }
+      alignWidgets(flowOut);
       const inferredPicker = flowOut ? flowOut.turn.locationPicker : inferLocationPicker(draft, message, match?.answer ?? "", locationPicker);
       const shown = await priced(inferredPicker);
       const rec = singleRecommendedCar(draft, unavailable, dict);
@@ -3443,6 +3517,7 @@ ${faqKnowledgeBase}
           ...extrasPayload,
           ...(outCars && outCars.length > 0 ? { cars: outCars } : {}),
           ...(rec && outCars && outCars.length > 0 && !draft.vehicle ? { recommendedCar: rec } : {}),
+          ...protectionPayload(flowOut?.turn),
         },
         {
           fallback: true,
@@ -3618,7 +3693,7 @@ ${faqKnowledgeBase}
 
     let afterParty: Draft = draft;
     try {
-      afterParty = absorbParty(draft, message);
+      afterParty = absorbParty(draft, message, previousAssistant);
     } catch (err) {
       console.error("absorbParty (post) failed:", err);
     }
@@ -3645,12 +3720,7 @@ ${faqKnowledgeBase}
     }
 
     const flowOut = runFlow(cleanReply);
-    if (flowOut) {
-      picker = flowOut.turn.picker;
-      cars = flowOut.turn.cars ? carsForDraft(draft, unavailable) : asksCars ? cars : undefined;
-    } else if (!picker && !asksAddOns && needsDatePicker(draft)) {
-      picker = "at";
-    }
+    alignWidgets(flowOut);
 
     const resolvedPicker = flowOut ? flowOut.turn.locationPicker : inferLocationPicker(draft, message, cleanReply, locationPicker);
     const shown = await priced(resolvedPicker);
@@ -3694,6 +3764,7 @@ ${faqKnowledgeBase}
         ...extrasPayload,
         ...(outCars && outCars.length > 0 ? { cars: outCars } : {}),
         ...(rec ? { recommendedCar: rec } : {}),
+        ...protectionPayload(flowOut?.turn),
       },
       {
         cars: Boolean(outCars && outCars.length > 0),

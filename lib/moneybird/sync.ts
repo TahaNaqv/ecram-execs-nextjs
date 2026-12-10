@@ -16,8 +16,11 @@ import {
   invoiceCents,
   invoiceLines,
   invoiceReference,
+  lineGrossCents,
+  netFromInclusive,
   partnerCustomerId,
   splitName,
+  type Rate,
 } from "./invoice";
 import { INVOICE_MAIL, INVOICE_WORDS } from "./words";
 import { balanceDueOn, daysBetween, serviceFeeCents } from "@/lib/payments/schedule";
@@ -391,7 +394,9 @@ async function createDraft(r: Booking, partner: Partner | null, row: Row, cents:
       contact_id: contactId,
       reference: row.reference,
       currency: "EUR",
-      prices_are_incl_tax: true,
+      // Fee-only invoices bill the €12.50 already taken, tax-inclusive. Every other line is excl. VAT so Moneybird
+      // adds 9% or 21% once, matching the admin receipt.
+      prices_are_incl_tax: isFeeRow(row),
       first_due_interval: firstDue,
       language: locale,
       ...(workflowId ? { workflow_id: workflowId } : {}),
@@ -699,13 +704,18 @@ export async function creditBooking(requestId: string, feeCents: number, adminId
       if (!invoiceSent(cr) && keep > 0 && centsFromMoney(cr.total_price_incl_tax) !== expected) {
         // Keep the fee: the credit's lines become what is given back per VAT rate and ledger account, the fee taken
         // from each in proportion. A credit line has a positive price and a negative amount ("-1 x"), or the reverse.
-        const groups = new Map<string, { taxRateId: string; ledgerId: string; cents: number }>();
+        // Excl-VAT invoices store the net price; the split is done on the gross so the credit total stays exact.
+        const rates = await salesTaxRates();
+        const pricesIncludeTax = (cr as { prices_are_incl_tax?: boolean }).prices_are_incl_tax !== false;
+        const groups = new Map<string, { taxRateId: string; ledgerId: string; cents: number; rate: Rate }>();
         for (const d of (cr.details ?? []) as CreditDetail[]) {
-          const cents = -Math.round(Number(d.price ?? 0) * Number.parseFloat(d.amount ?? "1") * 100);
-          if (!cents) continue;
+          const net = -Math.round(Number(d.price ?? 0) * Number.parseFloat(d.amount ?? "1") * 100);
+          if (!net) continue;
+          const rate: Rate = d.tax_rate_id && d.tax_rate_id === rates.low ? "low" : "high";
+          const gross = pricesIncludeTax ? net : lineGrossCents(net, rate);
           const key = `${d.tax_rate_id}|${d.ledger_account_id}`;
-          const group = groups.get(key) ?? { taxRateId: String(d.tax_rate_id), ledgerId: String(d.ledger_account_id), cents: 0 };
-          group.cents += cents;
+          const group = groups.get(key) ?? { taxRateId: String(d.tax_rate_id), ledgerId: String(d.ledger_account_id), cents: 0, rate };
+          group.cents += gross;
           groups.set(key, group);
         }
         const [booking] = await db.select({ locale: schema.quoteRequests.locale }).from(schema.quoteRequests).where(eq(schema.quoteRequests.id, requestId)).limit(1);
@@ -719,7 +729,7 @@ export async function creditBooking(requestId: string, feeCents: number, adminId
               ...((cr.details ?? []) as CreditDetail[]).map((d) => ({ id: d.id, _destroy: true })),
               ...creditSplit([...groups.values()], keep).map((g) => ({
                 description: label,
-                price: moneyFromCents(-g.cents),
+                price: moneyFromCents(pricesIncludeTax ? -g.cents : -netFromInclusive(g.cents, g.rate)),
                 amount: "1",
                 tax_rate_id: g.taxRateId,
                 ledger_account_id: g.ledgerId,

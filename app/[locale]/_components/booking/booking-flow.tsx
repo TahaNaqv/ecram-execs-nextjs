@@ -1635,6 +1635,14 @@ function DetailsStep({
             />,
           )}
 
+          <CloseProtectionPicker
+            value={trip.closeProtectionTier ?? null}
+            names={addOns}
+            manualNote={t.closeProtectionManualNote}
+            closeProtectionRates={closeProtectionRates}
+            onChange={onCloseProtectionChange}
+          />
+
           {!portal &&
             field(
               "hearAbout",
@@ -1666,14 +1674,6 @@ function DetailsStep({
                 )}
               </div>,
             )}
-
-          <CloseProtectionPicker
-            value={trip.closeProtectionTier ?? null}
-            names={addOns}
-            manualNote={t.closeProtectionManualNote}
-            closeProtectionRates={closeProtectionRates}
-            onChange={onCloseProtectionChange}
-          />
 
           {!portal && (
             <label className="flex items-start gap-2 text-[13px] text-ink-800">

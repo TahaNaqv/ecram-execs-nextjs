@@ -48,6 +48,7 @@ export async function quoteDraft(draft: Draft, booking: Dictionary["booking"], n
         luggage: draft.bags ?? 0,
         vehicle: draft.vehicle && draft.vehicle !== "advise" ? draft.vehicle : "advise",
         extras: draft.extras ?? [],
+        closeProtectionTier: draft.closeProtection && draft.closeProtection !== "none" ? draft.closeProtection : null,
       },
       "public",
     );

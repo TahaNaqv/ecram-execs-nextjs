@@ -18,6 +18,14 @@ import { cleanPhoneInput } from "@/lib/phone";
 import { plain } from "./plain";
 import { PLACE_KINDS, type PlaceKind } from "@/lib/places/types";
 import { cleanExtras, extrasLine, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
+import {
+  closeProtectionPackageTitle,
+  closeProtectionRateCents,
+  formatCloseProtectionBadgeEuro,
+  normalizeCloseProtectionTier,
+  CLOSE_PROTECTION_TIERS,
+  type CloseProtectionTierKey,
+} from "@/lib/pricing/close-protection";
 import { COUNTRY_CODES, hourlyDurations } from "@/lib/quotes/constants";
 import { MAX_STOPS, asWait } from "@/lib/quotes/stops";
 import { MIN_HOURS } from "@/lib/pricing/rates";
@@ -49,6 +57,8 @@ export type Draft = {
   passengerPhone?: string;
   notes?: string;
   extras?: ExtraPick[];
+  /** A close-protection package, or "none" once the visitor has declined. */
+  closeProtection?: CloseProtectionTierKey | "none";
 };
 export type DraftKey = keyof Draft;
 
@@ -110,6 +120,10 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
   passengerName: text(120),
   passengerPhone: text(30),
   notes: text(2000),
+  closeProtection: (v) => {
+    if (v === "none") return "none";
+    return normalizeCloseProtectionTier(v) ?? undefined;
+  },
   extras: (v) => {
     if (!Array.isArray(v)) return undefined;
     if (v.length === 0) return [];
@@ -206,6 +220,9 @@ export function tripOf(draft: Draft): Trip {
   trip.flight = draft.flight ?? "";
   trip.vehicle = (draft.vehicle as Trip["vehicle"] | undefined) ?? "advise";
   trip.extras = draft.extras ?? [];
+  const protection = draft.closeProtection && draft.closeProtection !== "none" ? draft.closeProtection : null;
+  trip.closeProtectionTier = protection;
+  trip.closeProtection = Boolean(protection);
   const chosen = trip.vehicle !== "advise" ? normalizeVehicleKey(trip.vehicle) : undefined;
   if (chosen) trip.cars = [{ key: chosen, count: 1 }];
   return normalizeTrip(trip);
@@ -231,6 +248,9 @@ export type Summary = {
   passengerPhone: string | null;
   notes: string | null;
   extras?: string | null;
+  company?: string | null;
+  kvk?: string | null;
+  closeProtection?: string | null;
 };
 
 export type Assessment = {
@@ -337,6 +357,11 @@ export function assess(
       form.push(["passengerPhoneCountry", passengerPhone.country || phone?.country || "31"], ["passengerPhone", passengerPhone.number]);
     }
   }
+  if (purpose === "business") {
+    if (draft.company) form.push(["entity", draft.company]);
+    const kvk = String(draft.kvk ?? "").replace(/\D/g, "");
+    if (kvk.length === 8) form.push(["entityKvk", kvk]);
+  }
 
   const values: Record<string, unknown> = {};
   for (const [k, v] of form) values[k] = v;
@@ -410,6 +435,19 @@ export function assess(
       passengerPhone: draft.passengerName && passengerPhone ? national(passengerPhone, phone?.country ?? "31") : null,
       notes: draft.notes ?? null,
       extras: names ? extrasLine(names, draft.extras ?? []) : null,
+      company: draft.company ?? null,
+      kvk: draft.kvk ?? null,
+      closeProtection: protectionLabel(draft),
     },
   };
+}
+
+function protectionLabel(draft: Draft): string | null {
+  if (!draft.closeProtection || draft.closeProtection === "none") return null;
+  const tier = draft.closeProtection;
+  const def = CLOSE_PROTECTION_TIERS[tier];
+  const title = closeProtectionPackageTitle(tier);
+  if (def.onRequest) return `${title} — On request`;
+  const cents = closeProtectionRateCents(tier) ?? 0;
+  return `${title} — ${formatCloseProtectionBadgeEuro(cents)} excl. VAT`;
 }

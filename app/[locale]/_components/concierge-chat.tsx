@@ -12,6 +12,9 @@ import type { DateTimeCopy } from "@/components/date-time-field";
 import { CarCarousel } from "./concierge-cars";
 import { ExtrasCarousel, extrasCarouselFromCatalog, type ExtrasCarouselItem } from "./concierge-extras";
 import { extrasLine, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
+import { CloseProtectionPicker, formatCloseProtectionOptionText } from "./booking/close-protection-picker";
+import type { AddOnsCopy } from "./booking/copy";
+import type { CloseProtectionRateOverrides, CloseProtectionTierKey } from "@/lib/pricing/close-protection";
 import { DatePrompt } from "./concierge-date";
 import {
   ConciergeLocationPicker,
@@ -38,6 +41,11 @@ type Message = {
   picker?: "at";
   /** Location picker for from / to / stop under this message */
   locationPicker?: ConciergeLocationPickerState;
+  /** Fleet key highlighted as the fit for this party and luggage. */
+  recommendedKey?: string;
+  /** Close-protection package selector, the same options as the booking form. */
+  closeProtection?: boolean;
+  closeProtectionRates?: CloseProtectionRateOverrides;
 };
 
 function isLocationPickerState(value: unknown): value is ConciergeLocationPickerState {
@@ -184,6 +192,10 @@ export type CardCopy = {
   extrasSelection: string;
   extrasContinue: string;
   extrasSkip: string;
+  closeProtection?: string;
+  closeProtectionManual?: string;
+  company?: string;
+  kvk?: string;
 };
 
 /** What the server says is ready to send: the card's contents and the fields the booking form's action takes. */
@@ -440,8 +452,17 @@ export function ConciergeChat({
           extras: showExtras,
           addons: addonItems,
           extrasInteractive: showExtras ? Boolean(carouselInteractive) : false,
-          picker: data.picker === "at" ? "at" : undefined,
+          picker: data.picker === "at" && !updatedDraft.at ? "at" : undefined,
           locationPicker: pickerState,
+          recommendedKey:
+            data.recommendedCar && typeof data.recommendedCar === "object" && typeof (data.recommendedCar as { key?: unknown }).key === "string"
+              ? (data.recommendedCar as { key: string }).key
+              : undefined,
+          closeProtection: data.closeProtectionPicker === true && updatedDraft.closeProtection === undefined,
+          closeProtectionRates:
+            data.closeProtectionRates && typeof data.closeProtectionRates === "object"
+              ? (data.closeProtectionRates as CloseProtectionRateOverrides)
+              : undefined,
         },
       ]);
     } catch {
@@ -546,6 +567,17 @@ export function ConciergeChat({
             ? `Ophalen vanaf ${cleanLabel}`
             : `Pick up from ${cleanLabel}`;
     sendMessage(spoken, next);
+  }
+
+  function chooseCloseProtection(tier: CloseProtectionTierKey | null, rates?: CloseProtectionRateOverrides) {
+    const names = addOns as AddOnsCopy;
+    const next = { ...draft, closeProtection: tier ?? "none" };
+    setDraft(next);
+    if (!tier) {
+      sendMessage(locale === "nl" ? "Close protection: geen" : "Close protection: None", next);
+      return;
+    }
+    sendMessage(`Close protection: ${formatCloseProtectionOptionText(tier, names, rates)}`, next);
   }
 
   function chooseCar(choice: string, name: string | null) {
@@ -685,6 +717,8 @@ export function ConciergeChat({
                     locale={locale as Locale}
                     at={typeof draft.at === "string" ? draft.at : undefined}
                     hours={typeof draft.hours === "number" ? draft.hours : undefined}
+                    recommendedKey={m.recommendedKey}
+                    recommendedLabel={locale === "nl" ? "Aanbevolen" : "Recommended"}
                     copy={{
                       label: cardCopy.stepCar,
                       choose: copy.carChoose,
@@ -742,6 +776,18 @@ export function ConciergeChat({
                     onSelect={(selectedLabel, suggestion) =>
                       chooseLocation(m.locationPicker!, selectedLabel, suggestion)
                     }
+                  />
+                </div>
+              )}
+
+              {m.closeProtection && i === messages.length - 1 && !waiting && draft.closeProtection === undefined && (
+                <div className="self-stretch">
+                  <CloseProtectionPicker
+                    value={null}
+                    names={addOns as AddOnsCopy}
+                    manualNote={cardCopy.closeProtectionManual || ""}
+                    closeProtectionRates={m.closeProtectionRates}
+                    onChange={(tier) => chooseCloseProtection(tier, m.closeProtectionRates)}
                   />
                 </div>
               )}
@@ -903,6 +949,9 @@ function BookingRows({ summary: b, c }: { summary: Summary; c: CardCopy }) {
   rows.push([c.stepDetails, `${b.name}\n${b.email}\n${b.phone}`]);
   if (b.passengerName) rows.push([c.passengerName, [b.passengerName, b.passengerPhone].filter(Boolean).join("\n")]);
   if (b.extras) rows.push([c.reviewExtras, b.extras]);
+  if (b.closeProtection) rows.push([c.closeProtection || "Close protection", b.closeProtection]);
+  if (b.company) rows.push([c.company || "Company", b.company]);
+  if (b.kvk) rows.push([c.kvk || "KVK", b.kvk]);
   if (b.notes) rows.push([c.notes, b.notes]);
   return (
     <dl className="m-0 mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">

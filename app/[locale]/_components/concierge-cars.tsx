@@ -42,7 +42,7 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
  * each car its seats, a button to choose it and one for its photos and answers (the dialog the booking flow uses). The last
  * slide is "no preference". Choosing is the visitor's own act; the chat turns it into their message and into the booking draft.
  */
-export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale, at, hours }: {
+export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale, at, hours, recommendedKey, recommendedLabel }: {
   /** The cars on offer (the server leaves out the ones the team has switched off) */
   keys: string[];
   /** The car chosen so far: a fleet key, or "advise" for no preference */
@@ -55,6 +55,10 @@ export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale,
   at?: string;
   /** Booked hours. A transfer uses the two-hour minimum until its drive is timed. */
   hours?: number;
+  /** Fleet key of the car that fits this party and luggage. */
+  recommendedKey?: string;
+  /** Short badge, "Recommended" or "Aanbevolen". */
+  recommendedLabel?: string;
 }) {
   const cars = keys.map((k) => FLEET.find((f) => f.key === normalizeVehicleKey(k))).filter((v): v is FleetVehicle => Boolean(v));
   const slides = cars.length + 1;
@@ -115,6 +119,7 @@ export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale,
       >
         {cars.map((car, i) => {
           const isChosen = selected === car.key;
+          const recommended = Boolean(recommendedKey) && recommendedKey === car.key;
           const seats = car.specs?.passengers ?? null;
           const rate = rateText(car.key);
           return (
@@ -123,11 +128,16 @@ export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale,
               role="group"
               aria-roledescription="slide"
               aria-label={interpolate(copy.slide, { car: car.name, number: i + 1, total: slides })}
-              className={`w-[82%] shrink-0 snap-center overflow-hidden rounded-2xl border bg-ink-850 ${isChosen ? "border-white" : "border-ink-700"}`}
+              className={`w-[82%] shrink-0 snap-center overflow-hidden rounded-2xl border bg-ink-850 ${recommended ? "border-amber-300 ring-2 ring-amber-300/80" : isChosen ? "border-white" : "border-ink-700"}`}
             >
               <div className="relative">
                 {/* eslint-disable-next-line @next/next/no-img-element -- a small cover photo from /public, as in the booking flow's car step */}
                 <img src={car.images[0]} alt="" loading="lazy" draggable={false} className="aspect-[16/10] w-full object-cover" />
+                {recommended && recommendedLabel ? (
+                  <span className="absolute top-2.5 left-2.5 rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-ink-950 uppercase">
+                    {recommendedLabel}
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => setDetails(car)}

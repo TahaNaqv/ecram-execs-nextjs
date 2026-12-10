@@ -1731,6 +1731,7 @@
       "rateCorporate": "Zakelijk {price}/uur, incl. 9% btw",
       "labelImages": "Foto's",
       "imagesHint": "Maximaal 8 JPEG-, PNG- of WebP-bestanden, elk 4 MB. De eerste foto is de omslag.",
+      "imageSpec": "Voor het beste resultaat uploadt u een 16:9 liggende afbeelding (1344 × 756 px), PNG/JPG/WebP onder 1 MB, met het voertuig gecentreerd en voldoende marge.",
       "photosChoose": "Foto's selecteren",
       "photosDrop": "Sleep bestanden hierheen of blader op deze computer.",
       "deleteTitle": "Dit voertuig schrappen?",

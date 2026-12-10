@@ -29,9 +29,8 @@ import {
 } from "../../../_components/icons";
 import { LivePipeline, LiveStatusBadge } from "../../../_components/booking-status";
 import { UrgentBadge } from "../../../_components/status-badge";
-import { Avatar, btn, Card, CardHeader, PageBody, Skeleton, field } from "../../../_components/ui";
+import { Avatar, btn, Card, CardHeader, PageBody, Skeleton } from "../../../_components/ui";
 import { PaymentStatusBadge } from "../../../_components/payment-status";
-import { saveSecurityNotes } from "./security-actions";
 import { deleteRequest } from "../../../actions";
 import { DeleteRecord } from "../../../_components/delete-record";
 import { AdminReturnLink } from "../../../_components/return-link";
@@ -46,15 +45,10 @@ import { invoiceCents } from "@/lib/moneybird/invoice";
 import { mollieConfig } from "@/lib/mollie/config";
 import { can } from "@/lib/admin/access";
 import { requireAdmin } from "@/lib/auth/session";
-import { asc } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
 import { holdConflict } from "@/lib/fleet/availability";
-import { amsterdamDay, BALANCE_DAYS_BEFORE, balanceDueOn, daysBetween, leadNotice, rideDay } from "@/lib/payments/schedule";
+import { amsterdamDay, balanceDueOn, leadNotice } from "@/lib/payments/schedule";
 import { vatSplit } from "@/lib/payments/charges";
 import { chargesFor } from "@/lib/admin/charges";
-import { getInvoiceUrl, moneybirdConfigured } from "@/lib/moneybird/config";
-import { amsterdamToday } from "@/lib/admin/financials-shared";
-import { CloseProtectionCharges } from "./close-protection-card";
 import { OnRequestSecurityBanner } from "./on-request-cp-banner";
 import { PaymentCard } from "./payment-card";
 import { MAX_PER_CAR } from "@/app/[locale]/_components/booking/trip";
@@ -64,7 +58,7 @@ import { browserMapKey, routeMapLinks } from "@/lib/fleet/map";
 import { AutoPricingGateway } from "../../../_components/auto-pricing-gateway";
 import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { hasPendingOnRequestCloseProtection, isCloseProtectionExtraLine } from "@/lib/pricing/close-protection";
-import { bookingTotalEuros, formatCurrency, formatCurrencyEn, legSpansDays, lineDay, type Price, VAT_RATE, vatByRate, storedQuoteEuros } from "@/lib/pricing/rates";
+import { bookingTotalEuros, formatCurrency, legSpansDays, lineDay, type Price, VAT_RATE, vatByRate, storedQuoteEuros } from "@/lib/pricing/rates";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { extraName, extrasLine, type ExtraNames } from "@/lib/pricing/extras";
 
@@ -200,10 +194,6 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
         ? (activeCpCharges.reduce((s, c) => s + c.amountCents, 0) / 100).toFixed(2)
         : null;
   const deleteBlocked = invoiceOpen || paidOnline;
-  // Who protects the guests: restricted like the security notes (28 Nov 2026)
-  const protectionCompanies = can(admin.role, admin.permissions, "approve")
-    ? await db.select({ id: schema.protectionCompanies.id, name: schema.protectionCompanies.name }).from(schema.protectionCompanies).orderBy(asc(schema.protectionCompanies.name))
-    : [];
   const phone = typeof r.phone === "string" ? r.phone : "";
   const email = typeof r.email === "string" ? r.email : "";
   const guestName = typeof r.name === "string" && r.name.trim() ? r.name : "—";
@@ -425,41 +415,6 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
                 cancelBack: d.admin.review.cancelBack,
               }}
             />
-            {can(admin.role, admin.permissions, "approve") ? (
-              <form action={saveSecurityNotes} className="mt-4 flex flex-col gap-2 border-t border-zinc-100 pt-4">
-                <p className="m-0 text-sm font-medium text-zinc-950">Close protection</p>
-                <label className="flex items-center gap-2 text-sm text-zinc-800">
-                  <input type="checkbox" name="closeProtection" defaultChecked={r.closeProtection} />
-                  This booking includes close protection
-                </label>
-                <p className="m-0 -mt-1 text-xs text-zinc-500">Stays on while a close protection charge is active.</p>
-                <label className="flex flex-col gap-1.5 text-sm text-zinc-800">
-                  Close protection company
-                  <select name="protectionCompanyId" defaultValue={r.protectionCompanyId ?? ""} className={`${field} h-10`}>
-                    <option value="">No company yet</option>
-                    {protectionCompanies.map((company) => (
-                      <option key={company.id} value={company.id}>{company.name}</option>
-                    ))}
-                  </select>
-                  <span className="text-xs text-zinc-500">
-                    {protectionCompanies.length === 0 ? "Add companies on the Add-ons page." : "Kept only while the booking has close protection."}
-                  </span>
-                </label>
-                <textarea name="securityNotes" rows={3} defaultValue={r.securityNotes ?? ""} placeholder="Security notes. Visible only to staff who can approve bookings." className={`${field} py-2`} />
-                <input type="hidden" name="id" value={r.id} />
-                <button className={`${btn.base} ${btn.secondary} ${btn.sm} self-start`}>Save close protection</button>
-              </form>
-            ) : null}
-            {can(admin.role, admin.permissions, "approve") ? (
-              <div className="mt-4 flex flex-col gap-2 border-t border-zinc-100 pt-4">
-                <p className="m-0 text-sm font-medium text-zinc-950">Close protection charge</p>
-                <Suspense fallback={<Skeleton className="h-24" />}>
-                  <CloseProtectionSection requestId={r.id} pickupAt={r.pickupAt} confirmed={r.status === "confirmed" || r.status === "completed"} initialCharges={cpCharges} />
-                </Suspense>
-              </div>
-            ) : r.closeProtection ? (
-              <p className="mt-4 border-t border-zinc-100 pt-4 text-sm text-zinc-600">Close protection is on this booking. The notes are limited to staff who can approve bookings.</p>
-            ) : null}
           </div>
         </AutoPricingGateway>
       </div>
@@ -690,56 +645,5 @@ function RateCardPrice({
         </div>
       )}
     </Card>
-  );
-}
-
-/** The close-protection charges of one booking (lib/admin/charges.ts), for the team's panel. */
-async function CloseProtectionSection({
-  requestId,
-  pickupAt,
-  confirmed,
-  initialCharges,
-}: {
-  requestId: string;
-  pickupAt: string | null;
-  confirmed: boolean;
-  initialCharges?: Awaited<ReturnType<typeof chargesFor>>;
-}) {
-  const charges = initialCharges ?? (await chargesFor(requestId));
-  const rideSoon = !pickupAt || daysBetween(amsterdamToday(), rideDay(pickupAt)) <= BALANCE_DAYS_BEFORE;
-  return (
-    <CloseProtectionCharges
-      requestId={requestId}
-      rideSoon={rideSoon}
-      confirmed={confirmed}
-      moneybird={moneybirdConfigured()}
-      charges={charges.map((charge) => {
-        const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
-        return {
-          id: charge.id,
-          description: charge.description,
-          net: formatCurrencyEn(netCents / 100),
-          vat: formatCurrencyEn(vatCents / 100),
-          vatRate: String(charge.vatBasisPoints / 100),
-          amount: formatCurrencyEn(charge.amountCents / 100),
-          billing: charge.billing,
-          status: charge.status,
-          accepted: Boolean(charge.acceptedAt),
-          invoiceNumber: charge.invoiceNumber,
-          invoiceState: charge.invoiceState,
-          invoiceUrl: (() => {
-            const direct = getInvoiceUrl({ url: charge.invoiceUrl });
-            if (direct) return direct;
-            if (charge.invoiceUrl?.startsWith("/api/mock/")) {
-              const mockId = new URL(charge.invoiceUrl, "https://moneybird.com").searchParams.get("id");
-              return getInvoiceUrl({ moneybirdId: mockId ?? "" });
-            }
-            return null;
-          })(),
-          paid: Boolean(charge.paidAt),
-          lastError: charge.lastError,
-        };
-      })}
-    />
   );
 }

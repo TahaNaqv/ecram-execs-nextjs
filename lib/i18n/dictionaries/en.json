@@ -1899,6 +1899,7 @@
       "rateCorporate": "Corporate {price}/hr, incl. 9% VAT",
       "labelImages": "Photographs",
       "imagesHint": "Up to 8 JPEG, PNG or WebP files, 4 MB each. The first photograph is the cover.",
+      "imageSpec": "For best results, upload a 16:9 landscape image (1344 × 756 px), PNG/JPG/WebP under 1 MB, with the vehicle centered and clear margins.",
       "photosChoose": "Choose photographs",
       "photosDrop": "Drop files here, or browse from this computer.",
       "deleteTitle": "Remove this vehicle?",

@@ -42,9 +42,17 @@ const bodyOf = (req: IncomingMessage) =>
     req.on("end", () => resolve(data));
   });
 const money = (cents: number) => (cents / 100).toFixed(2);
-export const centsOfDetails = (details: Detail[]) => details.reduce((sum, d) => sum + Math.round(Number(d.price) * 100) * Number(d.amount), 0);
+const taxBasisPoints = (id: string) => (id.endsWith("009") ? 900 : id.endsWith("021") ? 2100 : 0);
+/** Line price times quantity. When prices are excl. VAT, Moneybird's inclusive total adds that line's tax. */
+export const centsOfDetails = (details: Detail[], pricesAreInclTax = true) =>
+  details.reduce((sum, d) => {
+    const net = Math.round(Number(d.price) * 100) * Number(d.amount);
+    if (pricesAreInclTax || !Number.isFinite(net)) return sum + net;
+    const sign = net < 0 ? -1 : 1;
+    return sum + net + sign * Math.round((Math.abs(net) * taxBasisPoints(d.tax_rate_id)) / 10_000);
+  }, 0);
 const recount = (inv: Invoice) => {
-  const total = centsOfDetails(inv.details);
+  const total = centsOfDetails(inv.details, inv.prices_are_incl_tax);
   inv.total_price_incl_tax = money(total);
   if (inv.state === "draft") inv.total_unpaid = money(total);
 };

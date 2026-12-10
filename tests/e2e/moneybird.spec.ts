@@ -3,7 +3,7 @@ import en from "../../lib/i18n/dictionaries/en.json";
 import { guestKey } from "../../lib/quotes/guest-link";
 import { newEmail, seedContact, sql } from "./corporate-helpers";
 import { fillAdminLogin } from "./helpers";
-import { calls, centsOfDetails, contacts, invoices, startFakeMoneybird } from "./fake-moneybird";
+import { calls, contacts, invoices, startFakeMoneybird } from "./fake-moneybird";
 
 /**
  * Approved bookings become Moneybird invoices (lib/moneybird), checked against a stand-in for Moneybird's API that this
@@ -131,17 +131,17 @@ test("approving a website booking makes, checks and emails its Moneybird invoice
 
   const inv = invoices.get(row.moneybird_id!)!;
   expect(inv.reference).toBe(booking.reference);
-  expect(inv.prices_are_incl_tax).toBe(true);
+  expect(inv.prices_are_incl_tax).toBe(false);
   expect(inv.delivery).toBe("Email");
   expect(inv.email_address).toBe(booking.email);
-  // Each line is its part plus its own VAT, at its own rate, on the right ledger account
+  // Each line is its excl-VAT amount. Moneybird adds 9% on the ride and flowers, and 21% on the other lines.
   expect(inv.details.map((d) => [d.price, d.tax_rate_id, d.ledger_account_id])).toEqual([
-    ["207.10", "900000000000000009", "L-RIDES"],
-    ["94.38", "900000000000000021", "L-EXTRAS"],
-    ["50.82", "900000000000000021", "L-EXTRAS"],
-    ["71.94", "900000000000000009", "L-EXTRAS"],
-    ["18.15", "900000000000000021", "L-EXTRAS"],
-    ["15.13", "900000000000000021", "L-EXTRAS"],
+    ["190.00", "900000000000000009", "L-RIDES"],
+    ["78.00", "900000000000000021", "L-EXTRAS"],
+    ["42.00", "900000000000000021", "L-EXTRAS"],
+    ["66.00", "900000000000000009", "L-EXTRAS"],
+    ["15.00", "900000000000000021", "L-EXTRAS"],
+    ["12.50", "900000000000000021", "L-EXTRAS"],
   ]);
   expect(inv.details[0].description).toContain(booking.reference);
   expect(inv.details[0].description).toContain("Audi E-Tron GT");
@@ -230,7 +230,7 @@ test("cancelling waits for the team's choice, then credits all but the cancellat
   expect(calls.some((c) => c.path === `sales_invoices/${credit.moneybird_id}/register_payment_creditinvoice.json`)).toBe(true);
   // The credit's VAT follows what is given back: each rate's share less its part of the fee
   const cr = invoices.get(credit.moneybird_id!)!;
-  expect(centsOfDetails(cr.details)).toBe(-40752);
+  expect(Math.round(Number(cr.total_price_incl_tax) * 100)).toBe(-40752);
   expect(new Set(cr.details.map((d) => d.tax_rate_id))).toEqual(new Set(["900000000000000009", "900000000000000021"]));
   await admin.reload();
   await expect(admin.getByText(`Credit invoice ${credit.number}`, { exact: true })).toBeVisible();

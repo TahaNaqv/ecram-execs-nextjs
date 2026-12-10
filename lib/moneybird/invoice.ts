@@ -7,19 +7,57 @@ import { closeProtectionHoursLabel, isCloseProtectionTier } from "@/lib/pricing/
 import { bookingTotalEuros, centsOf, SERVICE_FEE_VAT_RATE, VAT_RATE, type Price } from "@/lib/pricing/rates";
 import { serviceLabel } from "@/lib/quotes/constants";
 import { vatOf } from "@/lib/admin/financials-vat";
+import { vatSplit } from "@/lib/payments/charges";
 import { INVOICE_WORDS } from "./words";
 
 /**
  * What a booking's Moneybird invoice says. Pure, so it is tested on its own (no database, no network).
  *
- * The lines carry prices *including* VAT (`prices_are_incl_tax`), so they add up to the very cents the customer agreed to.
- * The rate card stores each part before VAT with its own VAT (rides and flowers at 9%, the service fee and the other add-ons
- * at 21%), so every line is that part plus its own VAT. Moneybird then works the VAT out of each rate's total, which can
- * differ from our receipt by a cent at most; the total cannot.
+ * Each line's `cents` is the amount **excluding** VAT. Moneybird is told `prices_are_incl_tax: false` and adds 9% or 21%
+ * itself, so the invoice's subtotal, VAT and total match the admin receipt to the cent. Rides and flowers are 9%; the
+ * service fee, close protection and the other add-ons are 21%.
  */
 
 export type Rate = "low" | "high";
+/** `cents` is the unit price excluding VAT. `rate` is the VAT Moneybird adds on top. */
 export type InvoiceLine = { description: string; cents: number; rate: Rate; ledger: "rides" | "extras" };
+
+const vatRateOf = (rate: Rate) => (rate === "low" ? VAT_RATE : SERVICE_FEE_VAT_RATE);
+
+/** VAT-inclusive cents Moneybird will show for one excl-VAT line. */
+export function lineGrossCents(cents: number, rate: Rate): number {
+  const net = Math.round(cents);
+  const sign = net < 0 ? -1 : 1;
+  return net + sign * Math.round(Math.abs(net) * vatRateOf(rate));
+}
+
+export function invoiceGrossCents(lines: readonly InvoiceLine[]): number {
+  return lines.reduce((sum, line) => sum + lineGrossCents(line.cents, line.rate), 0);
+}
+
+/** Net cents whose VAT-inclusive total is `gross`, for the given rate. */
+export function netFromInclusive(gross: number, rate: Rate): number {
+  const target = Math.round(gross);
+  if (target <= 0) return 0;
+  const approx = Math.round(target / (1 + vatRateOf(rate)));
+  for (let n = Math.max(0, approx - 5); n <= approx + 5; n++) {
+    if (lineGrossCents(n, rate) === target) return n;
+  }
+  return approx;
+}
+
+function fitGross(lines: InvoiceLine[], target: number): InvoiceLine[] {
+  const live = lines.filter((line) => line.cents > 0);
+  if (live.length === 0 || invoiceGrossCents(live) === target) return live;
+  const last = live[live.length - 1];
+  for (let delta = -8; delta <= 8; delta++) {
+    const cents = last.cents + delta;
+    if (cents <= 0) continue;
+    const trial = live.slice(0, -1).concat({ ...last, cents });
+    if (invoiceGrossCents(trial) === target) return trial;
+  }
+  return live;
+}
 
 export type InvoiceBooking = {
   reference: string;
@@ -37,7 +75,7 @@ export type InvoiceBooking = {
   priceEstimate: Price | null;
   /**
    * Charges added after booking that joined its total (close protection, lib/payments/charges.ts "balance"): each its own
-   * line at its own VAT, VAT-inclusive cents. The rest of the amount is invoiced as before.
+   * line at its own VAT. `cents` here is the VAT-inclusive amount stored on the charge; the invoice line is sent excl. VAT.
    */
   charges?: { description: string; cents: number; vatBasisPoints: number }[];
 };
@@ -80,11 +118,10 @@ function snapshotLines(p: Price, r: InvoiceBooking, labels: InvoiceLabels): Invo
     (sum, leg) => sum + (Array.isArray(leg?.km?.lines) ? leg.km.lines : []).reduce((n, line) => n + (centsOf(line?.amount) ?? 0), 0),
     0,
   );
-  // The rides' VAT was worked out on all of them together: the kilometres take their share, the rest stays with the hours
-  const kmGross = kmNet > 0 ? kmNet + Math.round(kmNet * VAT_RATE) : 0;
-  const ridesGross = rides + ridesVat - kmGross;
-  const lines: InvoiceLine[] = [{ description: rideSummary(r, labels), cents: ridesGross, rate: "low", ledger: "rides" }];
-  if (kmGross > 0) lines.push({ description: `${r.reference} · ${words.km}`, cents: kmGross, rate: "low", ledger: "rides" });
+  const rideNet = rides - kmNet;
+  const lines: InvoiceLine[] = [];
+  if (rideNet > 0) lines.push({ description: rideSummary(r, labels), cents: rideNet, rate: "low", ledger: "rides" });
+  if (kmNet > 0) lines.push({ description: `${r.reference} · ${words.km}`, cents: kmNet, rate: "low", ledger: "rides" });
   for (const line of Array.isArray(p.extras) ? p.extras : []) {
     const amount = centsOf(line?.amount);
     const vat = centsOf(line?.vat);
@@ -99,12 +136,15 @@ function snapshotLines(p: Price, r: InvoiceBooking, labels: InvoiceLabels): Invo
         ? baseDesc
         : `${baseDesc} (${cpHours})`
       : baseDesc;
-    lines.push({ description, cents: amount + vat, rate, ledger: "extras" });
+    if (amount > 0) lines.push({ description, cents: amount, rate, ledger: "extras" });
   }
-  // A price stored before 4 Nov 2026 has no VAT on the fee; its total did not include any either, so the sum still holds
-  lines.push({ description: words.fee, cents: fee + (centsOf(p.feeVat) ?? 0), rate: "high", ledger: "extras" });
+  // A price stored before 4 Nov 2026 has no VAT on the fee; its total did not include any either
+  if (fee > 0) lines.push({ description: words.fee, cents: fee, rate: "high", ledger: "extras" });
   if (lines.some((line) => line.cents < 0)) return null;
-  return lines.reduce((sum, line) => sum + line.cents, 0) === total ? lines.filter((line) => line.cents > 0) : null;
+  // Moneybird adds VAT per line. That has to land on the same inclusive total the receipt shows.
+  const storedVat = ridesVat + (centsOf(p.feeVat) ?? 0) + (Array.isArray(p.extras) ? p.extras : []).reduce((sum, line) => sum + (centsOf(line?.vat) ?? 0), 0);
+  if (rides + storedVat + fee + (Array.isArray(p.extras) ? p.extras : []).reduce((sum, line) => sum + (centsOf(line?.amount) ?? 0), 0) !== total) return null;
+  return invoiceGrossCents(lines) === total ? lines : null;
 }
 
 /**
@@ -116,32 +156,40 @@ export function invoiceLines(r: InvoiceBooking, labels: InvoiceLabels, cents: nu
   const charges = (r.charges ?? []).filter((charge) => charge.cents > 0 && (charge.vatBasisPoints === 2100 || charge.vatBasisPoints === 900));
   const chargeCents = charges.reduce((sum, charge) => sum + charge.cents, 0);
   if (chargeCents > 0 && cents >= chargeCents) {
-    const mappedCharges = charges.map((charge) => ({
-      description: `${r.reference} · ${charge.description}`,
-      cents: charge.cents,
-      rate: (charge.vatBasisPoints === 900 ? "low" : "high") as Rate,
-      ledger: "extras" as const,
-    }));
-    if (cents === chargeCents) return mappedCharges;
-    return [
-      ...invoiceLines({ ...r, charges: undefined }, labels, cents - chargeCents),
-      ...mappedCharges,
-    ];
+    const mappedCharges = charges.map((charge) => {
+      const rate: Rate = charge.vatBasisPoints === 900 ? "low" : "high";
+      return {
+        description: `${r.reference} · ${charge.description}`,
+        cents: vatSplit(charge.cents, charge.vatBasisPoints).netCents,
+        rate,
+        ledger: "extras" as const,
+      };
+    });
+    if (cents === chargeCents) return fitGross(mappedCharges, cents);
+    return fitGross(
+      [...invoiceLines({ ...r, charges: undefined }, labels, cents - chargeCents), ...mappedCharges],
+      cents,
+    );
   }
   const words = INVOICE_WORDS[r.locale];
   const p = r.priceEstimate;
   const exact = p ? snapshotLines(p, r, labels) : null;
-  if (exact && exact.reduce((sum, line) => sum + line.cents, 0) === cents) return exact;
+  if (exact && invoiceGrossCents(exact) === cents) return exact;
   const summary = rideSummary(r, labels);
   if (exact) {
-    const low = exact.filter((line) => line.rate === "low").reduce((sum, line) => sum + line.cents, 0);
-    const all = exact.reduce((sum, line) => sum + line.cents, 0);
+    const low = exact.filter((line) => line.rate === "low").reduce((sum, line) => sum + lineGrossCents(line.cents, line.rate), 0);
+    const all = invoiceGrossCents(exact);
     const lowShare = all > 0 ? Math.round((cents * low) / all) : cents;
     const highShare = cents - lowShare;
-    return [
-      { description: `${summary} · ${words.agreed}`, cents: lowShare, rate: "low" as const, ledger: "rides" as const },
-      ...(highShare > 0 ? [{ description: words.feeAndExtras, cents: highShare, rate: "high" as const, ledger: "extras" as const }] : []),
-    ].filter((line) => line.cents > 0);
+    return fitGross(
+      [
+        { description: `${summary} · ${words.agreed}`, cents: netFromInclusive(lowShare, "low"), rate: "low" as const, ledger: "rides" as const },
+        ...(highShare > 0
+          ? [{ description: words.feeAndExtras, cents: netFromInclusive(highShare, "high"), rate: "high" as const, ledger: "extras" as const }]
+          : []),
+      ],
+      cents,
+    );
   }
   if (p) {
     // A snapshot whose lines do not add up (stored before a field existed): its VAT by rate still says how much of the
@@ -149,12 +197,15 @@ export function invoiceLines(r: InvoiceBooking, labels: InvoiceLabels, cents: nu
     const vat = vatOf(cents / 100, p);
     const lowShare = Math.max(0, Math.min(cents, Math.round(((vat.low * 100) / VAT_RATE) * (1 + VAT_RATE))));
     const highShare = cents - lowShare;
-    return [
-      { description: `${summary} · ${words.agreed}`, cents: lowShare, rate: "low" as const, ledger: "rides" as const },
-      { description: words.feeAndExtras, cents: highShare, rate: "high" as const, ledger: "extras" as const },
-    ].filter((line) => line.cents > 0);
+    return fitGross(
+      [
+        { description: `${summary} · ${words.agreed}`, cents: netFromInclusive(lowShare, "low"), rate: "low" as const, ledger: "rides" as const },
+        { description: words.feeAndExtras, cents: netFromInclusive(highShare, "high"), rate: "high" as const, ledger: "extras" as const },
+      ],
+      cents,
+    );
   }
-  return [{ description: summary, cents, rate: "low", ledger: "rides" }];
+  return fitGross([{ description: summary, cents: netFromInclusive(cents, "low"), rate: "low", ledger: "rides" }], cents);
 }
 
 /**

@@ -38,6 +38,13 @@ type NewPhotoItem = {
 const MAX_PHOTOS = 8;
 const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
 const ALLOWED_PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const EMPTY_IMAGES: string[] = [];
+
+function photoFileAllowed(file: File) {
+  if (ALLOWED_PHOTO_TYPES.has(file.type)) return true;
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return file.type === "" && (ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "webp");
+}
 
 function pdfRatePlaceholders(template: ModelTemplate | null | undefined) {
   const key = template?.key ?? "hongqi_e_hs9";
@@ -109,12 +116,14 @@ const solidButton =
 function PhotographField({
   label,
   hint,
+  spec,
   choose,
   drop,
   existing,
 }: {
   label: string;
   hint: string;
+  spec: string;
   choose: string;
   drop: string;
   existing: string[];
@@ -129,16 +138,25 @@ function PhotographField({
   const [brokenUrls, setBrokenUrls] = useState<Set<string>>(() => new Set());
   const [photoNotice, setPhotoNotice] = useState<string | null>(null);
   const [over, setOver] = useState(false);
+  const existingKey = existing.join("\u0000");
+  const existingRef = useRef(existing);
+  existingRef.current = existing;
+  const savedKey = useRef<string | null>(null);
 
+  // Reset only when the vehicle's saved photos actually change. A new [] on each parent render must not drop the selection.
   useEffect(() => {
-    setKeptExisting(existing.slice(0, MAX_PHOTOS).map((url) => ({ url })));
+    const first = savedKey.current === null;
+    if (savedKey.current === existingKey) return;
+    savedKey.current = existingKey;
+    setKeptExisting(existingRef.current.slice(0, MAX_PHOTOS).map((url) => ({ url })));
+    if (first) return;
     setNewItems((prev) => {
       prev.forEach((item) => URL.revokeObjectURL(item.previewUrl));
       return [];
     });
     setBrokenUrls(new Set());
     setPhotoNotice(null);
-  }, [existing]);
+  }, [existingKey]);
 
   const newItemsRef = useRef<NewPhotoItem[]>([]);
   newItemsRef.current = newItems;
@@ -154,7 +172,11 @@ function PhotographField({
     };
   }, []);
 
+  const ignoreInputChange = useRef(false);
+
   useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
     const transfer = new DataTransfer();
     for (const slot of keptExisting) {
       if (slot.replacementFile) transfer.items.add(slot.replacementFile);
@@ -162,19 +184,23 @@ function PhotographField({
     for (const item of newItems) {
       transfer.items.add(item.file);
     }
-    if (inputRef.current) {
-      inputRef.current.files = transfer.files;
-    }
+    ignoreInputChange.current = true;
+    input.files = transfer.files;
+    queueMicrotask(() => {
+      ignoreInputChange.current = false;
+    });
   }, [keptExisting, newItems]);
 
   const validateAndFilterFiles = (list: FileList | File[] | null, slotsAvailable: number) => {
-    const rawFiles = Array.from(list ?? []).filter((file) => file.size > 0);
+    const incoming = Array.from(list ?? []);
+    const rawFiles = incoming.filter((file) => file.size > 0);
     const valid: File[] = [];
     let rejectedType = false;
     let rejectedSize = false;
+    let rejectedEmpty = incoming.length > 0 && rawFiles.length === 0;
 
     for (const file of rawFiles) {
-      if (!ALLOWED_PHOTO_TYPES.has(file.type)) {
+      if (!photoFileAllowed(file)) {
         rejectedType = true;
         continue;
       }
@@ -187,21 +213,22 @@ function PhotographField({
 
     const capped = valid.slice(0, Math.max(0, slotsAvailable));
     const truncatedByCount = valid.length > capped.length;
-
-    if (rejectedType) {
-      setPhotoNotice("Only JPEG, PNG, and WebP images are supported.");
-    } else if (rejectedSize) {
-      setPhotoNotice("Each photograph must be 4 MB or smaller.");
-    } else if (truncatedByCount) {
-      setPhotoNotice(`Maximum of ${MAX_PHOTOS} photographs allowed per vehicle.`);
-    } else {
-      setPhotoNotice(null);
-    }
+    const notices: string[] = [];
+    if (rejectedType) notices.push("Only JPEG, PNG, and WebP images are supported.");
+    if (rejectedSize) notices.push("Each photograph must be 4 MB or smaller.");
+    if (rejectedEmpty) notices.push("Those files could not be read. Choose JPEG, PNG, or WebP images.");
+    if (truncatedByCount) notices.push(`Maximum of ${MAX_PHOTOS} photographs allowed per vehicle.`);
+    setPhotoNotice(notices.length > 0 ? notices.join(" ") : null);
 
     return capped;
   };
 
-  const addMultipleFiles = (list: FileList | null) => {
+  const readPickedFiles = (list: FileList | null) => {
+    const picked = Array.from(list ?? []);
+    return picked;
+  };
+
+  const addMultipleFiles = (list: FileList | File[] | null) => {
     const currentTotal = keptExisting.length + newItems.length;
     const slotsLeft = MAX_PHOTOS - currentTotal;
     if (slotsLeft <= 0) {
@@ -221,7 +248,7 @@ function PhotographField({
     setNewItems((prev) => [...prev, ...additions]);
   };
 
-  const handleReplaceFile = (fileList: FileList | null) => {
+  const handleReplaceFile = (fileList: FileList | File[] | null) => {
     const idx = replacingIndex;
     setReplacingIndex(null);
     if (idx == null || idx < 0 || idx >= keptExisting.length) return;
@@ -304,8 +331,10 @@ function PhotographField({
           multiple
           className="sr-only"
           onChange={(event) => {
-            addMultipleFiles(event.target.files);
+            const picked = readPickedFiles(event.target.files);
             event.currentTarget.value = "";
+            if (ignoreInputChange.current) return;
+            addMultipleFiles(picked);
           }}
         />
         <input
@@ -314,8 +343,9 @@ function PhotographField({
           accept="image/jpeg,image/png,image/webp"
           className="sr-only"
           onChange={(event) => {
-            handleReplaceFile(event.target.files);
+            const picked = readPickedFiles(event.target.files);
             event.currentTarget.value = "";
+            handleReplaceFile(picked);
           }}
         />
 
@@ -341,8 +371,13 @@ function PhotographField({
         </button>
       </div>
 
-      <p className="m-0 mt-2 text-[12px] leading-5 text-zinc-500">{hint}</p>
-      {photoNotice ? <p className="m-0 mt-1 text-[12px] font-medium text-amber-700">{photoNotice}</p> : null}
+      <p className="m-0 mt-2 text-[12px] leading-5 text-zinc-500">{spec}</p>
+      <p className="m-0 mt-1 text-[12px] leading-5 text-zinc-500">{hint}</p>
+      {photoNotice ? (
+        <p role="alert" className="m-0 mt-1 text-[12px] font-medium text-amber-700">
+          {photoNotice}
+        </p>
+      ) : null}
 
       {(keptExisting.length > 0 || newItems.length > 0) && (
         <div className="mt-3 flex gap-2.5 overflow-x-auto pb-1">
@@ -1256,7 +1291,7 @@ export function FleetComplianceSentinel({
             <h3 className="text-base font-semibold text-zinc-950 mb-4">{editor ? copy.editTitle : copy.registerTitle}</h3>
             <form
               ref={formRef}
-              key={editor?.id ?? `new:${draftModelKey}`}
+              key={editor?.id ?? "new"}
               onSubmit={(e) => {
                 e.preventDefault();
                 const data = new FormData(e.currentTarget);
@@ -1606,9 +1641,10 @@ export function FleetComplianceSentinel({
               <PhotographField
                 label={copy.labelImages}
                 hint={copy.imagesHint}
+                spec={copy.imageSpec}
                 choose={copy.photosChoose}
                 drop={copy.photosDrop}
-                existing={editor?.images ?? []}
+                existing={editor?.images ?? EMPTY_IMAGES}
               />
               {formError ? <p className="m-0 text-[12px] text-rose-700">{formError}</p> : null}
               <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-4">

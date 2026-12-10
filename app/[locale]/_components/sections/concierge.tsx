@@ -17,6 +17,10 @@ export async function Concierge() {
     rateWeekday: b.rateWeekday, rateSaturday: b.rateSaturday, rateSunday: b.rateSunday,
     extrasPrice: b.extrasPrice, extrasAdd: b.extrasAdd, extrasAdded: b.extrasAdded, extrasFewer: b.extrasFewer, extrasMore: b.extrasMore,
     extrasSelection: b.extrasSelection, extrasContinue: b.extrasContinue, extrasSkip: b.extrasSkip,
+    closeProtection: d.addOns.closeProtectionTitle,
+    closeProtectionManual: b.closeProtectionManualNote,
+    company: locale === "nl" ? "Bedrijf" : "Company",
+    kvk: locale === "nl" ? "KVK-nummer" : "KVK / CoC number",
   };
   return (
     <section className="border-b border-b-ink-850" id="concierge">

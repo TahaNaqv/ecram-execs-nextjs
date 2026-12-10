@@ -81,7 +81,7 @@ type Props = {
 export function ConciergeLocationPicker({ picker, locale = "en", onSelect }: Props) {
   const inputId = useId();
   const [value, setValue] = useState(picker.query ?? "");
-  const [results, setResults] = useState<LocationSuggestion[]>(QUICK_LOCATIONS.slice(0, 3));
+  const [results, setResults] = useState<LocationSuggestion[]>([]);
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -92,8 +92,9 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect }: Pro
 
   useEffect(() => {
     const q = value.trim();
-    if (!q) {
-      setResults(QUICK_LOCATIONS.slice(0, 3));
+    if (q.length < 2) {
+      setResults([]);
+      setLoading(false);
       return;
     }
 
@@ -189,6 +190,7 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect }: Pro
         </div>
       </form>
 
+      {(loading || results.length > 0) && (
       <div className="divide-y divide-slate-800/80 overflow-hidden rounded-2xl border border-slate-700/80 bg-[#051029] p-1.5 shadow-2xl">
         {loading ? (
           <div className="px-4 py-3 text-xs text-slate-400">
@@ -213,6 +215,7 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect }: Pro
           ))
         )}
       </div>
+      )}
     </div>
   );
 }
