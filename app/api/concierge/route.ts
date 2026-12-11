@@ -1845,7 +1845,7 @@ import {
   unavailableVehicleKeys,
   type Draft,
 } from "@/lib/concierge/booking";
-import { absorbBusinessDetails, absorbParty, mergeServiceMode, readWallClock } from "@/lib/concierge/details";
+import { absorbBusinessDetails, absorbParty, mergeServiceMode, readOccasion, readWallClock } from "@/lib/concierge/details";
 import {
   BOOKING_TOOL,
   SHOW_CARS_TOOL,
@@ -2008,11 +2008,16 @@ function absorbOccasionAndContact(draft: Draft, message: string, history: Turn[]
     delete next.name;
   }
 
-  if (!next.purpose) {
-    if (/\b(business|corporate|company|work|zakelijk|bedrijf)\b/i.test(message)) {
-      next.purpose = "business";
-    } else if (/\b(private|personal|leisure|holiday|vacation|prive|privé|persoonlijk)\b/i.test(message)) {
-      next.purpose = "private";
+  const occasion = readOccasion(message);
+  if (occasion) next.purpose = occasion;
+  else if (!next.purpose) {
+    for (const turn of [...history].reverse()) {
+      if (turn.role !== "user") continue;
+      const earlier = readOccasion(turn.content);
+      if (earlier) {
+        next.purpose = earlier;
+        break;
+      }
     }
   }
 

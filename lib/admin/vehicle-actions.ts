@@ -62,9 +62,20 @@ function slug(value: string) {
 function missingColumnName(error: unknown, depth = 0): string | null {
   if (!error || typeof error !== "object" || depth > 5) return null;
   const e = error as { message?: string; cause?: unknown };
-  const match = typeof e.message === "string" ? /column "([^"]+)" does not exist/i.exec(e.message) : null;
+  const match = typeof e.message === "string"
+    ? /column "([^"]+)"(?: of relation "[^"]+")? does not exist/i.exec(e.message)
+    : null;
   if (match) return match[1];
   return missingColumnName(e.cause, depth + 1);
+}
+
+function constraintName(error: unknown, depth = 0): string | null {
+  if (!error || typeof error !== "object" || depth > 5) return null;
+  const e = error as { code?: string; constraint?: string; message?: string; cause?: unknown };
+  if (typeof e.constraint === "string" && e.constraint) return e.constraint;
+  const match = typeof e.message === "string" ? /constraint "([^"]+)"/i.exec(e.message) : null;
+  if (e.code === "23514" && match) return match[1];
+  return constraintName(e.cause, depth + 1);
 }
 
 function isNotNullViolation(error: unknown, depth = 0): boolean {
@@ -204,7 +215,10 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
         .limit(1);
       before = row;
     } catch (error) {
-      if (!isMissingColumnError(error)) throw error;
+      if (!isMissingColumnError(error)) {
+        console.error("Error reading the vehicle before save:", error);
+        return { ok: false, error: "save" };
+      }
       const [row] = await db
         .select({
           apkExpiry: vehicles.apkExpiry,
@@ -321,9 +335,11 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
 
   try {
     let row: Partial<typeof catalog> & Pick<typeof catalog, "name"> = catalog;
+    let wrote = false;
     for (let attempt = 0; attempt < 6; attempt++) {
       try {
         await writeVehicleRow(row);
+        wrote = true;
         break;
       } catch (error) {
         const missing = missingColumnName(error);
@@ -362,9 +378,43 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
           row = rest;
           continue;
         }
-        throw error;
+        if (isMissingColumnError(error)) {
+          if ("includedKmPerHour" in row || "corporateRatePerKm" in row || "publicRatePerKm" in row) {
+            const { includedKmPerHour: _km, corporateRatePerKm: _corp, publicRatePerKm: _pub, ...rest } = row;
+            row = rest;
+            continue;
+          }
+          if (
+            "electricRange" in row ||
+            "minBookingHours" in row ||
+            "maxBookingHours" in row ||
+            "luxuryFeatures" in row ||
+            "luggageDescription" in row
+          ) {
+            const {
+              electricRange: _rangeText,
+              minBookingHours: _minHours,
+              maxBookingHours: _maxHours,
+              luxuryFeatures: _luxury,
+              luggageDescription: _luggageText,
+              ...rest
+            } = row;
+            row = rest;
+            continue;
+          }
+          if ("amenities" in row) {
+            const { amenities: _amenities, ...rest } = row;
+            row = rest;
+            continue;
+          }
+        }
+        const checkName = constraintName(error);
+        if (checkName === "vehicles_booking_hours") return { ok: false, error: "hours" };
+        console.error("Error saving vehicle:", error);
+        return { ok: false, error: "save" };
       }
     }
+    if (!wrote) return { ok: false, error: "save" };
 
     const rateTargetKey = trailer ? "trailer" : (normalizeVehicleKey(modelKey ?? id) ?? id);
     const overrides = await readStoredRateOverrides();

@@ -140,6 +140,50 @@ export function readWallClock(message: string): string | undefined {
   return `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}`;
 }
 
+const BUSINESS_WORD = /^(?:business|corporate|company|work|zakelijk|bedrijf|biz)$/;
+const PRIVATE_WORD = /^(?:private|personal|leisure|holiday|vacation|prive|persoonlijk)$/;
+
+function occasionDistance(a: string, b: string): number {
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(0));
+  for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+function businessToken(word: string): boolean {
+  if (BUSINESS_WORD.test(word)) return true;
+  if (word.length < 6 || word.length > 12) return false;
+  return occasionDistance(word, "business") === 1 || occasionDistance(word, "zakelijk") === 1;
+}
+
+/** "business", including misspellings such as "bussiness" and "busines", plus "biz" and "corporate". */
+export function readOccasion(message: string): "business" | "private" | undefined {
+  const words = message
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+  let business = false;
+  let privateTrip = false;
+  for (const word of words) {
+    if (businessToken(word)) business = true;
+    else if (PRIVATE_WORD.test(word)) privateTrip = true;
+  }
+  if (business) return "business";
+  if (privateTrip) return "private";
+  return undefined;
+}
+
 /** An 8-digit KVK / CoC number, alone or labelled ("kvk number: 87826491"). */
 export function readKvk(message: string): string | undefined {
   const labelled = message.match(
@@ -164,6 +208,13 @@ export function readCompanyName(message: string): string | undefined {
   if (/^(?:none|no|nee|geen|yes|ja|private|business|zakelijk|ok|okay)$/i.test(text)) return undefined;
   if (/\b(?:passenger|suitcase|koffer|bagage|pick-?up|ophalen|phone|telefoon)\b/i.test(text)) return undefined;
   if (!/[A-Za-zÀ-ÿ]/.test(text)) return undefined;
+  const withoutNumbers = text.replace(/\b\d{6,15}\b/g, " ");
+  if (readOccasion(withoutNumbers)) {
+    const rest = withoutNumbers
+      .split(/[^A-Za-zÀ-ÿ]+/)
+      .filter((word) => word && !businessToken(word.toLowerCase()) && !PRIVATE_WORD.test(word.toLowerCase()));
+    if (rest.length === 0) return undefined;
+  }
   return text;
 }
 
