@@ -337,6 +337,13 @@ export function assess(
   if (draft.passengerPhone && !draft.passengerName) missing.push("passengerName");
   if (!draft.vehicle) missing.push("vehicle");
   if (missing.length === 0 && draft.extras === undefined) missing.push("extras");
+  // A business trip cannot be confirmed until the company and its 8-digit KVK / CoC are stored.
+  // An unset occasion is not treated as business here.
+  if (draft.purpose === "business") {
+    if (!draft.company?.trim()) missing.push("company");
+    const kvkDigits = String(draft.kvk ?? "").replace(/\D/g, "");
+    if (kvkDigits.length !== 8) missing.push("kvk");
+  }
 
   const trip = tripOf(draft);
   const phone = draft.phone ? splitPhone(draft.phone) : null;

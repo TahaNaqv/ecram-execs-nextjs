@@ -1858,6 +1858,7 @@ import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates
 import { hourlyDurations } from "@/lib/quotes/constants";
 import { bookingByChat, fleetNames, siteGuide } from "@/lib/concierge/guide";
 import { comingSoon, liveRateOverrides } from "@/lib/fleet/catalog";
+import { fuzzyBookingIntent } from "@/lib/concierge/intent";
 import { bestMatch } from "@/lib/concierge/match";
 import { recordTurn, SESSION_ID } from "@/lib/concierge/store";
 import type { ConciergeMessageMeta } from "@/lib/db/schema";
@@ -2407,6 +2408,10 @@ function stepForDraft(draft: Draft, assessedReady: boolean): BookingStepName {
   if (!draft.vehicle) return "car";
   if (draft.extras === undefined) return "extras";
   if (!draft.purpose || !draft.name || !draft.email || !draft.phone) return "details";
+  if (draft.purpose === "business") {
+    const kvkDigits = String(draft.kvk ?? "").replace(/\D/g, "");
+    if (!draft.company?.trim() || kvkDigits.length !== 8) return "details";
+  }
   return "review";
 }
 
@@ -3060,6 +3065,8 @@ export async function POST(req: Request) {
         passengerName: dict.quoteForm.labelName,
         vehicle: dict.quoteForm.labelVehicle,
         extras: dict.booking.stepExtras,
+        company: locale === "nl" ? "Bedrijf" : "Company",
+        kvk: locale === "nl" ? "KVK-nummer" : "KVK / CoC number",
       };
 
       return {
@@ -3193,6 +3200,41 @@ export async function POST(req: Request) {
           ? `Hallo ${first}, dank u. Ik heb uw naam en e-mailadres (${String(incoming.email)}) genoteerd. Waarmee kan ik u helpen?`
           : `Hi ${first}, thank you. I have noted your name and email (${String(incoming.email)}). What can I help you with?`;
       return finish({ reply: greeting, handoff: false, draft: incoming }, {}, incoming);
+    }
+
+    // A mistyped booking ("bookn a ride") must not fall through to the how-to-book FAQ.
+    if (!journeyDraft(incoming)) {
+      const fuzzy = fuzzyBookingIntent(message);
+      if (fuzzy === "maybe") {
+        return finish(
+          {
+            reply: locale === "nl" ? "Bedoelt u een rit te boeken?" : "Did you mean to book a ride?",
+            handoff: false,
+            draft: incoming,
+          },
+          {},
+          incoming,
+        );
+      }
+      if (fuzzy === "book") {
+        let text =
+          locale === "nl"
+            ? "Wilt u een enkele reis, of een chauffeur per uur?"
+            : "Would you like a one-way transfer, or a chauffeur by the hour?";
+        try {
+          const turn = flowTurn(incoming, {
+            locale,
+            minHours,
+            lastAssistant: previousAssistant,
+            recName: null,
+            addOnLine: "",
+          });
+          if (turn?.text) text = turn.text;
+        } catch {
+          // the plain service-type question above still starts the booking
+        }
+        return finish({ reply: text, handoff: false, draft: incoming, step: "journey", steps: FLOW_STEPS }, {}, incoming);
+      }
     }
 
     if (!apiKey) {
