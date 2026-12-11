@@ -7,9 +7,8 @@ const routeEstimates = new Map<string, { meters: number; seconds: number }>();
 import {
   FLEET,
   MAX_GALLERY_IMAGES,
-  normalizeVehicleKey,
   fitConvoy,
-  suggestVehicle,
+  recommendBookingVehicle,
   vehicleByKey,
   type ConvoyPlan,
   type FleetVehicle,
@@ -758,7 +757,16 @@ export function ReviewStep({
   const mix = previewCars(trip, vehicles);
   const advised =
     trip.vehicle === "advise" && picks.length === 0
-      ? suggestVehicle(FLEET.filter((car) => vehicles.some((offer) => (normalizeVehicleKey(offer.key) ?? offer.key) === car.key)), { pax: trip.pax, bags: trip.bags })
+      ? recommendBookingVehicle(
+          vehicles.map((offer) => ({ key: offer.key, seats: offer.seats })),
+          {
+            pax: trip.pax,
+            bags: trip.bags,
+            small: trip.small,
+            mode: trip.mode === "hourly" ? "hourly" : "oneway",
+            hours: trip.mode === "hourly" && trip.hours !== "" ? trip.hours : undefined,
+          },
+        )
       : undefined;
   const lead = picks.length > 0 ? vehicleByKey(picks[0].key) : plan?.vehicle ?? activeSingleVehicle ?? propChosen ?? advised;
   const extra = picks[0] ? vehicles.find((item) => item.key === picks[0].key) : undefined;

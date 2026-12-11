@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { MAX_GALLERY_IMAGES, type Amenity, type FleetVehicle } from "@/lib/fleet/vehicles";
+import { displayVehicleName, MAX_GALLERY_IMAGES, type Amenity, type FleetVehicle } from "@/lib/fleet/vehicles";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
 import { VehicleGallery } from "../vehicle-gallery";
@@ -16,22 +16,53 @@ const AMENITY_KEY = {
   refreshments: "amenityRefreshments",
 } as const satisfies Record<Amenity, string>;
 
-/** The questions a guest asks about a car, answered only from confirmed specs (see lib/fleet/vehicles.ts). */
+function featureLines(vehicle: FleetVehicle, t: FleetDictionary, locale: Locale): string[] {
+  const specs = vehicle.specs;
+  const highlights = specs?.highlights?.[locale]?.map((item) => item.trim()).filter(Boolean) ?? [];
+  if (highlights.length > 0) return highlights;
+  return (specs?.amenities ?? []).map((amenity) => t[AMENITY_KEY[amenity]]).filter(Boolean);
+}
+
+function savedSentence(value: string | null | undefined): string {
+  return value?.trim() ?? "";
+}
+
+function durationAnswer(vehicle: FleetVehicle, t: FleetDictionary): string {
+  const min = vehicle.detail?.minBookingHours;
+  const max = vehicle.detail?.maxBookingHours;
+  if (min != null && max != null) return interpolate(t.qaDurationCustom, { min, max });
+  if (min != null) return interpolate(t.qaDurationMin, { min });
+  if (max != null) return interpolate(t.qaDurationMax, { max });
+  return t.qaDurationA;
+}
+
+/** The five questions every car answers. A missing figure uses the empty-state line instead of hiding the row. */
 export function questionsFor(vehicle: FleetVehicle, t: FleetDictionary, locale: Locale): [question: string, answer: string][] {
-  const { specs } = vehicle;
-  const items: [string, string][] = [];
-  if (specs) items.push([t.qaPassengersQ, interpolate(t.qaPassengersA, { count: specs.passengers })]);
-  if (specs && vehicle.drivetrain !== "ice" && specs.rangeKm > 0) {
-    items.push([t.qaRangeQ, interpolate(t.qaRangeA, { km: specs.rangeKm, standard: specs.rangeStandard })]);
-  }
-  items.push([t.qaDurationQ, t.qaDurationA]);
-  if (specs?.highlights) {
-    items.push([t.qaFeaturesQ, interpolate(t.qaFeaturesA, { list: specs.highlights[locale].join(", ") })]);
-  } else if (specs && specs.amenities.length > 0) {
-    items.push([t.qaFeaturesQ, interpolate(t.qaFeaturesA, { list: specs.amenities.map((a) => t[AMENITY_KEY[a]]).join(", ") })]);
-  }
-  if (specs?.luggage) items.push([t.qaLuggageQ, specs.luggage[locale]]);
-  return items.slice(0, 5);
+  const specs = vehicle.specs;
+  const passengers = specs?.passengers ?? 0;
+  const features = featureLines(vehicle, t, locale);
+  const rangeText = savedSentence(vehicle.detail?.electricRange);
+  const luxuryText = savedSentence(vehicle.detail?.luxuryFeatures);
+  const luggageText = savedSentence(vehicle.detail?.luggageDescription) || specs?.luggage?.[locale]?.trim() || "";
+  const rangeAnswer = rangeText
+    ? rangeText
+    : specs && vehicle.drivetrain !== "ice" && specs.rangeKm > 0
+      ? interpolate(t.qaRangeA, { km: specs.rangeKm, standard: specs.rangeStandard })
+      : t.qaRangeEmpty;
+  const featureAnswer = luxuryText
+    ? luxuryText.endsWith(".")
+      ? luxuryText
+      : interpolate(t.qaFeaturesA, { list: luxuryText })
+    : features.length > 0
+      ? interpolate(t.qaFeaturesA, { list: features.join(", ") })
+      : t.qaFeaturesEmpty;
+  return [
+    [t.qaPassengersQ, passengers > 0 ? interpolate(t.qaPassengersA, { count: passengers }) : t.qaPassengersEmpty],
+    [t.qaRangeQ, rangeAnswer],
+    [t.qaDurationQ, durationAnswer(vehicle, t)],
+    [t.qaFeaturesQ, featureAnswer],
+    [t.qaLuggageQ, luggageText || t.qaLuggageEmpty],
+  ];
 }
 
 /**
@@ -106,9 +137,9 @@ export function VehicleDetails({ vehicle, onClose, fleetDict: t, locale, closeLa
           <div className="w-full shrink-0 pt-8 md:w-[380px] md:pt-0">
             <div className="relative aspect-[16/10] w-full overflow-hidden rounded-2xl shadow-md">
               <VehicleGallery
-                name={vehicle.name}
+                name={displayVehicleName(vehicle.name)}
                 images={vehicle.images.slice(0, MAX_GALLERY_IMAGES)}
-                alt={interpolate(t.imageAlt ?? "{name}", { name: vehicle.name })}
+                alt={interpolate(t.imageAlt ?? "{name}", { name: displayVehicleName(vehicle.name) })}
                 copy={{
                   label: t.galleryLabel,
                   prev: t.galleryPrev,
@@ -120,7 +151,7 @@ export function VehicleDetails({ vehicle, onClose, fleetDict: t, locale, closeLa
                 }}
               />
             </div>
-            <h3 className="m-0 mt-4 font-serif text-[26px] font-normal tracking-tight text-ink-950">{vehicle.name}</h3>
+            <h3 className="m-0 mt-4 font-serif text-[26px] font-normal tracking-tight text-ink-950">{displayVehicleName(vehicle.name)}</h3>
           </div>
 
           {/* Right Column: Individual padded and rounded card borders with smaller fonts */}

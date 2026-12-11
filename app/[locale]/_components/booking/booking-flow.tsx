@@ -6,10 +6,11 @@ import { mapFrameSrc, type RouteMapLinks } from "@/lib/fleet/map";
 import {
   bagCapacity,
   carsTowTrailer,
+  displayVehicleName,
   FLEET,
   LARGEST_CAR_SEATS,
   normalizeVehicleKey,
-  suggestVehicle,
+  recommendBookingVehicle,
   vehicleByKey,
   type FleetVehicle,
   type OfferedVehicle,
@@ -575,7 +576,16 @@ export function BookingFlow({
               const maxSeats = Math.max(LARGEST_CAR_SEATS, ...vehicles.map((offer) => offer.seats ?? 0));
               if (trip.pax > maxSeats) next = { ...trip, vehicle: "advise" };
               else {
-                const pick = suggestVehicle(vehicles, { pax: trip.pax, bags: trip.bags });
+                const pick = recommendBookingVehicle(
+                  vehicles.map((offer) => ({ key: offer.key, seats: offer.seats })),
+                  {
+                    pax: trip.pax,
+                    bags: trip.bags,
+                    small: trip.small,
+                    mode: trip.mode === "hourly" ? "hourly" : "oneway",
+                    hours: trip.mode === "hourly" && trip.hours !== "" ? trip.hours : undefined,
+                  },
+                );
                 next = pick ? { ...trip, vehicle: pick.key, cars: [{ key: pick.key, count: 1 }] } : { ...trip, vehicle: "advise" };
               }
             }
@@ -810,6 +820,17 @@ function suggestMix(options: CarCapacity[], pax: number, bags: number, maxCars: 
   return found[0]?.mix ?? null;
 }
 
+function modalDetail(offer: OfferedVehicle): FleetVehicle["detail"] {
+  const luxury = offer.luxuryFeatures?.trim() || (offer.amenities?.filter(Boolean).join(", ") ?? "");
+  return {
+    electricRange: offer.electricRange?.trim() || null,
+    minBookingHours: offer.minBookingHours ?? null,
+    maxBookingHours: offer.maxBookingHours ?? null,
+    luxuryFeatures: luxury || null,
+    luggageDescription: offer.luggageDescription?.trim() || null,
+  };
+}
+
 function CarStep({
   headingRef,
   trip,
@@ -858,11 +879,16 @@ function CarStep({
         {
           vehicle: {
             ...known,
-            name: offer.name || known.name,
+            name: displayVehicleName(offer.name || known.name),
             images: offer.images?.length ? offer.images : known.images,
             specs: known.specs
-              ? { ...known.specs, passengers: liveSeats ?? known.specs.passengers }
+              ? {
+                  ...known.specs,
+                  passengers: liveSeats ?? known.specs.passengers,
+                  rangeKm: typeof offer.rangeKm === "number" && offer.rangeKm > 0 ? offer.rangeKm : known.specs.rangeKm,
+                }
               : undefined,
+            detail: modalDetail(offer),
           },
           seats: liveSeats,
           bags: liveBags,
@@ -873,25 +899,28 @@ function CarStep({
     }
     if (!offer.name) return [];
     const seats = offer.seats ?? null;
+    const savedFeatures = (offer.amenities ?? []).map((line) => line.trim()).filter(Boolean);
+    const rangeKm = typeof offer.rangeKm === "number" && offer.rangeKm > 0 ? offer.rangeKm : 0;
     return [
       {
         vehicle: {
           key: offer.key,
-          name: offer.name,
+          name: displayVehicleName(offer.name),
           images: offer.images ?? [],
           drivetrain: "bev" as const,
-          specs: seats
-            ? {
-                passengers: seats,
-                rangeKm: 0,
-                rangeStandard: "WLTP" as const,
-                luggage: offer.bags
-                  ? { en: `Up to ${offer.bags} large suitcases.`, nl: `Tot ${offer.bags} grote koffers.` }
-                  : undefined,
-                amenities: [],
-                verified: { status: "draft" as const, source: "Fleet register", url: "", checkedOn: "", by: "admin" },
-              }
-            : undefined,
+          specs: {
+            passengers: seats && seats > 0 ? seats : 0,
+            rangeKm,
+            rangeStandard: "WLTP" as const,
+            luggage:
+              offer.bags != null && offer.bags > 0
+                ? { en: `Up to ${offer.bags} large suitcases.`, nl: `Tot ${offer.bags} grote koffers.` }
+                : undefined,
+            highlights: savedFeatures.length > 0 ? { en: savedFeatures, nl: savedFeatures } : undefined,
+            amenities: [],
+            verified: { status: "draft" as const, source: "Fleet register", url: "", checkedOn: "", by: "admin" },
+          },
+          detail: modalDetail(offer),
         },
         seats,
         bags: offer.bags ?? seats ?? 1,
@@ -945,7 +974,16 @@ function CarStep({
 
   const capacities: CarCapacity[] = cars.flatMap((car) => (car.seats !== null ? [{ key: car.vehicle.key, seats: car.seats, bags: car.bags }] : []));
   const fitting = cars.filter((car) => (car.seats ?? 0) >= trip.pax);
-  const recommendation = suggestVehicle((fitting.length > 0 ? fitting : cars).map((c) => c.vehicle), { pax: trip.pax, bags: trip.bags });
+  const recommendation = recommendBookingVehicle(
+    cars.map((car) => ({ key: car.vehicle.key, seats: car.seats })),
+    {
+      pax: trip.pax,
+      bags: trip.bags,
+      small: trip.small,
+      mode: trip.mode === "hourly" ? "hourly" : "oneway",
+      hours: trip.mode === "hourly" && trip.hours !== "" ? trip.hours : undefined,
+    },
+  );
   const mix = fitting.length === 0 ? suggestMix(capacities, trip.pax, bagsNeeded, MAX_CARS_PER_BOOKING) : null;
   const recommendedKeys = new Set(mix ? mix.map((m) => m.key) : recommendation ? [recommendation.key] : []);
   const mixLabel = mix?.map((m) => `${m.count} × ${cars.find((car) => car.vehicle.key === m.key)?.vehicle.name ?? m.key}`).join(" + ");
@@ -1766,9 +1804,15 @@ function Summary({
   const mix = previewCars(trip, vehicles);
   const advised =
     trip.vehicle === "advise" && picks.length === 0
-      ? suggestVehicle(
-          FLEET.filter((car) => vehicles.some((offer) => (normalizeVehicleKey(offer.key) ?? offer.key) === car.key)),
-          { pax: trip.pax, bags: trip.bags },
+      ? recommendBookingVehicle(
+          vehicles.map((offer) => ({ key: offer.key, seats: offer.seats })),
+          {
+            pax: trip.pax,
+            bags: trip.bags,
+            small: trip.small,
+            mode: trip.mode === "hourly" ? "hourly" : "oneway",
+            hours: trip.mode === "hourly" && trip.hours !== "" ? trip.hours : undefined,
+          },
         )
       : undefined;
   const shown = picks.length > 0 ? vehicleByKey(picks[0].key) : chosen ?? advised;

@@ -1,8 +1,8 @@
 import "server-only";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
-import { bagCapacity, FLEET, isTrailerVehicle, normalizeVehicleKey, UPCOMING, VEHICLE_KEYS, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import { bagCapacity, displayVehicleName, FLEET, isTrailerVehicle, normalizeVehicleKey, UPCOMING, VEHICLE_KEYS, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import { extraKmRate, hourlyRate, kmPerHour, RATE_OVERRIDES_KEY, type DayKind, type RateOverrides } from "@/lib/pricing/rates";
 
 /** Printed website models the admin can mark coming soon (bookable fleet + announced upcoming). */
@@ -29,6 +29,13 @@ type CatalogRow = {
   includedKmPerHour: number | null;
   corporateRatePerKm: number | null;
   publicRatePerKm: number | null;
+  evRangeKm: number | null;
+  electricRange: string | null;
+  minBookingHours: number | null;
+  maxBookingHours: number | null;
+  luxuryFeatures: string | null;
+  luggageDescription: string | null;
+  amenities: string[];
   listed: boolean;
   updatedAt: Date;
 };
@@ -43,49 +50,92 @@ function ratesOf(row: Pick<CatalogRow, "rateWeekday" | "rateSaturday" | "rateSun
   };
 }
 
+const vehicleCatalogColumns = {
+  id: schema.vehicles.id,
+  modelKey: schema.vehicles.modelKey,
+  name: schema.vehicles.name,
+  status: schema.vehicles.status,
+  images: schema.vehicles.images,
+  seats: schema.vehicles.seats,
+  luggage: schema.vehicles.luggage,
+  rateWeekday: schema.vehicles.rateWeekday,
+  rateSaturday: schema.vehicles.rateSaturday,
+  rateSunday: schema.vehicles.rateSunday,
+  evRangeKm: schema.vehicles.evRangeKm,
+  listed: schema.vehicles.listed,
+  updatedAt: schema.vehicles.updatedAt,
+};
+
+const blankModal = {
+  electricRange: null as string | null,
+  minBookingHours: null as number | null,
+  maxBookingHours: null as number | null,
+  luxuryFeatures: null as string | null,
+  luggageDescription: null as string | null,
+};
+
+const modalColumns = {
+  electricRange: sql<string | null>`"electric_range"`,
+  minBookingHours: sql<number | null>`"min_booking_hours"`,
+  maxBookingHours: sql<number | null>`"max_booking_hours"`,
+  luxuryFeatures: sql<string | null>`"luxury_features"`,
+  luggageDescription: sql<string | null>`"luggage_description"`,
+};
+
+function amenityList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+  if (typeof value === "string") {
+    try {
+      return amenityList(JSON.parse(value));
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 /** Live uncached query so edits made in Fleet Overview reflect immediately in user booking & pricing flows. */
 async function readAllVehicleCatalogRows(): Promise<CatalogRow[]> {
+  const amenities = sql<string[]>`"amenities"`;
   try {
     return await db
       .select({
-        id: schema.vehicles.id,
-        modelKey: schema.vehicles.modelKey,
-        name: schema.vehicles.name,
-        status: schema.vehicles.status,
-        images: schema.vehicles.images,
-        seats: schema.vehicles.seats,
-        luggage: schema.vehicles.luggage,
-        rateWeekday: schema.vehicles.rateWeekday,
-        rateSaturday: schema.vehicles.rateSaturday,
-        rateSunday: schema.vehicles.rateSunday,
+        ...vehicleCatalogColumns,
         includedKmPerHour: schema.vehicles.includedKmPerHour,
         corporateRatePerKm: schema.vehicles.corporateRatePerKm,
         publicRatePerKm: schema.vehicles.publicRatePerKm,
-        listed: schema.vehicles.listed,
-        updatedAt: schema.vehicles.updatedAt,
+        ...modalColumns,
+        amenities,
       })
       .from(schema.vehicles)
-      .orderBy(desc(schema.vehicles.updatedAt));
+      .orderBy(desc(schema.vehicles.updatedAt))
+      .then((rows) => rows.map((row) => ({ ...row, amenities: amenityList(row.amenities) })));
   } catch (error) {
     if (!isMissingColumnError(error)) throw error;
-    const base = await db
-      .select({
-        id: schema.vehicles.id,
-        modelKey: schema.vehicles.modelKey,
-        name: schema.vehicles.name,
-        status: schema.vehicles.status,
-        images: schema.vehicles.images,
-        seats: schema.vehicles.seats,
-        luggage: schema.vehicles.luggage,
-        rateWeekday: schema.vehicles.rateWeekday,
-        rateSaturday: schema.vehicles.rateSaturday,
-        rateSunday: schema.vehicles.rateSunday,
-        listed: schema.vehicles.listed,
-        updatedAt: schema.vehicles.updatedAt,
-      })
-      .from(schema.vehicles)
-      .orderBy(desc(schema.vehicles.updatedAt));
-    return base.map((row) => ({ ...row, includedKmPerHour: null, corporateRatePerKm: null, publicRatePerKm: null }));
+    try {
+      const rows = await db
+        .select({ ...vehicleCatalogColumns, ...modalColumns, amenities })
+        .from(schema.vehicles)
+        .orderBy(desc(schema.vehicles.updatedAt));
+      return rows.map((row) => ({
+        ...row,
+        includedKmPerHour: null,
+        corporateRatePerKm: null,
+        publicRatePerKm: null,
+        amenities: amenityList(row.amenities),
+      }));
+    } catch (inner) {
+      if (!isMissingColumnError(inner)) throw inner;
+      const rows = await db.select(vehicleCatalogColumns).from(schema.vehicles).orderBy(desc(schema.vehicles.updatedAt));
+      return rows.map((row) => ({
+        ...row,
+        ...blankModal,
+        includedKmPerHour: null,
+        corporateRatePerKm: null,
+        publicRatePerKm: null,
+        amenities: [] as string[],
+      }));
+    }
   }
 }
 
@@ -260,16 +310,14 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
       const offer = offers.find((item) => item.key === known);
       if (!offer) continue;
 
-      if (row.name.trim()) offer.name = row.name.trim();
+      if (row.name.trim()) offer.name = displayVehicleName(row.name.trim());
       if (row.seats != null) offer.seats = row.seats;
       if (row.luggage != null) offer.bags = row.luggage;
 
-      if (known === "mercedes_esprinter") {
-        const printed = FLEET.find((vehicle) => vehicle.key === known);
-        if (printed) offer.images = printed.images;
-      } else if (row.images && row.images.length > 0) {
+      if (row.images && row.images.length > 0) {
         offer.images = row.images;
       }
+      if (row.evRangeKm != null && row.evRangeKm > 0) offer.rangeKm = row.evRangeKm;
 
       offer.rates = {
         weekday: row.rateWeekday ?? hourlyRate(known, "public", "weekday", overrides)!,
@@ -284,6 +332,12 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
       offer.includedKmPerHour = row.includedKmPerHour ?? kmPerHour(known, overrides);
       offer.corporateRatePerKm = row.corporateRatePerKm ?? extraKmRate("corporate", known, overrides);
       offer.publicRatePerKm = row.publicRatePerKm ?? extraKmRate("public", known, overrides);
+      offer.electricRange = row.electricRange;
+      offer.minBookingHours = row.minBookingHours;
+      offer.maxBookingHours = row.maxBookingHours;
+      offer.luxuryFeatures = row.luxuryFeatures;
+      offer.luggageDescription = row.luggageDescription;
+      if (row.amenities.length > 0) offer.amenities = row.amenities;
       continue;
     }
 
@@ -299,10 +353,17 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
           : null;
     offers.push({
       key: row.id,
-      name: row.name,
+      name: displayVehicleName(row.name),
       images: row.images ?? [],
       seats: row.seats,
       bags: row.luggage,
+      rangeKm: row.evRangeKm,
+      electricRange: row.electricRange,
+      minBookingHours: row.minBookingHours,
+      maxBookingHours: row.maxBookingHours,
+      luxuryFeatures: row.luxuryFeatures,
+      luggageDescription: row.luggageDescription,
+      amenities: row.amenities ?? [],
       rates,
       corporateRates:
         corpOv?.weekday != null

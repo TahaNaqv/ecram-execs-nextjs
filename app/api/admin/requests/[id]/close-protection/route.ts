@@ -34,13 +34,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       typeof body.description === "string" && body.description.trim()
         ? body.description.trim().replace(/\s+/g, " ").slice(0, 120)
         : "Close protection";
+    const clientNote =
+      typeof body.clientNote === "string" && body.clientNote.trim()
+        ? body.clientNote.trim().replace(/\s+/g, " ").slice(0, 500)
+        : null;
     const notify = body.sendInvoiceEmail !== false;
 
     const amountCents = withVat(netCents, CLOSE_PROTECTION_VAT_BP);
     const result = await addCloseProtection({
       requestId: id,
       amountCents,
+      enteredNetCents: netCents,
       description,
+      clientNote,
       adminId: admin.id,
       notify,
     });

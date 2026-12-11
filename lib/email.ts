@@ -784,7 +784,15 @@ function receiptBreakdownTableHtml(
 
 export async function emailCloseProtection(
   q: QuoteRequest,
-  charge: { description?: string; amountCents: number; vatBasisPoints: number; billing: "balance" | "separate"; invoiceUrl?: string | null },
+  charge: {
+    description?: string;
+    amountCents: number;
+    vatBasisPoints: number;
+    billing: "balance" | "separate";
+    invoiceUrl?: string | null;
+    clientNote?: string | null;
+    priceDifference?: boolean;
+  },
   balanceOn: string | null,
   attachments?: EmailAttachment[],
 ) {
@@ -820,6 +828,8 @@ export async function emailCloseProtection(
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
       <p>${esc(interpolate(t.cpIntro, { reference: q.reference }))}</p>
+      ${charge.priceDifference ? `<p>This invoice covers the adjusted Close Protection price difference.</p>` : ""}
+      ${charge.clientNote ? `<p>${esc(charge.clientNote)}</p>` : ""}
       ${amounts}
       ${receiptTable ? `<p style="font-family:Arial,sans-serif;font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;color:#52525b;margin:16px 0 4px">Updated booking summary</p>${receiptTable}` : ""}
       <p>${esc(how)}</p>
@@ -846,6 +856,7 @@ export async function emailUpdatedReceipt(
     invoiceUrl?: string | null;
     charges?: readonly ReceiptChargeLine[];
     attachments?: EmailAttachment[];
+    clientNote?: string | null;
   },
 ): Promise<boolean> {
   if (!q.email) return false;
@@ -863,6 +874,7 @@ export async function emailUpdatedReceipt(
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
       <p>Your booking <strong>${esc(q.reference)}</strong> has been updated. Please find the updated receipt and price breakdown below.</p>
+      ${opts?.clientNote ? `<p>${esc(opts.clientNote)}</p>` : ""}
       <table cellpadding="4" style="font-family:Arial,sans-serif;font-size:13px;border-collapse:collapse;margin:12px 0">
         ${details.join("")}
       </table>

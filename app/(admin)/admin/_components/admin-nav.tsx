@@ -239,6 +239,8 @@ export function AdminChrome({
               <div className="flex flex-col gap-0.5">
                 {section.items.filter((l) => !hidden.includes(l.href)).map((l) => {
                   const active = l.match(pathname, from);
+                  const childActive = l.children?.some((child) => child.match(pathname, from)) ?? false;
+                  const selfActive = active && !childActive;
                   const Icon = l.icon;
                   const label = copy[l.key] || l.defaultLabel;
                   const expanded = l.children ? (opened[l.href] ?? active) : false;
@@ -246,15 +248,15 @@ export function AdminChrome({
                     <div key={l.href}>
                       <div
                         className={`group flex h-9 items-center gap-1 rounded-lg pr-1 text-[13px] font-medium transition-colors ${
-                          active ? "bg-white/[0.08] text-white" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100"
+                          selfActive ? "bg-white/[0.08] text-white" : childActive ? "text-zinc-200 hover:bg-white/[0.04]" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100"
                         }`}
                       >
                         <Link
                           href={l.href}
-                          aria-current={active && !l.children ? "page" : undefined}
+                          aria-current={selfActive ? "page" : undefined}
                           className="flex h-9 min-w-0 flex-1 items-center gap-3 rounded-lg px-3"
                         >
-                          <Icon size={17} className={active ? "text-white" : "text-zinc-500 group-hover:text-zinc-300"} />
+                          <Icon size={17} className={selfActive ? "text-white" : "text-zinc-500 group-hover:text-zinc-300"} />
                           <span className="truncate">{label}</span>
                           <span className="ml-auto">{badges[l.href]}</span>
                         </Link>

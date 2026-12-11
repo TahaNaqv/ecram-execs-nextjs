@@ -31,7 +31,16 @@ export async function addCloseProtectionAction(formData: FormData): Promise<AddR
   const amountCents = withVat(netCents, CLOSE_PROTECTION_VAT_BP);
   const description = String(formData.get("description") ?? "").trim().replace(/\s+/g, " ") || "Close protection";
   if (description.length > 120) return { error: "The description can be at most 120 characters." };
-  const result = await addCloseProtection({ requestId, amountCents, description, adminId: admin.id, notify: formData.get("notify") === "on" });
+  const clientNote = String(formData.get("clientNote") ?? "").trim().replace(/\s+/g, " ").slice(0, 500);
+  const result = await addCloseProtection({
+    requestId,
+    amountCents,
+    enteredNetCents: netCents,
+    description,
+    clientNote: clientNote || null,
+    adminId: admin.id,
+    notify: formData.get("notify") === "on",
+  });
   if ("ok" in result) {
     revalidatePath(`/admin/requests/${requestId}`);
     revalidatePath("/admin/financials");

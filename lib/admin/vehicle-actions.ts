@@ -5,7 +5,7 @@ import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
 import { quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { heldKeys } from "@/lib/fleet/held";
-import { isTrailerKey, isTrailerVehicle, normalizeVehicleKey, UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
+import { displayVehicleName, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { revalidatePath } from "next/cache";
 import { refresh } from "next/cache";
@@ -59,6 +59,40 @@ function slug(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64);
 }
 
+function missingColumnName(error: unknown, depth = 0): string | null {
+  if (!error || typeof error !== "object" || depth > 5) return null;
+  const e = error as { message?: string; cause?: unknown };
+  const match = typeof e.message === "string" ? /column "([^"]+)" does not exist/i.exec(e.message) : null;
+  if (match) return match[1];
+  return missingColumnName(e.cause, depth + 1);
+}
+
+function isNotNullViolation(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== "object" || depth > 5) return false;
+  const e = error as { code?: string; message?: string; cause?: unknown };
+  if (e.code === "23502") return true;
+  if (typeof e.message === "string" && /not-null constraint/i.test(e.message)) return true;
+  return isNotNullViolation(e.cause, depth + 1);
+}
+
+/** One luxury feature per line, as typed on the registration form. */
+function amenityLines(formData: FormData): string[] {
+  const raw = formData.get("luxuryFeatures") ?? formData.get("amenities");
+  if (typeof raw !== "string") return [];
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const part of raw.split(/[\r\n,]+/)) {
+    const line = part.trim().replace(/\s+/g, " ").slice(0, 120);
+    if (!line) continue;
+    const key = line.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    lines.push(line);
+    if (lines.length >= 24) break;
+  }
+  return lines;
+}
+
 function optionalInt(formData: FormData, key: string, min: number, max: number): number | null {
   const raw = optionalText(formData, key);
   if (!raw) return null;
@@ -93,9 +127,19 @@ function imageFiles(formData: FormData): File[] {
 export async function addVehicle(formData: FormData): Promise<{ ok: boolean; error?: string }> {
   const admin = await requireArea("/admin/vehicles");
 
-  const name = optionalText(formData, "name");
+  const enteredName = optionalText(formData, "name");
   const existingId = optionalText(formData, "id");
-  if (!name) return { ok: false, error: "name" };
+  if (!enteredName) return { ok: false, error: "name" };
+  const name = displayVehicleName(enteredName);
+  const amenities = amenityLines(formData);
+  const electricRange = optionalText(formData, "electricRange")?.replace(/\s+/g, " ").slice(0, 400) ?? null;
+  const luxuryFeatures = optionalText(formData, "luxuryFeatures")?.replace(/\s+/g, " ").slice(0, 800) ?? null;
+  const luggageDescription = optionalText(formData, "luggageDescription")?.replace(/\s+/g, " ").slice(0, 400) ?? null;
+  const minBookingHours = optionalInt(formData, "minBookingHours", 1, 72);
+  const maxBookingHours = optionalInt(formData, "maxBookingHours", 1, 72);
+  if (optionalText(formData, "minBookingHours") && minBookingHours == null) return { ok: false, error: "hours" };
+  if (optionalText(formData, "maxBookingHours") && maxBookingHours == null) return { ok: false, error: "hours" };
+  if (minBookingHours != null && maxBookingHours != null && minBookingHours > maxBookingHours) return { ok: false, error: "hours" };
 
   const seats = optionalInt(formData, "seats", 1, 16);
   const luggage = optionalInt(formData, "luggage", 0, 30);
@@ -242,7 +286,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     modelKey,
     seats,
     luggage,
-    ...(evRangeKm != null ? { evRangeKm } : {}),
+    evRangeKm,
     rateWeekday,
     rateSaturday,
     rateSunday,
@@ -256,9 +300,15 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     includedKmPerHour: effectiveIncludedKm,
     corporateRatePerKm: effectiveCorpKm,
     publicRatePerKm: effectivePubKm,
+    electricRange,
+    minBookingHours,
+    maxBookingHours,
+    luxuryFeatures,
+    luggageDescription,
+    amenities,
   };
 
-  const writeVehicleRow = async (rowValues: typeof baseCatalog) => {
+  const writeVehicleRow = async (rowValues: Partial<typeof catalog> & Pick<typeof catalog, "name">) => {
     if (existingId) {
       await db.transaction(async (tx) => {
         await tx.update(vehicles).set(rowValues).where(eq(vehicles.id, existingId));
@@ -270,11 +320,50 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   };
 
   try {
-    try {
-      await writeVehicleRow(catalog);
-    } catch (error) {
-      if (!isMissingColumnError(error)) throw error;
-      await writeVehicleRow(baseCatalog);
+    let row: Partial<typeof catalog> & Pick<typeof catalog, "name"> = catalog;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        await writeVehicleRow(row);
+        break;
+      } catch (error) {
+        const missing = missingColumnName(error);
+        if (
+          missing != null &&
+          ["electric_range", "min_booking_hours", "max_booking_hours", "luxury_features", "luggage_description"].includes(missing) &&
+          ("electricRange" in row || "luxuryFeatures" in row || "luggageDescription" in row)
+        ) {
+          const {
+            electricRange: _rangeText,
+            minBookingHours: _minHours,
+            maxBookingHours: _maxHours,
+            luxuryFeatures: _luxury,
+            luggageDescription: _luggageText,
+            ...rest
+          } = row;
+          row = rest;
+          continue;
+        }
+        if (missing === "amenities" && "amenities" in row) {
+          const { amenities: _amenities, ...rest } = row;
+          row = rest;
+          continue;
+        }
+        if (
+          missing != null &&
+          ["included_km_per_hour", "corporate_rate_per_km", "public_rate_per_km"].includes(missing) &&
+          ("includedKmPerHour" in row || "corporateRatePerKm" in row || "publicRatePerKm" in row)
+        ) {
+          const { includedKmPerHour: _km, corporateRatePerKm: _corp, publicRatePerKm: _pub, ...rest } = row;
+          row = rest;
+          continue;
+        }
+        if (isNotNullViolation(error) && "evRangeKm" in row && row.evRangeKm == null) {
+          const { evRangeKm: _range, ...rest } = row;
+          row = rest;
+          continue;
+        }
+        throw error;
+      }
     }
 
     const rateTargetKey = trailer ? "trailer" : (normalizeVehicleKey(modelKey ?? id) ?? id);

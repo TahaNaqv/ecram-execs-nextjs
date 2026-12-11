@@ -275,6 +275,8 @@ export function ConciergeChat({
   addOns,
   dateTimeCopy,
   guestsCopy,
+  leadMinutes,
+  leadNotice,
   privacyHref,
   keepDays,
   panelTitle,
@@ -287,6 +289,9 @@ export function ConciergeChat({
   addOns: ExtraNames;
   dateTimeCopy: DateTimeCopy;
   guestsCopy: BookingCopy;
+  /** Minutes of notice from booking rules, and the calendar footer that states them. */
+  leadMinutes?: number;
+  leadNotice?: string;
   privacyHref: string;
   keepDays: number;
   panelTitle: string;
@@ -854,6 +859,8 @@ export function ConciergeChat({
                   <DatePrompt
                     locale={locale}
                     onChoose={chooseDate}
+                    leadMinutes={leadMinutes}
+                    leadNotice={leadNotice}
                     copy={{ label: copy.pickerPickup, use: copy.pickerUse, picker: dateTimeCopy }}
                   />
                 </div>

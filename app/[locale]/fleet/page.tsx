@@ -3,10 +3,10 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { PUBLIC_LOCALES } from "@/lib/i18n/config";
 import { currentLocale, getDict, type Dictionary } from "@/lib/i18n/get-dictionary";
-import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath, unprefixedPath } from "@/lib/i18n/pathnames";
 import { bookableFleet, comingSoon } from "@/lib/fleet/catalog";
-import { MAX_GALLERY_IMAGES, UPCOMING, vehicleByKey, type Amenity, type FleetVehicle, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import { publicFleetRows } from "@/lib/fleet/public-card";
+import { displayVehicleName, MAX_GALLERY_IMAGES, UPCOMING, vehicleByKey, type Amenity } from "@/lib/fleet/vehicles";
 import { TRAILER_GALLERY, TRAILER_KEY } from "@/lib/pricing/extras";
 import { SiteFooter, SiteHeader } from "../_components/sections";
 import { LiveFleetList, type FleetCardData, type FleetRow } from "./live-fleet-list";
@@ -15,11 +15,10 @@ import { LiveFleetList, type FleetCardData, type FleetRow } from "./live-fleet-l
  * The fleet on a page of its own (the client, 22 Nov 2026): a photo, the specs and the availability of every vehicle,
  * so visitors can see the cars without starting a booking. Deliberately no prices and no booking buttons.
  *
- * The cars are the booking form's own list (lib/fleet/catalog.ts): the printed fleet with any photos an admin has
- * uploaded, plus cars listed in the admin. Specs come only from lib/fleet/vehicles.ts, so a car without confirmed
- * figures shows just what the admin entered. The list read is the booking form's own cached one (tag "fleet"), so an
- * admin edit refreshes both. It is not wrapped in a second "use cache": that would await the shared read from inside
- * another cache, which Next refuses.
+ * The cars are the booking form's own list (lib/fleet/catalog.ts): saved names, photos, rates and specifications
+ * from the vehicle register, with the printed catalogue only where a field is still empty. The list read is the
+ * booking form's own cached one (tag "fleet"), so an admin edit refreshes both. It is not wrapped in a second
+ * "use cache": that would await the shared read from inside another cache, which Next refuses.
  */
 
 const AMENITY_KEY = {
@@ -34,21 +33,8 @@ const AMENITY_KEY = {
  * The same rows for every car: passengers, range, luggage and the comfort features. No prices (see the note above), so
  * the eSprinter, the one car with hourly rates, reads like the rest (the client, 27 Nov 2026).
  */
-function specRows(offer: OfferedVehicle, vehicle: FleetVehicle | undefined, d: Dictionary, locale: "en" | "nl"): FleetRow[] {
-  const t = d.fleetPage;
-  const specs = vehicle?.specs;
-  const rows: FleetRow[] = [];
-  const passengers = specs?.passengers ?? offer.seats;
-  if (passengers) rows.push([t.passengers, interpolate(t.passengersValue, { count: passengers })]);
-  if (specs && vehicle?.drivetrain !== "ice" && specs.rangeKm > 0) {
-    rows.push([t.range, interpolate(t.rangeValue, { km: specs.rangeKm.toLocaleString(locale === "nl" ? "nl-NL" : "en-GB"), standard: specs.rangeStandard })]);
-  }
-  if (specs?.luggage) rows.push([t.luggage, specs.luggage[locale]]);
-  else if (offer.bags) rows.push([t.luggage, offer.bags === 1 ? t.luggageBagsOne : interpolate(t.luggageBags, { count: offer.bags })]);
-  if (specs && specs.amenities.length > 0) {
-    rows.push([t.features, specs.amenities.map((a) => d.fleetSection[AMENITY_KEY[a]]).join(", ")]);
-  }
-  return rows;
+function specRows(offer: Parameters<typeof publicFleetRows>[0], vehicle: Parameters<typeof publicFleetRows>[1], d: Dictionary, locale: "en" | "nl"): FleetRow[] {
+  return publicFleetRows(offer, vehicle, d.fleetPage, locale, (amenity) => d.fleetSection[AMENITY_KEY[amenity]]);
 }
 
 async function FleetList() {
@@ -64,7 +50,7 @@ async function FleetList() {
       const vehicle = vehicleByKey(offer.key);
       return {
         key: offer.key,
-        name: offer.name,
+        name: displayVehicleName(offer.name),
         images: (offer.images ?? vehicle?.images ?? []).slice(0, MAX_GALLERY_IMAGES),
         rows: specRows(offer, vehicle, d, locale),
         // As the team set it on the vehicles page (lib/fleet/catalog.ts comingSoon), the same as the booking form
@@ -97,6 +83,7 @@ async function FleetList() {
     <LiveFleetList
       initialCards={cards}
       initialSoon={soon}
+      locale={locale}
       fleetPage={d.fleetPage}
       fleetSection={d.fleetSection}
       comingSoonLabel={d.booking.carComingSoon}

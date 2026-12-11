@@ -359,9 +359,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           const remainingActiveCharges = await chargesFor(latest.id).then((rows) =>
             rows.filter((c) => c.status === "active"),
           );
+          const clientNote = typeof body.clientNote === "string" ? body.clientNote.trim().replace(/\s+/g, " ").slice(0, 500) : "";
           emailed = await emailUpdatedReceipt(latest, {
             invoiceUrl,
             charges: remainingActiveCharges,
+            clientNote: clientNote || null,
           });
         } catch (err) {
           emailed = false;

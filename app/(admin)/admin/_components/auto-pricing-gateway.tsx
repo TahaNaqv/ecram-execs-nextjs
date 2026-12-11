@@ -14,6 +14,7 @@ import {
   CUSTOM_CLOSE_PROTECTION_ALERT,
   hasPendingOnRequestCloseProtection,
   closeProtectionPackageTitle,
+  closeProtectionNetCentsFromPrice,
   closeProtectionRateCents,
   formatCloseProtectionBadgeEuro,
   isCloseProtectionExtraLine,
@@ -44,6 +45,22 @@ type StatusCopy = Dictionary["admin"]["statuses"];
 const STATUSES = ["new", "contacted", "confirmed", "quoted", "paid", "completed", "cancelled"] as const;
 type StatusChoice = (typeof STATUSES)[number];
 const MANUAL_PAYMENT_TOAST = "Payment status is set automatically when the customer pays";
+
+const MANUAL_PACKAGE = "manual";
+
+function displayedCpExclVat(items: CloseProtectionEntry[], price: Price | null | undefined): number {
+  const separate = items.filter((item) => item.billing !== "balance").reduce((sum, item) => sum + item.amountExclVat, 0);
+  const balance = items.filter((item) => item.billing === "balance").reduce((sum, item) => sum + item.amountExclVat, 0);
+  const priceNet = closeProtectionNetCentsFromPrice(price) / 100;
+  const round = (value: number) => Math.round(value * 100) / 100;
+  if (balance > 0) return round(balance + separate);
+  if (priceNet > 0 && separate > 0) {
+    if (items.length === 1 && separate + 0.009 >= priceNet) return round(separate);
+    if (separate > priceNet + 0.009) return round(separate);
+    return round(priceNet + separate);
+  }
+  return round(separate || priceNet);
+}
 
 export type CloseProtectionEntry = {
   id?: string;
@@ -413,21 +430,27 @@ export function AutoPricingGateway({
     matchCloseProtectionPackage(initialList[0]?.tier) ??
     matchCloseProtectionPackage(initialList[0]?.packageKey) ??
     matchCloseProtectionPackage(initialList[0]?.description);
+  const initialDisplayed = displayedCpExclVat(initialList, request.priceEstimate);
+  const initialPresetCents = initialPkg && !initialPkg.onRequest ? closeProtectionRateCents(initialPkg.key, closeProtectionRates) : null;
+  const initialPreset = initialPresetCents != null ? initialPresetCents / 100 : initialPkg && !initialPkg.onRequest ? initialPkg.defaultExclVat : null;
+  const initialManual =
+    !initialPkg ||
+    (initialPreset != null && initialDisplayed > 0 && Math.abs(initialDisplayed - initialPreset) > 0.009);
 
   const [cpChecked, setCpChecked] = useState<boolean>(Boolean(hasActiveCharges || initialExtracted.selected));
   const [cpItems, setCpItems] = useState<CloseProtectionEntry[]>(initialList);
   const [cpTierState, setCpTierState] = useState<CloseProtectionTierKey | null>(
-    initialList[0]?.tier ?? initialPkg?.key ?? null,
+    initialManual ? null : (initialList[0]?.tier ?? initialPkg?.key ?? null),
   );
+  const [cpPackageKey, setCpPackageKey] = useState<string>(initialManual ? MANUAL_PACKAGE : (initialPkg?.key ?? MANUAL_PACKAGE));
   const [cpDescription, setCpDescription] = useState<string>(
     initialList[0]?.description ?? "One Close Protection Officer 8 Hours",
   );
   const [cpAmountInput, setCpAmountInput] = useState<string>(
-    initialList[0] && initialList[0].amountExclVat > 0 ? initialList[0].amountExclVat.toFixed(2) : "",
+    initialDisplayed > 0 ? initialDisplayed.toFixed(2) : "",
   );
-  const initialHasCustomManualAmount =
-    typeof request.priceEstimate?.customSecurityCents === "number" && request.priceEstimate.customSecurityCents > 0;
-  const [cpAmountManual, setCpAmountManual] = useState<boolean>(initialHasCustomManualAmount);
+  const [cpAmountManual, setCpAmountManual] = useState<boolean>(initialManual);
+  const [cpClientNote, setCpClientNote] = useState("");
   const [cpDirty, setCpDirty] = useState<boolean>(false);
   const [cpPriceError, setCpPriceError] = useState<string | null>(null);
   const [cpChargeSaved, setCpChargeSaved] = useState(false);
@@ -448,7 +471,8 @@ export function AutoPricingGateway({
   if (lastSyncSignature !== syncSignature) {
     setLastSyncSignature(syncSignature);
     setCpDirty(false);
-    setCpAmountManual(initialHasCustomManualAmount);
+    setCpAmountManual(initialManual);
+    setCpClientNote("");
     if (initialExtracted.selected || initialList.length > 0) {
       const first = initialList[0];
       const pkg =
@@ -457,9 +481,10 @@ export function AutoPricingGateway({
         matchCloseProtectionPackage(first?.description);
       setCpChecked(true);
       setCpItems(initialList);
-      setCpTierState(first?.tier ?? pkg?.key ?? null);
+      setCpPackageKey(initialManual ? MANUAL_PACKAGE : (pkg?.key ?? MANUAL_PACKAGE));
+      setCpTierState(initialManual ? null : (first?.tier ?? pkg?.key ?? null));
       if (first?.description) setCpDescription(first.description);
-      setCpAmountInput(first && first.amountExclVat > 0 ? first.amountExclVat.toFixed(2) : "");
+      setCpAmountInput(initialDisplayed > 0 ? initialDisplayed.toFixed(2) : "");
       const foundUrl = initialList.find((item) => item.invoiceUrl)?.invoiceUrl;
       if (foundUrl) setLatestInvoiceUrl(foundUrl);
     } else {
@@ -477,11 +502,7 @@ export function AutoPricingGateway({
   const [showAuditModal, setShowAuditModal] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
 
-  const matchedPkg =
-    matchCloseProtectionPackage(cpTierState) ??
-    matchCloseProtectionPackage(cpDescription) ??
-    matchCloseProtectionPackage(cpItems[0]?.packageKey) ??
-    matchCloseProtectionPackage(cpItems[0]?.tier);
+  const matchedPkg = cpPackageKey === MANUAL_PACKAGE ? null : matchCloseProtectionPackage(cpPackageKey);
 
   const isOnRequest =
     cpChecked &&
@@ -600,6 +621,7 @@ export function AutoPricingGateway({
           body: JSON.stringify({
             amountExclVat: round2(parsedAmt),
             description,
+            clientNote: cpPackageKey === MANUAL_PACKAGE ? cpClientNote.trim() : "",
             sendInvoiceEmail: cpEmailCustomer,
           }),
         });
@@ -686,6 +708,7 @@ export function AutoPricingGateway({
           status: status === "paid" ? undefined : status,
           closeProtectionSelected: true,
           closeProtection: nextItems,
+          clientNote: cpPackageKey === MANUAL_PACKAGE ? cpClientNote.trim() : "",
           regenerateReceipt: true,
           sendMail: cpEmailCustomer,
           sendInvoiceLink: cpEmailCustomer,
@@ -1215,28 +1238,29 @@ export function AutoPricingGateway({
                       </label>
                       <select
                         id="cp-package"
-                        value={matchedPkg?.key ?? "custom"}
+                        value={cpPackageKey}
                         onChange={(e) => {
                           const key = e.target.value;
                           setCpDirty(true);
-                          if (key === "custom") {
+                          setCpPackageKey(key);
+                          if (key === MANUAL_PACKAGE) {
                             setCpTierState(null);
+                            setCpAmountManual(true);
                             return;
                           }
                           const selectedPkg = matchCloseProtectionPackage(key);
                           if (!selectedPkg) return;
                           setCpTierState(selectedPkg.key);
                           setCpDescription(selectedPkg.title);
+                          setCpAmountManual(false);
+                          setCpClientNote("");
                           setCpPriceError(null);
-                          // Preserve a manually entered custom price unless the user explicitly cleared/reset it.
-                          if (!cpAmountManual) {
-                            if (selectedPkg.onRequest) {
-                              setCpAmountInput("");
-                            } else {
-                              const override = closeProtectionRateCents(selectedPkg.key, closeProtectionRates);
-                              const net = override != null ? override / 100 : selectedPkg.defaultExclVat;
-                              if (net != null) setCpAmountInput(net.toFixed(2));
-                            }
+                          if (selectedPkg.onRequest) {
+                            setCpAmountInput("");
+                          } else {
+                            const override = closeProtectionRateCents(selectedPkg.key, closeProtectionRates);
+                            const net = override != null ? override / 100 : selectedPkg.defaultExclVat;
+                            if (net != null) setCpAmountInput(net.toFixed(2));
                           }
                         }}
                         className="h-8 w-full cursor-pointer rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
@@ -1246,7 +1270,7 @@ export function AutoPricingGateway({
                             {pkg.title} — {pkg.rateLabel}
                           </option>
                         ))}
-                        <option value="custom">Custom Close Protection Package</option>
+                        <option value={MANUAL_PACKAGE}>Manual (custom amount)</option>
                       </select>
                     </div>
                     <div>
@@ -1261,9 +1285,11 @@ export function AutoPricingGateway({
                           const val = e.target.value;
                           setCpDescription(val);
                           setCpDirty(true);
+                          if (cpPackageKey === MANUAL_PACKAGE) return;
                           const hit = matchCloseProtectionPackage(val);
                           if (hit) {
                             setCpTierState(hit.key);
+                            setCpPackageKey(hit.key);
                             if (hit.defaultExclVat != null && !cpAmountManual && !cpAmountInput.trim()) {
                               setCpAmountInput(hit.defaultExclVat.toFixed(2));
                             }
@@ -1312,8 +1338,20 @@ export function AutoPricingGateway({
                           const val = e.target.value;
                           setCpAmountInput(val);
                           setCpDirty(true);
-                          setCpAmountManual(val.trim() !== "");
                           if (cpPriceError) setCpPriceError(null);
+                          const parsed = Number(val.trim().replace(",", "."));
+                          const pkg = cpPackageKey === MANUAL_PACKAGE ? null : matchCloseProtectionPackage(cpPackageKey);
+                          const presetCents = pkg && !pkg.onRequest ? closeProtectionRateCents(pkg.key, closeProtectionRates) : null;
+                          const preset = presetCents != null ? presetCents / 100 : pkg && !pkg.onRequest ? pkg.defaultExclVat : null;
+                          if (pkg && preset != null && Number.isFinite(parsed) && Math.abs(parsed - preset) > 0.009) {
+                            setCpPackageKey(MANUAL_PACKAGE);
+                            setCpTierState(null);
+                            setCpAmountManual(true);
+                          } else if (pkg && preset != null && Number.isFinite(parsed) && Math.abs(parsed - preset) <= 0.009) {
+                            setCpAmountManual(false);
+                          } else if (cpPackageKey === MANUAL_PACKAGE) {
+                            setCpAmountManual(val.trim() !== "");
+                          }
                         }}
                         className={`h-8 w-full rounded-lg border px-2.5 font-mono text-xs text-zinc-950 focus:bg-white focus:outline-none ${
                           cpPriceError || cpPriceRequiredAndMissing
@@ -1321,8 +1359,31 @@ export function AutoPricingGateway({
                             : "border-zinc-200 bg-zinc-50 focus:border-zinc-950"
                         }`}
                       />
+                      {cpPackageKey === MANUAL_PACKAGE ? (
+                        <p className="m-0 mt-1 text-[10px] font-medium text-amber-800">Edited manually</p>
+                      ) : null}
                     </div>
                   </div>
+
+                  {cpPackageKey === MANUAL_PACKAGE ? (
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-zinc-600" htmlFor="cp-client-note">
+                        Note for client (optional)
+                      </label>
+                      <textarea
+                        id="cp-client-note"
+                        rows={2}
+                        maxLength={500}
+                        value={cpClientNote}
+                        onChange={(e) => {
+                          setCpClientNote(e.target.value);
+                          setCpDirty(true);
+                        }}
+                        placeholder="Shown in the Close Protection email when you save"
+                        className="min-h-16 w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-950 focus:border-zinc-950 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                  ) : null}
 
                   {(cpPriceError || cpQuotePending) && (
                     <p role="alert" className="m-0 text-[11px] font-semibold text-red-700">

@@ -1862,7 +1862,7 @@ import { fuzzyBookingIntent } from "@/lib/concierge/intent";
 import { bestMatch } from "@/lib/concierge/match";
 import { recordTurn, SESSION_ID } from "@/lib/concierge/store";
 import type { ConciergeMessageMeta } from "@/lib/db/schema";
-import { bagCapacity, FLEET, normalizeVehicleKey, suggestVehicle, vehicleByKey } from "@/lib/fleet/vehicles";
+import { bagCapacity, FLEET, normalizeVehicleKey, recommendBookingVehicle, vehicleByKey } from "@/lib/fleet/vehicles";
 import {
   dayKind,
   displayHourly,
@@ -1876,7 +1876,7 @@ import {
   namedCarRateReply,
   publicRateCard,
 } from "@/lib/concierge/rates";
-import { guestsText, luggageLine } from "@/app/[locale]/_components/booking/guests-picker";
+import { guestsText, luggageLine } from "@/app/[locale]/_components/booking/party-copy";
 import { DEFAULT_LOCALE, isLocale } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -2196,12 +2196,12 @@ function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
       cars: true,
       text: ctx.recName
         ? t(
-            `Here are our electric vehicles. For your party and luggage we recommend the ${ctx.recName}. Choose a car below, or let us choose the best fit.`,
-            `Hier zijn onze elektrische auto's. Voor uw gezelschap en bagage bevelen wij de ${ctx.recName} aan. Kies hieronder een auto, of laat ons de beste keuze maken.`,
+            `Here are our vehicles. For your party and luggage we recommend the ${ctx.recName}. Choose a car below, or let us choose the best fit.`,
+            `Hier zijn onze auto's. Voor uw gezelschap en bagage bevelen wij de ${ctx.recName} aan. Kies hieronder een auto, of laat ons de beste keuze maken.`,
           )
         : t(
-            "Here are our electric vehicles. Choose a car below, or let us choose the best fit.",
-            "Hier zijn onze elektrische auto's. Kies hieronder een auto, of laat ons de beste keuze maken.",
+            "Here are our vehicles. Choose a car below, or let us choose the best fit.",
+            "Hier zijn onze auto's. Kies hieronder een auto, of laat ons de beste keuze maken.",
           ),
     };
   }
@@ -2443,7 +2443,16 @@ function singleRecommendedCarUnsafe(
           images: v.images,
         }));
 
-  const suggested = suggestVehicle(fallbackOffers, { pax, bags }) ?? fallbackOffers[0] ?? null;
+  const suggested = recommendBookingVehicle(
+    fallbackOffers.map((offer) => ({ key: offer.key, seats: offer.seats })),
+    {
+      pax,
+      bags,
+      small,
+      mode: draft.mode === "hourly" ? "hourly" : draft.mode === "oneway" ? "oneway" : undefined,
+      hours: typeof draft.hours === "number" && draft.hours > 0 ? draft.hours : undefined,
+    },
+  );
   const key = suggested ? (normalizeVehicleKey(suggested.key) ?? suggested.key) : null;
   if (!key) return null;
 
@@ -2578,33 +2587,13 @@ function wantsCarList(message: string, history: Turn[]): boolean {
 }
 
 function carsForDraftUnsafe(
-  draft: Draft,
+  _draft: Draft,
   unavailable: ReadonlySet<string>,
   opts: { browse?: boolean; switchedOff?: ReadonlySet<string> } = {},
 ): string[] {
   const blocked = opts.browse ? (opts.switchedOff ?? unavailable) : unavailable;
-  const filterCapacity = !opts.browse && (draft.passengers != null || draft.bags != null);
-  const matching = FLEET.map((vehicle) => vehicle.key).filter((key) => {
-    if (blocked.has(key)) return false;
-    const car = vehicleByKey(key);
-    if (!car) return false;
-    if (!filterCapacity) return true;
-    const seats = car.specs?.passengers;
-    if (seats != null && draft.passengers != null && draft.passengers > seats) return false;
-    if (draft.bags != null && draft.bags > bagCapacity(car)) return false;
-    return true;
-  });
-
-  if (matching.length > 0) return matching;
-
-  return FLEET.map((vehicle) => vehicle.key).filter((key) => {
-    if (blocked.has(key)) return false;
-    const car = vehicleByKey(key);
-    if (!car) return false;
-    const seats = car.specs?.passengers;
-    if (seats != null && draft.passengers != null && draft.passengers > seats) return false;
-    return true;
-  });
+  // Every car still on offer is shown. Party size only chooses the recommended badge, as on the booking form.
+  return FLEET.map((vehicle) => vehicle.key).filter((key) => !blocked.has(key));
 }
 
 function carsForDraft(draft: Draft, unavailable: ReadonlySet<string>, opts: { browse?: boolean; switchedOff?: ReadonlySet<string> } = {}): string[] {
@@ -3269,11 +3258,11 @@ export async function POST(req: Request) {
             reply:
               locale === "nl"
                 ? rec
-                  ? `Hier zijn onze elektrische auto's — voor uw gezelschap en bagage bevelen wij ${rec.name} aan.`
-                  : "Hier zijn onze elektrische executive auto's — kies er een in de lijst."
+                  ? `Hier zijn onze auto's — voor uw gezelschap en bagage bevelen wij ${rec.name} aan.`
+                  : "Hier zijn onze auto's — kies er een in de lijst."
                 : rec
-                  ? `Here are our electric vehicles — for your party and luggage, we recommend ${rec.name}.`
-                  : "Here are our electric executive cars — choose one from the list below.",
+                  ? `Here are our vehicles — for your party and luggage, we recommend ${rec.name}.`
+                  : "Here are our vehicles — choose one from the list below.",
             handoff: false,
             draft: incoming,
             ready: false,
@@ -3387,11 +3376,11 @@ ${faqKnowledgeBase}
           reply:
             locale === "nl"
               ? rec
-                ? `Hier zijn onze elektrische auto's — voor uw gezelschap en bagage bevelen wij ${rec.name} aan.`
-                : "Hier zijn onze elektrische executive auto's — kies er een in de lijst."
+                ? `Hier zijn onze auto's — voor uw gezelschap en bagage bevelen wij ${rec.name} aan.`
+                : "Hier zijn onze auto's — kies er een in de lijst."
               : rec
-                ? `Here are our electric vehicles — for your party and luggage, we recommend ${rec.name}.`
-                : "Here are our electric executive cars — choose one from the list below.",
+                ? `Here are our vehicles — for your party and luggage, we recommend ${rec.name}.`
+                : "Here are our vehicles — choose one from the list below.",
           handoff: false,
           draft,
           ready: false,

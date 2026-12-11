@@ -8,7 +8,8 @@ import { invoiceCents } from "@/lib/moneybird/invoice";
 import { getInvoice, getInvoiceUrl, isSent, liveInvoice } from "@/lib/moneybird/sync";
 import { moneybird } from "@/lib/moneybird/client";
 import { mollieConfig } from "@/lib/mollie/config";
-import { CLOSE_PROTECTION_VAT_BP, chargeBilling } from "@/lib/payments/charges";
+import { CLOSE_PROTECTION_VAT_BP, chargeBilling, vatSplit, withVat } from "@/lib/payments/charges";
+import { closeProtectionNetCentsFromPrice } from "@/lib/pricing/close-protection";
 import { balanceDueOn } from "@/lib/payments/schedule";
 import {
   bookingTotalEuros,
@@ -147,11 +148,42 @@ export type AddResult =
     }
   | { error: string };
 
+const euroLabel = (cents: number) => `€${(Math.round(cents) / 100).toFixed(2)}`;
+
+/**
+ * Close Protection the customer has already paid, and the amount already on the booking, both excl. VAT.
+ * A paid booking's price counts only when no paid charge already holds that amount.
+ */
+function closeProtectionCoverage(
+  booking: { status: string; paymentStatus: string | null; priceEstimate: Parameters<typeof closeProtectionNetCentsFromPrice>[0] },
+  charges: { status: string; billing: string; amountCents: number; vatBasisPoints: number; paidAt: Date | null; invoiceState: string | null }[],
+): { paidNetCents: number; coveredNetCents: number } {
+  const bookingPaid = booking.status === "paid" || booking.paymentStatus === "PAID";
+  let paidFromCharges = 0;
+  let activeNet = 0;
+  for (const charge of charges) {
+    if (charge.status !== "active") continue;
+    const net = vatSplit(charge.amountCents, charge.vatBasisPoints).netCents;
+    activeNet += net;
+    const chargePaid = charge.paidAt != null || charge.invoiceState === "paid" || (charge.billing === "balance" && bookingPaid);
+    if (chargePaid) paidFromCharges += net;
+  }
+  const priceNet = bookingPaid ? closeProtectionNetCentsFromPrice(booking.priceEstimate) : 0;
+  const paidNetCents = paidFromCharges > 0 ? paidFromCharges : priceNet;
+  const coveredNetCents = activeNet + (paidFromCharges > 0 ? 0 : priceNet);
+  return { paidNetCents, coveredNetCents };
+}
+
 /** `amountCents` includes the VAT (the team types it excl. VAT; the action adds the 21%). */
 export async function addCloseProtection(input: {
   requestId: string;
+  /** Gross cents to invoice when `enteredNetCents` is omitted. */
   amountCents: number;
+  /** The new Close Protection total excl. VAT, in cents. A later change invoices only the unpaid difference. */
+  enteredNetCents?: number;
   description: string;
+  /** Optional sentence for the customer email. Empty leaves the default email unchanged. */
+  clientNote?: string | null;
   adminId: string;
   notify: boolean;
 }): Promise<AddResult> {
@@ -222,20 +254,55 @@ export async function addCloseProtection(input: {
 
     const baseTotalCents = Math.max(0, total - removedPreGenGrossCents - cancelledBalanceCents);
 
+    const enteredNet = input.enteredNetCents ?? vatSplit(input.amountCents, CLOSE_PROTECTION_VAT_BP).netCents;
+    const clientNote = input.clientNote?.trim().replace(/\s+/g, " ").slice(0, 500) || null;
+    const priorCharges = await tx
+      .select({
+        status: c.status,
+        billing: c.billing,
+        amountCents: c.amountCents,
+        vatBasisPoints: c.vatBasisPoints,
+        paidAt: c.paidAt,
+        invoiceState: c.invoiceState,
+      })
+      .from(c)
+      .where(and(eq(c.requestId, r.id), eq(c.kind, "close_protection")));
+    const { paidNetCents, coveredNetCents } = closeProtectionCoverage(r, priorCharges);
+    let invoiceNet = enteredNet;
+    let description = input.description;
+    let priceDifference = false;
+    if (!canOverwriteExistingCp && paidNetCents > 0) {
+      const delta = enteredNet - coveredNetCents;
+      if (delta <= 0) {
+        return {
+          ok: false as const,
+          error: "This Close Protection amount is already covered by what the customer has paid. Enter a higher amount to invoice the difference.",
+        };
+      }
+      if (delta < 100) {
+        return { ok: false as const, error: "The Close Protection price difference must be at least €1.00 excl. VAT." };
+      }
+      invoiceNet = delta;
+      priceDifference = true;
+      description = `Close Protection price difference (adjusted from ${euroLabel(paidNetCents)} to ${euroLabel(enteredNet)} excl. VAT). This invoice covers the remaining ${euroLabel(delta)} excl. VAT.`;
+      if (clientNote) description = `${description} ${clientNote}`.slice(0, 800);
+    }
+    const invoiceGross = withVat(invoiceNet, CLOSE_PROTECTION_VAT_BP);
+
     const [charge] = await tx
       .insert(c)
       .values({
         requestId: r.id,
         kind: "close_protection",
-        description: input.description,
-        amountCents: input.amountCents,
+        description,
+        amountCents: invoiceGross,
         vatBasisPoints: CLOSE_PROTECTION_VAT_BP,
         billing,
         createdBy: input.adminId,
       })
       .returning();
 
-    const changes: RequestEventChange[] = [{ kind: "closeProtection", amount: euros(input.amountCents), billing }];
+    const changes: RequestEventChange[] = [{ kind: "closeProtection", amount: euros(invoiceGross), billing }];
     const set: Partial<typeof q.$inferInsert> = {
       closeProtection: true,
       ...(strippedPrice !== r.priceEstimate ? { priceEstimate: strippedPrice } : {}),
@@ -243,7 +310,7 @@ export async function addCloseProtection(input: {
     };
     if (billing === "balance") {
       const before = bookingTotalEuros(r);
-      const after = euros(baseTotalCents + input.amountCents);
+      const after = euros(baseTotalCents + invoiceGross);
       set.quotedAmount = after;
       if (before !== after) changes.push({ kind: "quote", from: before, to: after });
     } else if (removedPreGenGrossCents > 0 || cancelledBalanceCents > 0) {
@@ -261,7 +328,7 @@ export async function addCloseProtection(input: {
       params: { changes },
     });
 
-    return { ok: true, billing, charge, booking: { ...r, ...set } } as const;
+    return { ok: true, billing, charge, booking: { ...r, ...set }, priceDifference, clientNote } as const;
   });
 
   if (!result.ok) return { error: result.error };
@@ -329,6 +396,8 @@ export async function addCloseProtection(input: {
         vatBasisPoints: charge.vatBasisPoints,
         billing: charge.billing,
         invoiceUrl: resolvedInvoiceUrl,
+        clientNote: result.clientNote,
+        priceDifference: result.priceDifference,
       },
       result.billing === "balance" ? balanceDueOn(booking.paymentPlan, booking.pickupAt) : null,
       attachments,

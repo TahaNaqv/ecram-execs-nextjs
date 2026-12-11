@@ -90,6 +90,7 @@ export function DateTimeField({
   /** Minutes after now in the Netherlands that cannot be chosen. Booking pick-ups use at least two hours. */
   leadMinutes = MIN_PICKUP_LEAD_MINUTES,
   leadError = LEAD_ERROR,
+  footerNote,
 }: {
   id: string;
   name?: string;
@@ -117,6 +118,8 @@ export function DateTimeField({
   leadMinutes?: number;
   /** Shown in the calendar footer when the chosen time is inside the lead window. */
   leadError?: string;
+  /** Standing note in the calendar footer. Hidden while `leadError` is showing, so the two do not stack. */
+  footerNote?: string;
 }) {
   const initial = useMemo(() => parseDateTime(defaultValue ?? ""), [defaultValue]);
   const [day, setDay] = useState<Day | null>(initial?.day ?? null);
@@ -604,6 +607,8 @@ export function DateTimeField({
             <p id={leadErrorId} role="alert" className={`m-0 mt-2 text-[12px] leading-snug ${admin ? "text-[#b42318]" : "text-[#ffb4ab]"}`}>
               {calendarError}
             </p>
+          ) : footerNote ? (
+            <p className={`m-0 mt-2 text-[12px] leading-snug ${admin ? "text-zinc-500" : "text-[#aab2cf]"}`}>{footerNote}</p>
           ) : null}
           <button
             type="button"

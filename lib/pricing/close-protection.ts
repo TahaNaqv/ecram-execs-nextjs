@@ -202,6 +202,31 @@ export function matchCloseProtectionPackage(rawValue: unknown): CloseProtectionP
   return null;
 }
 
+function storedCents(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value);
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.round(parsed);
+  }
+  return 0;
+}
+
+/** Close Protection already stored on a booking price, in euro cents excl. VAT. Extras win over the summary fields. */
+export function closeProtectionNetCentsFromPrice(price: {
+  extras?: unknown;
+  customSecurityCents?: unknown;
+  closeProtectionRateCents?: unknown;
+} | null | undefined): number {
+  if (!price) return 0;
+  const extras = Array.isArray(price.extras) ? price.extras : [];
+  const fromExtras = extras.reduce((sum, line) => {
+    if (!isCloseProtectionExtraLine(line) || !line || typeof line !== "object") return sum;
+    return sum + storedCents((line as { amount?: unknown }).amount);
+  }, 0);
+  if (fromExtras > 0) return fromExtras;
+  return storedCents(price.customSecurityCents) || storedCents(price.closeProtectionRateCents);
+}
+
 export function isCloseProtectionExtraLine(line: unknown): boolean {
   if (!line || typeof line !== "object") return false;
   const rec = line as Record<string, unknown>;

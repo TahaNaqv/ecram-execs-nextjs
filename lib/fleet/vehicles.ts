@@ -9,6 +9,15 @@
  */
 
 export const VEHICLE_KEYS = ["mercedes_vle_300", "audi", "cadillac_escalade", "range_rover", "hongqi_e_hs9", "mercedes_esprinter"] as const;
+
+/** "PREIMIUM" was typed into at least one vehicle name. The title shows the corrected spelling. */
+export function displayVehicleName(name: string): string {
+  return name.replace(/preimium/gi, (word) => {
+    if (word === word.toUpperCase()) return "PREMIUM";
+    if (word[0] === word[0]?.toUpperCase()) return "Premium";
+    return "premium";
+  });
+}
 export type VehicleKey = (typeof VEHICLE_KEYS)[number];
 
 export type Amenity = "executive_seating" | "in_car_screens" | "entertainment" | "climate_control" | "refreshments";
@@ -51,6 +60,18 @@ export type OfferedVehicle = {
   corporateRates?: { weekday: number; saturday: number; sunday: number } | null;
   /** Included kilometres per booked hour (whole km). Null when non-applicable (e.g. luggage trailer). */
   includedKmPerHour?: number | null;
+  /** Manufacturer electric range in km, when the team saved one for a car that is not in the printed fleet. */
+  rangeKm?: number | null;
+  /** Sentence shown for electric range. Empty falls back to the kilometre figure. */
+  electricRange?: string | null;
+  minBookingHours?: number | null;
+  maxBookingHours?: number | null;
+  /** Luxury features sentence shown in the detail modal. */
+  luxuryFeatures?: string | null;
+  /** Luggage sentence shown in the detail modal. */
+  luggageDescription?: string | null;
+  /** Luxury features saved with the car, shown when the printed fleet has no amenity list for it. */
+  amenities?: string[];
   /** Corporate extra-kilometre rate in euro cents per km. */
   corporateRatePerKm?: number | null;
   /** Public extra-kilometre rate in euro cents per km. */
@@ -74,6 +95,14 @@ export type FleetVehicle = {
   /** What the client has told us the vehicle is. Decides whether an electric-range answer is offered (not for "ice"); no badge is shown. Confirm per model before launch. */
   drivetrain: "bev" | "phev" | "ice";
   specs?: VehicleSpecs;
+  /** Answers saved on the vehicle record. A blank field falls back to the printed specs. */
+  detail?: {
+    electricRange?: string | null;
+    minBookingHours?: number | null;
+    maxBookingHours?: number | null;
+    luxuryFeatures?: string | null;
+    luggageDescription?: string | null;
+  };
   /**
    * When a vehicle is not on the road yet: the expected launch, as the client words it (e.g. "Q2 2027"). The default only:
    * the team switches a model between "coming soon" and bookable on the admin vehicles page (lib/fleet/catalog.ts
@@ -625,4 +654,36 @@ export function suggestVehicle(offered: readonly { key: string }[], need: { pax:
   const roomy = seating.filter((v) => bagCapacity(v) >= need.bags);
   const candidates = roomy.length > 0 ? roomy : [...seating].sort((a, b) => bagCapacity(b) - bagCapacity(a)).slice(0, 1);
   return [...candidates].sort((a, b) => seats(a) - seats(b) || bagCapacity(b) - bagCapacity(a) || FLEET.indexOf(a) - FLEET.indexOf(b))[0];
+}
+
+/** Party and service details the booking form uses when it highlights a car. */
+export type BookingVehicleNeed = {
+  pax: number;
+  /** Large suitcases, checked against the boot. */
+  bags: number;
+  /** Small bags and hand luggage. They ride in the cabin and do not change which car fits. */
+  small?: number;
+  mode?: "oneway" | "hourly";
+  hours?: number;
+};
+
+/**
+ * The car the booking form highlights. Every offered car stays on the list; this only picks the badge.
+ * Cars that seat the party are preferred. Among those, the smallest that takes the large suitcases wins.
+ * When none seat the party, the same fit is tried on the full list (the form then suggests a mix of cars).
+ */
+export function recommendBookingVehicle(
+  offered: readonly { key: string; seats?: number | null }[],
+  need: BookingVehicleNeed,
+): FleetVehicle | undefined {
+  const known = offered.flatMap((offer) => {
+    const vehicle = vehicleByKey(offer.key);
+    if (!vehicle) return [];
+    const seats = offer.seats ?? vehicle.specs?.passengers ?? 0;
+    return [{ vehicle, seats }];
+  });
+  if (known.length === 0) return undefined;
+  const fitting = known.filter((row) => row.seats >= need.pax);
+  const pool = (fitting.length > 0 ? fitting : known).map((row) => row.vehicle);
+  return suggestVehicle(pool, { pax: need.pax, bags: need.bags });
 }

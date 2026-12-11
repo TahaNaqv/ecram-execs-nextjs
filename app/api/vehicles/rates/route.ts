@@ -8,6 +8,7 @@ import { switchedOffKeys } from "@/lib/fleet/vehicles";
 /**
  * Live bookable fleet, coming-soon map, unavailable keys, rate overrides (hourly + per-km allowance/rates), and Close
  * Protection rates. Uncached so changes saved in /admin/vehicles or /admin/desk take effect immediately on open tabs.
+ * Custom cars include the saved electric range and amenity list.
  */
 export async function GET() {
   try {

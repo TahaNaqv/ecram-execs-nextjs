@@ -323,6 +323,20 @@
       "when": 1796637172785,
       "tag": "0045_shiny_marauders",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796700000000,
+      "tag": "0046_vehicle_specs",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796800000000,
+      "tag": "0047_vehicle_modal_specs",
+      "breakpoints": true
     }
   ]
 }

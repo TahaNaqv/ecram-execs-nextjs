@@ -17,12 +17,26 @@ export type DatePromptCopy = {
  * instead of typing. Pressing Done in the calendar, or the button under it, hands the choice back as "YYYY-MM-DDTHH:mm"
  * (Netherlands time).
  */
-export function DatePrompt({ locale, copy, onChoose }: { locale: string; copy: DatePromptCopy; onChoose: (value: string) => void }) {
+export function DatePrompt({
+  locale,
+  copy,
+  onChoose,
+  leadMinutes = MIN_PICKUP_LEAD_MINUTES,
+  leadNotice,
+}: {
+  locale: string;
+  copy: DatePromptCopy;
+  onChoose: (value: string) => void;
+  /** Minutes of notice from booking rules. The calendar blocks anything sooner. */
+  leadMinutes?: number;
+  /** Footer sentence, already filled with that notice (Netherlands time). */
+  leadNotice?: string;
+}) {
   const id = useId();
   const [value, setValue] = useState("");
-  const tooSoon = Boolean(value) && isBeforeLead(value, amsterdamWall(), MIN_PICKUP_LEAD_MINUTES);
+  const tooSoon = Boolean(value) && isBeforeLead(value, amsterdamWall(), leadMinutes);
   const confirm = (next: string) => {
-    if (!next || isBeforeLead(next, amsterdamWall(), MIN_PICKUP_LEAD_MINUTES)) return;
+    if (!next || isBeforeLead(next, amsterdamWall(), leadMinutes)) return;
     onChoose(next);
   };
   return (
@@ -31,7 +45,20 @@ export function DatePrompt({ locale, copy, onChoose }: { locale: string; copy: D
         {copy.label}
       </label>
       <div className="rounded-xl border border-solid border-ink-600 bg-ink-900 px-3.5 py-2">
-        <DateTimeField id={id} locale={locale} copy={copy.picker} tone="dark" size="md" className="text-white placeholder:text-ink-450" defaultOpen leadMinutes={MIN_PICKUP_LEAD_MINUTES} onValueChange={setValue} onDone={confirm} />
+        <DateTimeField
+          id={id}
+          locale={locale}
+          copy={copy.picker}
+          tone="dark"
+          size="md"
+          className="text-white placeholder:text-ink-450"
+          defaultOpen
+          leadMinutes={leadMinutes}
+          leadError={leadNotice}
+          footerNote={leadNotice}
+          onValueChange={setValue}
+          onDone={confirm}
+        />
       </div>
       <button
         type="button"

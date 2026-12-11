@@ -52,6 +52,8 @@ export async function saveComingSoon(formData: FormData): Promise<{ ok: true; so
   }
   revalidatePath("/admin/vehicles");
   revalidatePath("/admin");
+  revalidatePath("/api/vehicles/rates");
+  revalidatePath("/api/vehicles/unavailable");
   refresh();
   return { ok: true, soon: value };
 }

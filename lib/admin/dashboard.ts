@@ -6,7 +6,7 @@ import { listedCorporatePartners } from "@/lib/admin/live-queries";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
-import { normalizeVehicleKey, vehicleModel } from "@/lib/fleet/vehicles";
+import { displayVehicleName, normalizeVehicleKey, vehicleModel } from "@/lib/fleet/vehicles";
 
 const { quoteRequests: q, vehicles, corporateContacts: contacts, payments: pay, moneybirdInvoices: mb } = schema;
 
@@ -201,12 +201,12 @@ export const fleetStatus = cache(async (): Promise<FleetRow[]> => {
   }
   return all.map((v) => ({
     id: v.id,
-    name: v.name,
+    name: displayVehicleName(v.name),
     modelKey: v.modelKey,
     available: unitIsAvailable(v, soon),
     nextAt: next.get(vehicleModel(v) ?? v.id) ?? null,
     batterySoC: v.batterySoC,
-    rangeKm: v.evRangeKm,
+    rangeKm: v.evRangeKm ?? 0,
   }));
 });
 

@@ -14,7 +14,7 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { customerHourly, defaultExtraKmRate, defaultKmPerHour, defaultRateCard, formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
 import { MODEL_TEMPLATES, modelTemplate, type ModelTemplate } from "@/lib/fleet/templates";
-import { FLEET, isTrailerVehicle, UPCOMING, vehicleModel } from "@/lib/fleet/vehicles";
+import { displayVehicleName, FLEET, isTrailerVehicle, UPCOMING, vehicleModel } from "@/lib/fleet/vehicles";
 import { catalogTallyModels, modelTally, tallyKey } from "@/lib/fleet/tally";
 import { pushToast } from "../../_components/action-feedback";
 
@@ -83,6 +83,12 @@ function catalogPlaceholders(registered: readonly VehicleRow[]): EditableVehicle
       licensePlate: null,
       color: null,
       evRangeKm: 0,
+      electricRange: null,
+      minBookingHours: null,
+      maxBookingHours: null,
+      luxuryFeatures: null,
+      luggageDescription: null,
+      amenities: [],
       batterySoC: 0,
       status: "unavailable",
       apkExpiry: null,
@@ -371,7 +377,7 @@ function PhotographField({
         </button>
       </div>
 
-      <p className="m-0 mt-2 text-xs font-medium leading-5 text-neutral-700">
+      <p className="m-0 mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-5 text-emerald-800">
         {spec.includes(":") ? (
           <>
             <span className="font-semibold">{spec.slice(0, spec.indexOf(":") + 1)}</span>
@@ -380,8 +386,8 @@ function PhotographField({
         ) : (
           spec
         )}
+        {hint ? ` ${hint}` : ""}
       </p>
-      <p className="m-0 mt-1 text-xs leading-5 text-neutral-500">{hint}</p>
       {photoNotice ? (
         <p role="alert" className="m-0 mt-1 text-[12px] font-medium text-amber-700">
           {photoNotice}
@@ -507,7 +513,7 @@ function fillFromModel(form: HTMLFormElement | null, template: ModelTemplate) {
   const pdf = pdfRatePlaceholders(template);
   const setValueAndPlaceholder = (name: string, val: number | string | null, placeholder?: string) => {
     const input = form.elements.namedItem(name);
-    if (input instanceof HTMLInputElement) {
+    if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
       input.value = val == null ? "" : String(val);
       if (placeholder) input.placeholder = placeholder;
     }
@@ -517,6 +523,11 @@ function fillFromModel(form: HTMLFormElement | null, template: ModelTemplate) {
   setValueAndPlaceholder("seats", template.seats, String(template.seats));
   setValueAndPlaceholder("luggage", template.luggage, String(template.luggage));
   setValueAndPlaceholder("evRangeKm", template.rangeKm, String(template.rangeKm));
+  setValueAndPlaceholder("electricRange", template.electricRange, template.electricRange ?? "");
+  setValueAndPlaceholder("minBookingHours", template.minBookingHours, template.minBookingHours != null ? String(template.minBookingHours) : "4");
+  setValueAndPlaceholder("maxBookingHours", template.maxBookingHours, template.maxBookingHours != null ? String(template.maxBookingHours) : "24");
+  setValueAndPlaceholder("luxuryFeatures", template.luxuryFeatures);
+  setValueAndPlaceholder("luggageDescription", template.luggageDescription, template.luggageDescription ?? "");
   setValueAndPlaceholder("rateWeekday", euros(template.rates.public.weekday), pdf.public.weekday);
   setValueAndPlaceholder("rateSaturday", euros(template.rates.public.saturday), pdf.public.saturday);
   setValueAndPlaceholder("rateSunday", euros(template.rates.public.sunday), pdf.public.sunday);
@@ -850,7 +861,7 @@ export function FleetComplianceSentinel({
     const rows = vehicleList
       .map(
         (v) =>
-          `"${v.id}","${v.name}","${v.licensePlate ?? ""}","${v.batterySoC}%","${v.evRangeKm} km","${v.status}","${v.iltPermitStatus}","${v.apkExpiry ?? ""}","${v.insuranceExpiry ?? ""}"`,
+          `"${v.id}","${v.name}","${v.licensePlate ?? ""}","${v.batterySoC}%","${v.evRangeKm ?? ""} km","${v.status}","${v.iltPermitStatus}","${v.apkExpiry ?? ""}","${v.insuranceExpiry ?? ""}"`,
       )
       .join("\n");
     const link = document.createElement("a");
@@ -1127,7 +1138,7 @@ export function FleetComplianceSentinel({
                             </div>
                           </div>
                         </td>
-                        <td className="px-3 py-3.5 font-mono text-zinc-700">{`${veh.evRangeKm} km`}</td>
+                        <td className="px-3 py-3.5 font-mono text-zinc-700">{veh.evRangeKm == null ? "—" : `${veh.evRangeKm} km`}</td>
                         {renderDayRates(veh, "weekday", veh.rateWeekday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-900")}
                         {renderDayRates(veh, "saturday", veh.rateSaturday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700")}
                         {renderDayRates(veh, "sunday", veh.rateSunday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700")}
@@ -1308,14 +1319,24 @@ export function FleetComplianceSentinel({
                 startTransition(async () => {
                   const result = await addVehicle(data);
                   if (result.ok) {
-                    const nextName = String(data.get("name") ?? editor?.name ?? "");
+                    const nextName = displayVehicleName(String(data.get("name") ?? editor?.name ?? ""));
                     const nextPlate = String(data.get("licensePlate") ?? "").trim() || null;
                     const nextColor = String(data.get("color") ?? "").trim() || null;
                     const nextApk = String(data.get("apkExpiry") ?? "").trim() || null;
                     const nextIns = String(data.get("insuranceExpiry") ?? "").trim() || null;
                     const nextSeats = String(data.get("seats") ?? "").trim() ? Number(data.get("seats")) : null;
                     const nextLuggage = String(data.get("luggage") ?? "").trim() ? Number(data.get("luggage")) : null;
-                    const nextRange = String(data.get("evRangeKm") ?? "").trim() ? Number(data.get("evRangeKm")) : editor?.evRangeKm ?? 0;
+                    const rangeRaw = String(data.get("evRangeKm") ?? "").trim();
+                    const nextRange = rangeRaw ? Number(data.get("evRangeKm")) : null;
+                    const nextLuxury = String(data.get("luxuryFeatures") ?? "").trim() || null;
+                    const nextElectricRange = String(data.get("electricRange") ?? "").trim() || null;
+                    const nextLuggageDetails = String(data.get("luggageDescription") ?? "").trim() || null;
+                    const nextMinHours = String(data.get("minBookingHours") ?? "").trim() ? Number(data.get("minBookingHours")) : null;
+                    const nextMaxHours = String(data.get("maxBookingHours") ?? "").trim() ? Number(data.get("maxBookingHours")) : null;
+                    const nextAmenities = (nextLuxury ?? "")
+                      .split(/[\r\n,]+/)
+                      .map((line) => line.trim())
+                      .filter(Boolean);
                     const nextWeekday = parseEuroToCents(data.get("rateWeekday"));
                     const nextSaturday = parseEuroToCents(data.get("rateSaturday"));
                     const nextSunday = parseEuroToCents(data.get("rateSunday"));
@@ -1350,6 +1371,12 @@ export function FleetComplianceSentinel({
                                 seats: nextSeats,
                                 luggage: nextLuggage,
                                 evRangeKm: nextRange,
+                                electricRange: nextElectricRange,
+                                minBookingHours: nextMinHours,
+                                maxBookingHours: nextMaxHours,
+                                luxuryFeatures: nextLuxury,
+                                luggageDescription: nextLuggageDetails,
+                                amenities: nextAmenities,
                                 rateWeekday: nextWeekday,
                                 rateSaturday: nextSaturday,
                                 rateSunday: nextSunday,
@@ -1384,6 +1411,7 @@ export function FleetComplianceSentinel({
                       : result.error === "kmRate" ? copy.kmRateInvalid
                       : result.error === "seats" || result.error === "luggage" ? copy.seatsInvalid
                       : result.error === "range" ? copy.rangeInvalid
+                      : result.error === "hours" ? copy.bookingHoursInvalid
                       : result.error === "apk-past" ? copy.apkPast
                       : result.error === "insurance-past" ? copy.insurancePast
                       : copy.formError;
@@ -1488,6 +1516,77 @@ export function FleetComplianceSentinel({
                     max={2000}
                     placeholder={activeTemplate ? String(activeTemplate.rangeKm) : "450"}
                     defaultValue={editor?.evRangeKm ?? ""}
+                    className={fieldClass}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-3.5">
+                <div>
+                  <p className="m-0 text-xs font-semibold text-zinc-900">{copy.specSection}</p>
+                  <p className="m-0 mt-1 text-xs text-neutral-500">{copy.specSectionHint}</p>
+                </div>
+                <div className="min-w-0">
+                  <label className={labelClass} htmlFor="vehicle-electric-range">{copy.labelElectricRange}</label>
+                  <input
+                    id="vehicle-electric-range"
+                    name="electricRange"
+                    type="text"
+                    maxLength={400}
+                    placeholder={copy.electricRangePlaceholder}
+                    defaultValue={editor?.electricRange ?? ""}
+                    className={fieldClass}
+                  />
+                </div>
+                <div className="grid min-w-0 grid-cols-1 items-start gap-4 sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <label className={labelClass} htmlFor="vehicle-min-hours">{copy.labelMinBooking}</label>
+                    <input
+                      id="vehicle-min-hours"
+                      name="minBookingHours"
+                      type="number"
+                      min={1}
+                      max={72}
+                      placeholder="4"
+                      defaultValue={editor?.minBookingHours ?? ""}
+                      className={fieldClass}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className={labelClass} htmlFor="vehicle-max-hours">{copy.labelMaxBooking}</label>
+                    <input
+                      id="vehicle-max-hours"
+                      name="maxBookingHours"
+                      type="number"
+                      min={1}
+                      max={72}
+                      placeholder="24"
+                      defaultValue={editor?.maxBookingHours ?? ""}
+                      className={fieldClass}
+                    />
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <label className={labelClass} htmlFor="vehicle-luxury">{copy.labelLuxuryFeatures}</label>
+                  <textarea
+                    id="vehicle-luxury"
+                    name="luxuryFeatures"
+                    rows={3}
+                    maxLength={800}
+                    placeholder={copy.luxuryFeaturesPlaceholder}
+                    defaultValue={editor ? (editor.luxuryFeatures ?? (editor.amenities.length ? editor.amenities.join(", ") : "")) : copy.luxuryFeaturesPlaceholder}
+                    className={`${fieldClass} min-h-20 resize-y`}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className={labelClass} htmlFor="vehicle-luggage-details">{copy.labelLuggageDetails}</label>
+                  <input
+                    id="vehicle-luggage-details"
+                    name="luggageDescription"
+                    type="text"
+                    maxLength={400}
+                    placeholder={copy.luggageDetailsPlaceholder}
+                    defaultValue={editor?.luggageDescription ?? ""}
                     className={fieldClass}
                   />
                 </div>

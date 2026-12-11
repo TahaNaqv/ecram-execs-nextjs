@@ -5,7 +5,7 @@ import { bookingEuros } from "@/lib/admin/queries";
 import { bookingTotalEuros, defaultExtraKmRate, defaultKmPerHour, RATE_OVERRIDES_KEY, type RateOverrides } from "@/lib/pricing/rates";
 import { requireAdmin } from "@/lib/auth/session";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
-import { FLEET, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
+import { displayVehicleName, FLEET, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
 import { db, schema } from "@/lib/db";
 import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
 
@@ -32,7 +32,7 @@ export const getDispatchVehicles = cache(async (): Promise<DispatchVehicleRow[]>
       plate: v.licensePlate,
       color: v.color,
       batterySoC: v.batterySoC,
-      rangeKm: v.evRangeKm,
+      rangeKm: sql<number>`coalesce(${v.evRangeKm}, 0)`.mapWith(Number),
       status: v.status,
       iltPermitStatus: v.iltPermitStatus,
     })
@@ -214,7 +214,13 @@ export type VehicleRow = {
   vin: string | null;
   licensePlate: string | null;
   color: string | null;
-  evRangeKm: number;
+  evRangeKm: number | null;
+  electricRange: string | null;
+  minBookingHours: number | null;
+  maxBookingHours: number | null;
+  luxuryFeatures: string | null;
+  luggageDescription: string | null;
+  amenities: string[];
   batterySoC: number;
   status: string;
   apkExpiry: string | null;
@@ -287,6 +293,12 @@ export const getAllVehicles = cache(async (): Promise<VehicleRow[]> => {
           includedKmPerHour: v.includedKmPerHour,
           corporateRatePerKm: v.corporateRatePerKm,
           publicRatePerKm: v.publicRatePerKm,
+          electricRange: v.electricRange,
+          minBookingHours: v.minBookingHours,
+          maxBookingHours: v.maxBookingHours,
+          luxuryFeatures: v.luxuryFeatures,
+          luggageDescription: v.luggageDescription,
+          amenities: v.amenities,
           modelKey: v.modelKey,
           updatedAt: v.updatedAt,
         })
@@ -294,31 +306,54 @@ export const getAllVehicles = cache(async (): Promise<VehicleRow[]> => {
         .orderBy(asc(v.name));
     } catch (error) {
       if (!isMissingColumnError(error)) throw error;
-      const base = await db
-        .select({
-          id: v.id,
-          name: v.name,
-          vin: v.vin,
-          licensePlate: v.licensePlate,
-          color: v.color,
-          evRangeKm: v.evRangeKm,
-          batterySoC: v.batterySoC,
-          status: v.status,
-          apkExpiry: v.apkExpiry,
-          insuranceExpiry: v.insuranceExpiry,
-          iltPermitStatus: v.iltPermitStatus,
-          images: v.images,
-          seats: v.seats,
-          luggage: v.luggage,
-          rateWeekday: v.rateWeekday,
-          rateSaturday: v.rateSaturday,
-          rateSunday: v.rateSunday,
-          modelKey: v.modelKey,
-          updatedAt: v.updatedAt,
-        })
-        .from(v)
-        .orderBy(asc(v.name));
-      return base.map((row) => ({ ...row, includedKmPerHour: null, corporateRatePerKm: null, publicRatePerKm: null }));
+      const legacy = {
+        id: v.id,
+        name: v.name,
+        vin: v.vin,
+        licensePlate: v.licensePlate,
+        color: v.color,
+        evRangeKm: v.evRangeKm,
+        batterySoC: v.batterySoC,
+        status: v.status,
+        apkExpiry: v.apkExpiry,
+        insuranceExpiry: v.insuranceExpiry,
+        iltPermitStatus: v.iltPermitStatus,
+        images: v.images,
+        seats: v.seats,
+        luggage: v.luggage,
+        rateWeekday: v.rateWeekday,
+        rateSaturday: v.rateSaturday,
+        rateSunday: v.rateSunday,
+        modelKey: v.modelKey,
+        updatedAt: v.updatedAt,
+      };
+      const blankKm = { includedKmPerHour: null, corporateRatePerKm: null, publicRatePerKm: null };
+      const blankModal = {
+        electricRange: null as string | null,
+        minBookingHours: null as number | null,
+        maxBookingHours: null as number | null,
+        luxuryFeatures: null as string | null,
+        luggageDescription: null as string | null,
+      };
+      try {
+        const base = await db
+          .select({
+            ...legacy,
+            electricRange: v.electricRange,
+            minBookingHours: v.minBookingHours,
+            maxBookingHours: v.maxBookingHours,
+            luxuryFeatures: v.luxuryFeatures,
+            luggageDescription: v.luggageDescription,
+            amenities: v.amenities,
+          })
+          .from(v)
+          .orderBy(asc(v.name));
+        return base.map((row) => ({ ...row, ...blankKm, amenities: row.amenities ?? [] }));
+      } catch (inner) {
+        if (!isMissingColumnError(inner)) throw inner;
+        const base = await db.select(legacy).from(v).orderBy(asc(v.name));
+        return base.map((row) => ({ ...row, ...blankKm, ...blankModal, amenities: [] as string[] }));
+      }
     }
   };
 
@@ -345,7 +380,9 @@ export const getAllVehicles = cache(async (): Promise<VehicleRow[]> => {
     const trailer = isTrailerVehicle(row);
     return {
       ...row,
+      name: displayVehicleName(row.name),
       images: row.images ?? [],
+      amenities: row.amenities ?? [],
       apkExpiry: asCalendarDate(row.apkExpiry),
       insuranceExpiry: asCalendarDate(row.insuranceExpiry),
       rateWeekday: row.rateWeekday ?? pubOv?.weekday ?? null,

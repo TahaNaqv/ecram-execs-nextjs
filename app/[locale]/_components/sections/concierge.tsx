@@ -1,11 +1,16 @@
 import { ConciergeChat } from "../concierge-chat";
+import { bookingRules, leadMinutesFrom, noticeHoursFrom } from "@/lib/admin/booking-rules";
 import { currentLocale, getDict } from "@/lib/i18n/get-dictionary";
+import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { RETENTION } from "@/lib/retention";
 
 export async function Concierge() {
-  const [locale, d] = await Promise.all([currentLocale(), getDict()]);
+  const [locale, d, rules] = await Promise.all([currentLocale(), getDict(), bookingRules()]);
   const t = d.conciergeSection;
+  const noticeHours = noticeHoursFrom(rules);
+  const leadNotice =
+    noticeHours <= 0 ? t.pickerLeadNone : noticeHours === 1 ? t.pickerLeadOne : interpolate(t.pickerLead, { hours: noticeHours });
   const b = d.booking;
   // The booking form's own words for the card the chat shows when a booking is ready to send
   const card = {
@@ -57,6 +62,8 @@ export async function Concierge() {
               addOns={d.addOns}
               dateTimeCopy={d.dateTimePicker}
               guestsCopy={d.booking}
+              leadMinutes={leadMinutesFrom(rules)}
+              leadNotice={leadNotice}
               privacyHref={localizedPath("/privacy", locale)}
               keepDays={RETENTION.chatDays}
               panelTitle={d.conciergeSection.panelTitle}

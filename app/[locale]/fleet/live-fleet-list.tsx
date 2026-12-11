@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from "react";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
+import type { Locale } from "@/lib/i18n/config";
 import { interpolate } from "@/lib/i18n/interpolate";
-import { MAX_GALLERY_IMAGES, normalizeVehicleKey, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import { publicFleetRows } from "@/lib/fleet/public-card";
+import { MAX_GALLERY_IMAGES, normalizeVehicleKey, vehicleByKey, type Amenity, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { VehicleGallery } from "../_components/vehicle-gallery";
 
@@ -16,6 +18,7 @@ export type FleetCardData = {
   rows: FleetRow[];
   pending?: boolean;
   expected?: string;
+  unavailable?: boolean;
   note?: string;
   alt?: string;
 };
@@ -23,26 +26,30 @@ export type FleetCardData = {
 type RatesPayload = {
   vehicles?: OfferedVehicle[];
   comingSoon?: Record<string, string>;
+  unavailable?: string[];
 };
 
 function Availability({
   expected,
+  unavailable,
   comingSoonLabel,
   t,
 }: {
   expected?: string;
+  unavailable?: boolean;
   comingSoonLabel: string;
   t: Dictionary["fleetPage"];
 }) {
   const soon = Boolean(expected);
+  const off = !soon && unavailable;
   return (
     <span
       className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[12.5px] font-medium tracking-[0.04em] ${
-        soon ? "border-red-500/45 bg-red-500/12 text-red-300" : "border-emerald-500/45 bg-emerald-500/12 text-emerald-300"
+        soon || off ? "border-red-500/45 bg-red-500/12 text-red-300" : "border-emerald-500/45 bg-emerald-500/12 text-emerald-300"
       }`}
     >
-      <span aria-hidden="true" className={`size-2 rounded-full ${soon ? "bg-red-400" : "bg-emerald-400"}`} />
-      {soon ? `${comingSoonLabel} · ${interpolate(t.expected, { when: expected! })}` : t.availableNow}
+      <span aria-hidden="true" className={`size-2 rounded-full ${soon || off ? "bg-red-400" : "bg-emerald-400"}`} />
+      {soon ? `${comingSoonLabel} · ${interpolate(t.expected, { when: expected! })}` : off ? t.unavailableNow : t.availableNow}
     </span>
   );
 }
@@ -125,7 +132,7 @@ function VehicleCard({
         <div className="mt-1 flex flex-col gap-1.5 pt-1">
           <span className="font-display text-[11px] tracking-[0.28em] text-ink-450 uppercase">{fleetPage.availabilityLabel}</span>
           <div>
-            <Availability expected={card.expected} comingSoonLabel={comingSoonLabel} t={fleetPage} />
+            <Availability expected={card.expected} unavailable={card.unavailable} comingSoonLabel={comingSoonLabel} t={fleetPage} />
           </div>
         </div>
       </div>
@@ -137,15 +144,25 @@ function VehicleCard({
  * Renders the SSR-fetched fleet cards and keeps Coming soon / expected availability synced with /api/vehicles/rates
  * on mount and tab focus so admin toggles take effect immediately even on already-open or router-cached tabs.
  */
+const AMENITY_KEY = {
+  executive_seating: "amenityExecutiveSeating",
+  in_car_screens: "amenityInCarScreens",
+  entertainment: "amenityEntertainment",
+  climate_control: "amenityClimateControl",
+  refreshments: "amenityRefreshments",
+} as const satisfies Record<Amenity, keyof Dictionary["fleetSection"]>;
+
 export function LiveFleetList({
   initialCards,
   initialSoon,
+  locale,
   fleetPage,
   fleetSection,
   comingSoonLabel,
 }: {
   initialCards: FleetCardData[];
   initialSoon: Record<string, string>;
+  locale: Locale;
   fleetPage: Dictionary["fleetPage"];
   fleetSection: Dictionary["fleetSection"];
   comingSoonLabel: string;
@@ -153,6 +170,7 @@ export function LiveFleetList({
   const [live, setLive] = useState<{
     comingSoon?: Record<string, string>;
     vehicles?: OfferedVehicle[];
+    unavailable?: string[];
   } | null>(null);
 
   useEffect(() => {
@@ -173,6 +191,7 @@ export function LiveFleetList({
                 ? data.comingSoon
                 : prev?.comingSoon,
             vehicles: Array.isArray(data.vehicles) ? data.vehicles : prev?.vehicles,
+            unavailable: Array.isArray(data.unavailable) ? data.unavailable : prev?.unavailable,
           }));
         })
         .catch(() => {});
@@ -195,6 +214,7 @@ export function LiveFleetList({
   }, []);
 
   const soonMap = live?.comingSoon ?? initialSoon;
+  const unavailable = new Set(live?.unavailable ?? []);
   const liveByKey = new Map<string, OfferedVehicle>();
   for (const offer of live?.vehicles ?? []) {
     liveByKey.set(offer.key, offer);
@@ -210,11 +230,17 @@ export function LiveFleetList({
       soonMap[card.key] ??
       (normalized ? soonMap[normalized] : undefined) ??
       (live ? (liveOffer?.expected ?? undefined) : card.expected);
+    const printed = vehicleByKey(card.key);
+    const off = unavailable.has(card.key) || (normalized ? unavailable.has(normalized) : false);
     return {
       ...card,
       name: liveOffer?.name || card.name,
       images: liveOffer?.images && liveOffer.images.length > 0 ? liveOffer.images.slice(0, MAX_GALLERY_IMAGES) : card.images,
+      rows: liveOffer
+        ? publicFleetRows(liveOffer, printed, fleetPage, locale === "nl" ? "nl" : "en", (amenity) => fleetSection[AMENITY_KEY[amenity]])
+        : card.rows,
       expected: liveExpected || undefined,
+      unavailable: off,
     };
   });
 

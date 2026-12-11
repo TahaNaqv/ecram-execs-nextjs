@@ -29,12 +29,17 @@ export function publishFleetRevalidation(fromServerAction = false) {
   revalidatePath("/[locale]/book", "page");
   revalidatePath("/admin/vehicles");
   revalidatePath("/admin");
+  revalidatePath("/api/vehicles/rates");
+  revalidatePath("/api/vehicles/unavailable");
   revalidateTag(FLEET_CACHE_TAG, "max");
   if (fromServerAction) updateTag(FLEET_CACHE_TAG);
   for (const locale of LOCALES) {
     revalidatePath(localizedPath("/fleet", locale), "page");
     revalidatePath(localizedPath("/book", locale), "page");
     revalidatePath(localizedPath("/corporate-partner/account/new-booking", locale), "page");
+    revalidatePath(`/${locale}`);
+    revalidatePath(`/${locale}/fleet`);
+    revalidatePath(`/${locale}/book`);
   }
 }
 

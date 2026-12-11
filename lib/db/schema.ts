@@ -167,7 +167,20 @@ export const vehicles = pgTable("vehicles", {
   vin: text("vin"),
   licensePlate: text("license_plate"),
   color: text("color"),
-  evRangeKm: integer("ev_range_km").notNull().default(500),
+  /** Manufacturer range in km. Null until the team enters one; a blank registration must not invent a figure. */
+  evRangeKm: integer("ev_range_km"),
+  /** Sentence shown for electric range in the vehicle detail modal. Null uses the kilometre figure, then a fallback. */
+  electricRange: text("electric_range"),
+  /** Minimum booking length in hours for this car. Null uses the company-wide rule in the modal. */
+  minBookingHours: integer("min_booking_hours"),
+  /** Maximum booking length in hours for this car. Null uses the company-wide rule in the modal. */
+  maxBookingHours: integer("max_booking_hours"),
+  /** Luxury features sentence shown in the vehicle detail modal. */
+  luxuryFeatures: text("luxury_features"),
+  /** Luggage sentence shown in the vehicle detail modal, alongside the suitcase count. */
+  luggageDescription: text("luggage_description"),
+  /** Luxury features shown in the vehicle detail modal, one line each. Empty until the team writes them. */
+  amenities: jsonb("amenities").$type<string[]>().notNull().default([]),
   batterySoC: integer("battery_soc").notNull().default(85), // Live battery percentage
   status: text("status").notNull().default("available"), // "available" | "unavailable" | "maintenance"
   apkExpiry: date("apk_expiry"),
@@ -204,6 +217,10 @@ export const vehicles = pgTable("vehicles", {
   check("vehicles_status_known", sql`${t.status} in ('available', 'unavailable', 'maintenance')`),
   check("vehicles_included_km_nonneg", sql`${t.includedKmPerHour} is null or ${t.includedKmPerHour} >= 0`),
   check("vehicles_km_rates_nonneg", sql`(${t.corporateRatePerKm} is null or ${t.corporateRatePerKm} >= 0) and (${t.publicRatePerKm} is null or ${t.publicRatePerKm} >= 0)`),
+  check(
+    "vehicles_booking_hours",
+    sql`(${t.minBookingHours} is null or ${t.minBookingHours} between 1 and 72) and (${t.maxBookingHours} is null or ${t.maxBookingHours} between 1 and 72) and (${t.minBookingHours} is null or ${t.maxBookingHours} is null or ${t.minBookingHours} <= ${t.maxBookingHours})`,
+  ),
 ]);
 
 /** One cost record per battery-electric car: purchase, lease, energy, and the Dutch tax bases. */
