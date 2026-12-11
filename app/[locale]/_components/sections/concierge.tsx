@@ -56,6 +56,7 @@ export async function Concierge() {
               fleetDict={d.fleetSection}
               addOns={d.addOns}
               dateTimeCopy={d.dateTimePicker}
+              guestsCopy={d.booking}
               privacyHref={localizedPath("/privacy", locale)}
               keepDays={RETENTION.chatDays}
               panelTitle={d.conciergeSection.panelTitle}

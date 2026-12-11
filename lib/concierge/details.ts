@@ -15,11 +15,11 @@ const EMAIL = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 const ALONE =
   /\b(?:i am|i'm|im)?\s*(?:travell?ing|traling|traveling)\s+alone\b|\b(?:just me|only me|by myself|on my own|solo)\b|\balone\b/i;
 const PAX =
-  /\b(\d{1,2})\s*(?:passengers?|passngers?|passangers?|persons?|percons?|people|pax)\b/i;
+  /\b(\d{1,2})\s*(?:passengers?|passagiers?|passngers?|passangers?|persons?|percons?|people|pax|gasten)\b/i;
 const LARGE =
   /\b(\d{1,2})\s*(?:large|grote)\s+(?:bags?|suitcases?|luggage|koffers?|bagage)\b|\b(\d{1,2})\s*(?:suitcases?|koffers?)\b|\b(\d{1,2})\s+(?:bags?|luggage|bagage)\b/i;
 const SMALL =
-  /\b(\d{1,2})\s*(?:small|kleine|hand)\s+(?:bags?|suitcases?|tassen|luggage|bagage|koffers?)\b|\b(\d{1,2})\s*(?:backpacks?|rugzakken|hand\s*luggage|handbagage)\b/i;
+  /\b(\d{1,2})\s*(?:small|kleine|hand)\s+(?:bags?|suitcases?|tassen?|luggage|bagage|koffers?)\b|\b(\d{1,2})\s*(?:backpacks?|rugzakken|hand\s*luggage|handbagage)\b/i;
 const NO_BAGS = /\b(?:no|zero|none|geen)\s+(?:large\s+|grote\s+)?(?:bags?|suitcases?|luggage|koffers?|bagage)\b/i;
 const NO_SMALL = /\b(?:no|zero|none|geen)\s+(?:small|kleine|hand)\s+(?:bags?|tassen|luggage|bagage)\b/i;
 const NAME = /\b(?:my name is|i am called|name is|this is)\s+([A-Za-z][A-Za-z'’. -]{1,80})/i;
@@ -165,6 +165,56 @@ export function readCompanyName(message: string): string | undefined {
   if (/\b(?:passenger|suitcase|koffer|bagage|pick-?up|ophalen|phone|telefoon)\b/i.test(text)) return undefined;
   if (!/[A-Za-zÀ-ÿ]/.test(text)) return undefined;
   return text;
+}
+
+const ONE_WAY_RE =
+  /\b(?:one[\s-]*ways?|oneway|enkele\s+r(?:eis|it)|point[\s-]to[\s-]point|transfers?)\b/i;
+const HOURLY_SERVICE_RE =
+  /\b(?:by\s+the\s+hours?|op\s+uurbasis|as\s+directed|chauffeur\s+(?:per\s+uur|by\s+the\s+hour))\b/i;
+const HOURLY_WORD_RE = /\b(?:hourly|per\s+uur)\b/i;
+const HOURLY_RATE_RE =
+  /\b(?:hourly|per\s+uur|per\s+hour)\s+(?:rates?|prices?|tariffs?|fares?|kosten|prijzen|tarieven)\b|\b(?:rates?|prices?|tariffs?|fares?|prijs|tarief|kosten)\s+(?:hourly|per\s+uur|per\s+hour)\b/i;
+const WHOLE_ONE_WAY =
+  /^(?:(?:a\s+)?one[\s-]*way(?:\s+(?:ride|transfer|trip|journey|service))?|oneway|enkele\s+r(?:eis|it)|transfers?)$/i;
+const WHOLE_HOURLY =
+  /^(?:(?:by|per)\s+(?:the\s+)?(?:hours?|uur)|hourly|chauffeur\s+by\s+the\s+hour|op\s+uurbasis)$/i;
+const MODE_CHANGE = /\b(?:change|switch|instead|rather|make\s+it|wijzig|verander|liever)\b/i;
+
+/** "one way", "one-way", "one way ride", and "transfer" are oneway. Hourly / by-the-hour phrases are hourly. A rate question ("hourly rates") is not a service choice. */
+export function readServiceMode(message: string): "oneway" | "hourly" | undefined {
+  const text = message.trim();
+  if (!text) return undefined;
+  if (WHOLE_ONE_WAY.test(text)) return "oneway";
+  if (WHOLE_HOURLY.test(text)) return "hourly";
+  const hourlyWord = HOURLY_WORD_RE.test(text) && !HOURLY_RATE_RE.test(text);
+  const hourly = HOURLY_SERVICE_RE.test(text) || hourlyWord;
+  const oneWay = ONE_WAY_RE.test(text);
+  if (hourly && oneWay) {
+    const notHourly = /\b(?:not|no|nee|geen|instead of|rather than)\s+(?:a\s+)?(?:hourly|by\s+the\s+hours?|per\s+uur)\b/i.test(text);
+    const notOneWay = /\b(?:not|no|nee|geen|instead of|rather than)\s+(?:a\s+)?(?:one[\s-]*ways?|transfers?|enkele\s+r(?:eis|it))\b/i.test(text);
+    if (notHourly && !notOneWay) return "oneway";
+    if (notOneWay && !notHourly) return "hourly";
+    const onlyTransfer = /\btransfers?\b/i.test(text) && !/\b(?:one[\s-]*ways?|oneway|enkele\s+r(?:eis|it)|point[\s-]to[\s-]point)\b/i.test(text);
+    if (onlyTransfer) return "hourly";
+    const hourlyAt = Math.max(text.search(HOURLY_SERVICE_RE), hourlyWord ? text.search(HOURLY_WORD_RE) : -1);
+    const oneAt = text.search(ONE_WAY_RE);
+    return hourlyAt > oneAt ? "hourly" : "oneway";
+  }
+  if (hourly) return "hourly";
+  if (oneWay) return "oneway";
+  return undefined;
+}
+
+/**
+ * Fill service type when this message names one. Keep a type already stored unless this message is the whole answer
+ * ("one way" / "hourly") or the visitor asks to change it.
+ */
+export function mergeServiceMode(draft: Draft, message: string): Draft["mode"] | undefined {
+  const mentioned = readServiceMode(message);
+  if (!mentioned) return draft.mode;
+  const whole = WHOLE_ONE_WAY.test(message.trim()) || WHOLE_HOURLY.test(message.trim());
+  if (!draft.mode || whole || MODE_CHANGE.test(message)) return mentioned;
+  return draft.mode;
 }
 
 export function absorbParty(draft: Draft, message: string, lastAssistant = ""): Draft {

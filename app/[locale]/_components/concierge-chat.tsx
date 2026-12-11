@@ -21,6 +21,8 @@ import {
   type ConciergeLocationPickerState,
   type LocationSuggestion,
 } from "./location-picker";
+import { ConciergeGuestsCard, type GuestsPickerValue } from "./concierge-guests";
+import type { BookingCopy } from "./booking/copy";
 import type { Locale } from "@/lib/i18n/config";
 
 type Message = {
@@ -46,7 +48,23 @@ type Message = {
   /** Close-protection package selector, the same options as the booking form. */
   closeProtection?: boolean;
   closeProtectionRates?: CloseProtectionRateOverrides;
+  /** Inline guests and luggage steppers. Locked after Done. */
+  guestsPicker?: GuestsPickerValue;
+  guestsLocked?: boolean;
 };
+
+function isGuestsPickerState(value: unknown): value is GuestsPickerValue {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  return [v.passengers, v.bags, v.small].every((n) => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 99);
+}
+
+function guestsSummary(copy: BookingCopy, value: GuestsPickerValue): string {
+  const passengers = value.passengers === 1 ? copy.passengerOne : interpolate(copy.passengerMany, { count: value.passengers });
+  const bags = value.bags === 1 ? copy.largeOne : interpolate(copy.largeMany, { count: value.bags });
+  const small = value.small === 1 ? copy.smallOne : interpolate(copy.smallMany, { count: value.small });
+  return `${passengers} · ${bags} · ${small}`;
+}
 
 function isLocationPickerState(value: unknown): value is ConciergeLocationPickerState {
   if (!value || typeof value !== "object") return false;
@@ -256,6 +274,7 @@ export function ConciergeChat({
   fleetDict,
   addOns,
   dateTimeCopy,
+  guestsCopy,
   privacyHref,
   keepDays,
   panelTitle,
@@ -267,6 +286,7 @@ export function ConciergeChat({
   fleetDict: FleetDictionary;
   addOns: ExtraNames;
   dateTimeCopy: DateTimeCopy;
+  guestsCopy: BookingCopy;
   privacyHref: string;
   keepDays: number;
   panelTitle: string;
@@ -288,6 +308,7 @@ export function ConciergeChat({
   const paused = useRef(false);
   const log = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
+  const guestsLock = useRef<number | null>(null);
 
   const starterChips = [
     { label: copy.chipBook || "Book A Ride", query: copy.chipBookQuery || "I would like to book a ride." },
@@ -356,14 +377,14 @@ export function ConciergeChat({
     return `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(intro + formatted + "\n\n(Transferred from website concierge)")}`;
   }
 
-  async function sendMessage(text: string, nextDraft?: Record<string, unknown>) {
+  async function sendMessage(text: string, nextDraft?: Record<string, unknown>, patch?: (current: Message[]) => Message[]) {
     const trimmed = text.trim();
     if (!trimmed || waiting) return;
 
     paused.current = false;
     setRevising(false);
     const guestMessage: Message = { from: "guest", text: trimmed };
-    const nextMessages = [...messages, guestMessage];
+    const nextMessages = [...(patch ? patch(messages) : messages), guestMessage];
     setMessages(nextMessages);
     setWaiting(true);
 
@@ -421,6 +442,8 @@ export function ConciergeChat({
           typeof data.carousel === "object" &&
           (data.carousel as { interactive?: unknown }).interactive === true);
 
+      const guestsState = isGuestsPickerState(data.guestsPicker) ? data.guestsPicker : undefined;
+
       let pickerState = isLocationPickerState(data.locationPicker) ? data.locationPicker : undefined;
       if (!pickerState) {
         const replyText = typeof data.reply === "string" ? data.reply : "";
@@ -448,7 +471,8 @@ export function ConciergeChat({
           from: "agent",
           text: data.reply || copy.noAnswer,
           handoff: data.handoff ?? false,
-          cars: Array.isArray(data.cars) && data.cars.length > 0 ? data.cars : undefined,
+          cars: guestsState ? undefined : Array.isArray(data.cars) && data.cars.length > 0 ? data.cars : undefined,
+          guestsPicker: guestsState,
           extras: showExtras,
           addons: addonItems,
           extrasInteractive: showExtras ? Boolean(carouselInteractive) : false,
@@ -466,14 +490,23 @@ export function ConciergeChat({
         },
       ]);
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          from: "agent",
-          text: copy.noAnswer,
-          handoff: true,
-        },
-      ]);
+      if (guestsLock.current != null) {
+        const index = guestsLock.current;
+        guestsLock.current = null;
+        setMessages((prev) => [
+          ...prev.map((m, i) => (i === index ? { ...m, guestsLocked: false } : m)),
+          { from: "agent", text: copy.noAnswer, handoff: true },
+        ]);
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            from: "agent",
+            text: copy.noAnswer,
+            handoff: true,
+          },
+        ]);
+      }
     } finally {
       setWaiting(false);
       field.current?.focus();
@@ -482,6 +515,7 @@ export function ConciergeChat({
 
   function newConversation() {
     forgetSession();
+    guestsLock.current = null;
     paused.current = false;
     setMessages([{ from: "agent", text: copy.welcome || "Good day. I am the Ecram Execs Concierge. How may I assist with your journey or travel arrangements today?" }]);
     setDraft({});
@@ -509,6 +543,16 @@ export function ConciergeChat({
     setDraft(next);
     const line = extrasLine(addOns, picks);
     sendMessage(line ?? cardCopy.extrasSkip, next);
+  }
+
+  function confirmGuests(index: number, value: GuestsPickerValue) {
+    if (waiting || guestsLock.current === index) return;
+    guestsLock.current = index;
+    const next = { ...draft, passengers: value.passengers, bags: value.bags, small: value.small };
+    setDraft(next);
+    sendMessage(guestsSummary(guestsCopy, value), next, (current) =>
+      current.map((m, i) => (i === index ? { ...m, guestsPicker: value, guestsLocked: true } : m)),
+    );
   }
 
   function chooseDate(value: string) {
@@ -627,6 +671,7 @@ export function ConciergeChat({
     sendMessage(value);
   }
 
+  const guestsOpen = messages.some((m, i) => Boolean(m.guestsPicker) && !m.guestsLocked && i === messages.length - 1);
   const lastCars = messages.map((m) => Boolean(m.cars)).lastIndexOf(true);
   const lastExtras = messages
     .map((m) => Boolean(m.extras) || Boolean(m.addons && m.addons.length > 0))
@@ -707,7 +752,7 @@ export function ConciergeChat({
                 )}
               </div>
 
-              {m.cars && i === lastCars && (
+              {m.cars && i === lastCars && !guestsOpen && (
                 <div className="self-stretch">
                   <CarCarousel
                     keys={m.cars}
@@ -764,6 +809,18 @@ export function ConciergeChat({
                       next: copy.carNext,
                       slide: copy.carSlide,
                     }}
+                  />
+                </div>
+              )}
+
+              {m.guestsPicker && (m.guestsLocked || i === messages.length - 1) && (
+                <div className="w-full min-w-0 max-w-full self-stretch">
+                  <ConciergeGuestsCard
+                    value={m.guestsPicker}
+                    copy={guestsCopy}
+                    locked={Boolean(m.guestsLocked)}
+                    disabled={waiting || sending}
+                    onDone={(value) => confirmGuests(i, value)}
                   />
                 </div>
               )}
