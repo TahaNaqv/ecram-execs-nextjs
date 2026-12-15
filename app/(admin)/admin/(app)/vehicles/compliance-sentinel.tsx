@@ -16,6 +16,13 @@ import { formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
 import { MODEL_TEMPLATES, modelTemplate, type ModelTemplate } from "@/lib/fleet/templates";
 import { displayVehicleName, isTrailerVehicle, vehicleModel } from "@/lib/fleet/vehicles";
 import { modelTally, tallyKey } from "@/lib/fleet/tally";
+import {
+  MAX_VEHICLE_PHOTO_BYTES,
+  MAX_VEHICLE_PHOTOS,
+  VEHICLE_PHOTO_RULE,
+  VEHICLE_PHOTO_TYPES,
+  vehiclePhotoAspectOk,
+} from "@/lib/fleet/photo-rules";
 import { pushToast } from "../../_components/action-feedback";
 
 type VehicleCopy = Dictionary["admin"]["vehicles"];
@@ -35,15 +42,41 @@ type NewPhotoItem = {
   previewUrl: string;
 };
 
-const MAX_PHOTOS = 8;
-const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
-const ALLOWED_PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const MAX_PHOTOS = MAX_VEHICLE_PHOTOS;
+const MAX_PHOTO_BYTES = MAX_VEHICLE_PHOTO_BYTES;
+const ALLOWED_PHOTO_TYPES = new Set<string>(VEHICLE_PHOTO_TYPES);
 const EMPTY_IMAGES: string[] = [];
 
 function photoFileAllowed(file: File) {
   if (ALLOWED_PHOTO_TYPES.has(file.type)) return true;
   const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
   return file.type === "" && (ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "webp");
+}
+
+function readPhotoSize(file: File): Promise<{ width: number; height: number } | null> {
+  if (typeof createImageBitmap === "function") {
+    return createImageBitmap(file)
+      .then((bitmap) => {
+        const size = { width: bitmap.width, height: bitmap.height };
+        bitmap.close();
+        return size;
+      })
+      .catch(() => null);
+  }
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      const size = { width: image.naturalWidth, height: image.naturalHeight };
+      URL.revokeObjectURL(url);
+      resolve(size.width > 0 && size.height > 0 ? size : null);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    image.src = url;
+  });
 }
 
 function pdfRatePlaceholders(template: ModelTemplate | null | undefined) {
@@ -151,33 +184,29 @@ function PhotographField({
     });
   }, [keptExisting, newItems]);
 
-  const validateAndFilterFiles = (list: FileList | File[] | null, slotsAvailable: number) => {
+  const validateAndFilterFiles = async (list: FileList | File[] | null, slotsAvailable: number) => {
     const incoming = Array.from(list ?? []);
     const rawFiles = incoming.filter((file) => file.size > 0);
     const valid: File[] = [];
-    let rejectedType = false;
-    let rejectedSize = false;
-    let rejectedEmpty = incoming.length > 0 && rawFiles.length === 0;
+    const notices: string[] = [];
+    if (incoming.length > 0 && rawFiles.length === 0) notices.push(VEHICLE_PHOTO_RULE);
 
     for (const file of rawFiles) {
-      if (!photoFileAllowed(file)) {
-        rejectedType = true;
+      if (!photoFileAllowed(file) || file.size > MAX_PHOTO_BYTES) {
+        notices.push(`${file.name}: ${VEHICLE_PHOTO_RULE}`);
         continue;
       }
-      if (file.size > MAX_PHOTO_BYTES) {
-        rejectedSize = true;
+      const size = await readPhotoSize(file);
+      if (!size || !vehiclePhotoAspectOk(size.width, size.height)) {
+        const measured = size ? `${file.name} is ${size.width} × ${size.height} px. ` : `${file.name}: `;
+        notices.push(`${measured}${VEHICLE_PHOTO_RULE}`);
         continue;
       }
       valid.push(file);
     }
 
     const capped = valid.slice(0, Math.max(0, slotsAvailable));
-    const truncatedByCount = valid.length > capped.length;
-    const notices: string[] = [];
-    if (rejectedType) notices.push("Only JPEG, PNG, and WebP images are supported.");
-    if (rejectedSize) notices.push("Each photograph must be 4 MB or smaller.");
-    if (rejectedEmpty) notices.push("Those files could not be read. Choose JPEG, PNG, or WebP images.");
-    if (truncatedByCount) notices.push(`Maximum of ${MAX_PHOTOS} photographs allowed per vehicle.`);
+    if (valid.length > capped.length) notices.push(`Maximum of ${MAX_PHOTOS} photographs allowed per vehicle.`);
     setPhotoNotice(notices.length > 0 ? notices.join(" ") : null);
 
     return capped;
@@ -188,7 +217,7 @@ function PhotographField({
     return picked;
   };
 
-  const addMultipleFiles = (list: FileList | File[] | null) => {
+  const addMultipleFiles = async (list: FileList | File[] | null) => {
     const currentTotal = keptExisting.length + newItems.length;
     const slotsLeft = MAX_PHOTOS - currentTotal;
     if (slotsLeft <= 0) {
@@ -196,7 +225,7 @@ function PhotographField({
       return;
     }
 
-    const accepted = validateAndFilterFiles(list, slotsLeft);
+    const accepted = await validateAndFilterFiles(list, slotsLeft);
     if (accepted.length === 0) return;
 
     const additions: NewPhotoItem[] = accepted.map((file, idx) => ({
@@ -208,12 +237,12 @@ function PhotographField({
     setNewItems((prev) => [...prev, ...additions]);
   };
 
-  const handleReplaceFile = (fileList: FileList | File[] | null) => {
+  const handleReplaceFile = async (fileList: FileList | File[] | null) => {
     const idx = replacingIndex;
     setReplacingIndex(null);
     if (idx == null || idx < 0 || idx >= keptExisting.length) return;
 
-    const [replacement] = validateAndFilterFiles(fileList, 1);
+    const [replacement] = await validateAndFilterFiles(fileList, 1);
     if (!replacement) return;
 
     setKeptExisting((prev) =>
@@ -1347,8 +1376,9 @@ export function FleetComplianceSentinel({
                     refreshOnce(router);
                     router.refresh();
                   } else {
-                    const message = result.error === "type" ? copy.imageType
+                    const message = result.error === "type" || result.error === "dimensions" ? copy.imageDimensions
                       : result.error === "too-large" ? copy.imageSize
+                      : result.error === "count" ? copy.imageCount
                       : result.error === "rate" ? copy.rateInvalid
                       : result.error === "kmAllowance" ? copy.kmAllowanceInvalid
                       : result.error === "kmRate" ? copy.kmRateInvalid

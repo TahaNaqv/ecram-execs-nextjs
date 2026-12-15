@@ -12,6 +12,7 @@ import { refresh } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { galleryImages, fleetImageSlot } from "@/lib/fleet/gallery-images";
+import { MAX_VEHICLE_PHOTOS } from "@/lib/fleet/photo-rules";
 import { pruneFleetImages, removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
 import {
   applyOverallRateAdjustment,
@@ -240,9 +241,10 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   if (apk && apk < today && apk !== before?.apkExpiry) return { ok: false, error: "apk-past" };
   if (insurance && insurance < today && insurance !== before?.insuranceExpiry) return { ok: false, error: "insurance-past" };
 
-  const files = imageFiles(formData);
+  const files = imageFiles(formData).filter((file) => file.size > 0);
   const replaced = new Set(formData.getAll("replacedImageUrls").map(String));
   const kept = galleryImages(formData.getAll("existingImages").map(String).filter((url) => !replaced.has(url)));
+  if (kept.length + files.length > MAX_VEHICLE_PHOTOS) return { ok: false, error: "count" };
   let id = existingId && slug(existingId) === existingId ? existingId : slug(name);
   if (!id) return { ok: false, error: "name" };
 

@@ -1,9 +1,10 @@
 import "server-only";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { MAX_VEHICLE_PHOTO_BYTES, MAX_VEHICLE_PHOTOS, vehiclePhotoAspectOk } from "@/lib/fleet/photo-rules";
 
-const MAX_FILES = 8;
-const MAX_BYTES = 4 * 1024 * 1024;
+const MAX_FILES = MAX_VEHICLE_PHOTOS;
+const MAX_BYTES = MAX_VEHICLE_PHOTO_BYTES;
 const ID_RE = /^[a-z0-9_]{1,64}$/;
 const FILE_RE = /^[1-8]\.(jpg|png|webp)$/;
 
@@ -34,6 +35,125 @@ function sniff(bytes: Uint8Array): "jpg" | "png" | "webp" | null {
   return null;
 }
 
+function u16(bytes: Uint8Array, offset: number, little: boolean) {
+  const lo = bytes[offset] ?? 0;
+  const hi = bytes[offset + 1] ?? 0;
+  return little ? lo | (hi << 8) : (lo << 8) | hi;
+}
+
+function u32(bytes: Uint8Array, offset: number, little: boolean) {
+  const a = u16(bytes, offset, little);
+  const b = u16(bytes, offset + 2, little);
+  return little ? a | (b << 16) : (a << 16) | b;
+}
+
+/** JPEG APP1 Exif orientation. 5–8 mean the stored pixels are turned, so width and height swap. */
+function jpegOrientation(bytes: Uint8Array): number {
+  let i = 2;
+  while (i + 4 < bytes.length) {
+    if (bytes[i] !== 0xff) break;
+    const marker = bytes[i + 1] ?? 0;
+    if (marker === 0xd8) {
+      i += 2;
+      continue;
+    }
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2;
+      continue;
+    }
+    const length = u16(bytes, i + 2, false);
+    if (length < 2 || i + 2 + length > bytes.length) break;
+    if (marker === 0xe1) {
+      const start = i + 4;
+      const exif =
+        bytes[start] === 0x45 &&
+        bytes[start + 1] === 0x78 &&
+        bytes[start + 2] === 0x69 &&
+        bytes[start + 3] === 0x66 &&
+        bytes[start + 4] === 0 &&
+        bytes[start + 5] === 0;
+      if (exif) {
+        const tiff = start + 6;
+        const end = i + 2 + length;
+        const little = bytes[tiff] === 0x49 && bytes[tiff + 1] === 0x49;
+        const big = bytes[tiff] === 0x4d && bytes[tiff + 1] === 0x4d;
+        if (little || big) {
+          const ifd = tiff + u32(bytes, tiff + 4, little);
+          if (ifd + 2 <= end) {
+            const count = u16(bytes, ifd, little);
+            for (let n = 0; n < count; n++) {
+              const entry = ifd + 2 + n * 12;
+              if (entry + 12 > end) break;
+              if (u16(bytes, entry, little) === 0x0112) return u16(bytes, entry + 8, little) || 1;
+            }
+          }
+        }
+      }
+    }
+    i += 2 + length;
+  }
+  return 1;
+}
+
+function jpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+  let i = 2;
+  while (i + 9 < bytes.length) {
+    if (bytes[i] !== 0xff) return null;
+    const marker = bytes[i + 1] ?? 0;
+    if (marker === 0xd8) {
+      i += 2;
+      continue;
+    }
+    if (marker === 0xd9) return null;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2;
+      continue;
+    }
+    const length = u16(bytes, i + 2, false);
+    if (length < 2) return null;
+    const sof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (sof) {
+      let height = u16(bytes, i + 5, false);
+      let width = u16(bytes, i + 7, false);
+      const orientation = jpegOrientation(bytes);
+      if (orientation >= 5 && orientation <= 8) [width, height] = [height, width];
+      return { width, height };
+    }
+    i += 2 + length;
+  }
+  return null;
+}
+
+function webpSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 30) return null;
+  const tag = String.fromCharCode(bytes[12] ?? 0, bytes[13] ?? 0, bytes[14] ?? 0, bytes[15] ?? 0);
+  if (tag === "VP8 ") {
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+    return { width: u16(bytes, 26, true) & 0x3fff, height: u16(bytes, 28, true) & 0x3fff };
+  }
+  if (tag === "VP8L") {
+    if (bytes[20] !== 0x2f) return null;
+    const bits = (bytes[21] ?? 0) | ((bytes[22] ?? 0) << 8) | ((bytes[23] ?? 0) << 16) | ((bytes[24] ?? 0) << 24);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+  }
+  if (tag === "VP8X") {
+    const width = (bytes[24] ?? 0) | ((bytes[25] ?? 0) << 8) | ((bytes[26] ?? 0) << 16);
+    const height = (bytes[27] ?? 0) | ((bytes[28] ?? 0) << 8) | ((bytes[29] ?? 0) << 16);
+    return { width: width + 1, height: height + 1 };
+  }
+  return null;
+}
+
+function imageDimensions(bytes: Uint8Array, kind: "jpg" | "png" | "webp"): { width: number; height: number } | null {
+  if (kind === "png") {
+    if (bytes.length < 24) return null;
+    return { width: u32(bytes, 16, false), height: u32(bytes, 20, false) };
+  }
+  if (kind === "webp") return webpSize(bytes);
+  return jpegSize(bytes);
+}
+
 function contentType(file: string) {
   if (file.endsWith(".png")) return "image/png";
   if (file.endsWith(".webp")) return "image/webp";
@@ -51,8 +171,10 @@ export async function saveFleetImages(
   opts: { replace?: boolean; reserved?: number[] } = {},
 ): Promise<{ ok: true; urls: string[] } | { ok: false; error: string }> {
   if (!ID_RE.test(id)) return { ok: false, error: "invalid" };
-  const chosen = files.filter((file) => file.size > 0).slice(0, MAX_FILES);
+  const chosen = files.filter((file) => file.size > 0);
   if (chosen.length === 0) return { ok: true, urls: [] };
+  const keptSlots = opts.replace === false ? (opts.reserved?.length ?? 0) : 0;
+  if (chosen.length > MAX_FILES || keptSlots + chosen.length > MAX_FILES) return { ok: false, error: "count" };
   if (chosen.some((file) => file.size > MAX_BYTES)) return { ok: false, error: "too-large" };
 
   const prepared: { kind: "jpg" | "png" | "webp"; bytes: Uint8Array }[] = [];
@@ -60,6 +182,8 @@ export async function saveFleetImages(
     const bytes = new Uint8Array(await file.arrayBuffer());
     const kind = sniff(bytes);
     if (!kind) return { ok: false, error: "type" };
+    const size = imageDimensions(bytes, kind);
+    if (!size || !vehiclePhotoAspectOk(size.width, size.height)) return { ok: false, error: "dimensions" };
     prepared.push({ kind, bytes });
   }
 
