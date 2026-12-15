@@ -18,7 +18,14 @@ import {
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
 import { formatReceiptLineLabel, receiptLineItems, type ReceiptLine } from "@/lib/pricing/receipt-lines";
-import { isCloseProtectionTier, type CloseProtectionRateOverrides, type CloseProtectionTierKey } from "@/lib/pricing/close-protection";
+import {
+  closeProtectionPackageTitle,
+  closeProtectionRateCents,
+  normalizeCloseProtectionTier,
+  type CloseProtectionRateOverrides,
+  type CloseProtectionTierKey,
+} from "@/lib/pricing/close-protection";
+import { CloseProtectionPicker } from "./close-protection-picker";
 import { amsterdamDay, checkoutSettlement, type CheckoutSettlement } from "@/lib/payments/schedule";
 import {
   customerHourly,
@@ -51,13 +58,11 @@ import { bookingsSent } from "./sent";
 import { VehicleDetails, type FleetDictionary } from "./vehicle-details";
 import { ExtrasStep } from "./extras-step";
 
-function clearedProtection(): Pick<Trip, "closeProtectionTier" | "closeProtection"> {
-  return { closeProtectionTier: null, closeProtection: false };
-}
-
-function withoutProtection<T extends Trip>(trip: T): T {
-  if (!trip.closeProtection && !trip.closeProtectionTier) return trip;
-  return { ...trip, ...clearedProtection() };
+function resolveSecurityPackageTitle(tier: CloseProtectionTierKey | null | undefined): string {
+  if (!tier) return "";
+  const normalized = normalizeCloseProtectionTier(tier);
+  if (normalized) return closeProtectionPackageTitle(normalized);
+  return String(tier).replace(/_/g, " ");
 }
 
 function numberedStops(trip: Trip, t: BookingCopy, shorten = false): string[] {
@@ -352,7 +357,7 @@ export function BookingFlow({
     seed.current = initialTrip;
     const saved = readDraft(persistKey);
     if (saved && searchSupplied(initialTrip) && journeyCore(saved.trip) !== journeyCore(initialTrip)) {
-      const fresh: Trip = { ...initialTrip, vehicle: "", cars: [], extras: [], ...clearedProtection() };
+      const fresh: Trip = { ...initialTrip, vehicle: "", cars: [], extras: [], closeProtectionTier: null, closeProtection: false };
       setTrip(fresh);
       setDraft(fresh);
       setEntered(null);
@@ -361,8 +366,8 @@ export function BookingFlow({
       setJourneyEdit((n) => n + 1);
       focused.current = initialStep;
     } else if (saved) {
-      const cleanedTrip = withoutProtection(withoutCars(saved.trip, soonCars, vehicles));
-      const cleanedDraft = withoutProtection(withoutCars(saved.draft, soonCars, vehicles));
+      const cleanedTrip = withoutCars(saved.trip, soonCars, vehicles);
+      const cleanedDraft = withoutCars(saved.draft, soonCars, vehicles);
       const strippedAllCars =
         cleanedTrip !== saved.trip &&
         cleanedTrip.cars.length === 0 &&
@@ -459,6 +464,16 @@ export function BookingFlow({
     setEditingJourney(false);
     setCarNotice(null);
     go(origin && origin !== "journey" ? origin : "car");
+  };
+
+  const handleCloseProtectionSelect = (closeProtectionTier: CloseProtectionTierKey | null) => {
+    setTrip((current) =>
+      normalizeTrip({
+        ...current,
+        closeProtectionTier,
+        closeProtection: Boolean(closeProtectionTier),
+      }),
+    );
   };
 
   if (!ready) return null;
@@ -590,12 +605,9 @@ export function BookingFlow({
           trailerBlocked={trailerBlockReason(trip, t)}
           copy={t}
           names={addOns}
-          onChange={(extras) => setTrip((current) => normalizeTrip({ ...current, extras, ...clearedProtection() }))}
+          onChange={(extras) => setTrip((current) => normalizeTrip({ ...current, extras }))}
           onBack={() => go("car")}
-          onNext={() => {
-            setTrip((current) => normalizeTrip({ ...current, ...clearedProtection() }));
-            go("details");
-          }}
+          onNext={() => go("details")}
         />
       )}
 
@@ -605,6 +617,7 @@ export function BookingFlow({
           variant={variant}
           trip={trip}
           copy={t}
+          addOns={addOns}
           locale={locale}
           chosen={chosen}
           vehicleAdvise={vehicleAdvise}
@@ -617,6 +630,8 @@ export function BookingFlow({
           messages={messages}
           gallery={galleryCopy(fleetDict)}
           vehicles={vehicles}
+          closeProtectionRates={closeProtectionRates}
+          onCloseProtectionChange={handleCloseProtectionSelect}
           onDraft={setEntered}
           onBack={() => go("extras")}
           onReview={(entry) => {
@@ -662,15 +677,18 @@ export function BookingFlow({
           onSend={(quoted, shown) => {
             if (sealedHref && sealed.current !== sealedHref) return;
             try {
-              rememberRideReceipt(buildRideReceipt({ trip, entered, booker, quoted, copy: t, addOns, locale }));
+              rememberRideReceipt(buildRideReceipt({ trip, entered, booker, quoted, copy: t, addOns, locale, closeProtectionRates }));
               const data = new FormData();
               for (const [k, v] of sentFields(entered, variant)) data.append(k, v);
               for (const [k, v] of tripFields(trip, entered.purpose)) data.append(k, v);
-              data.set("closeProtectionTier", "");
-              data.set("closeProtection", "0");
-              data.set("closeProtectionSelected", "false");
-              data.set("closeProtectionLabel", "");
-              data.set("closeProtectionRateCents", "0");
+              const cpTier = trip.closeProtectionTier ?? quoted?.closeProtectionTier ?? null;
+              const cpTitle = resolveSecurityPackageTitle(cpTier);
+              const cpRateCents = cpTier ? (closeProtectionRateCents(cpTier, closeProtectionRates) ?? 0) : 0;
+              data.set("closeProtectionTier", cpTier ?? "");
+              data.set("closeProtection", cpTier ? "1" : "0");
+              data.set("closeProtectionSelected", cpTier ? "true" : "false");
+              data.set("closeProtectionLabel", cpTitle);
+              data.set("closeProtectionRateCents", String(cpRateCents));
               data.set("locale", locale);
               data.set("consent", "1");
               if (shown) {
@@ -1307,6 +1325,7 @@ function DetailsStep({
   variant,
   trip,
   copy: t,
+  addOns,
   locale,
   chosen,
   vehicleAdvise,
@@ -1319,6 +1338,8 @@ function DetailsStep({
   messages,
   gallery,
   vehicles,
+  closeProtectionRates,
+  onCloseProtectionChange,
   onDraft,
   onBack,
   onReview,
@@ -1327,6 +1348,7 @@ function DetailsStep({
   variant: "public" | "portal";
   trip: Trip;
   copy: BookingCopy;
+  addOns: AddOnsCopy;
   locale: Locale;
   chosen: FleetVehicle | undefined;
   vehicleAdvise: string;
@@ -1339,6 +1361,8 @@ function DetailsStep({
   messages: TripMessages;
   gallery: GalleryCopy;
   vehicles: OfferedVehicle[];
+  closeProtectionRates?: CloseProtectionRateOverrides;
+  onCloseProtectionChange: (tier: CloseProtectionTierKey | null) => void;
   onDraft: (entry: DetailsEntry) => void;
   onBack: () => void;
   onReview: (entry: DetailsEntry) => void;
@@ -1644,6 +1668,14 @@ function DetailsStep({
             />,
           )}
 
+          <CloseProtectionPicker
+            value={trip.closeProtectionTier ?? null}
+            names={addOns}
+            manualNote={t.closeProtectionManualNote}
+            closeProtectionRates={closeProtectionRates}
+            onChange={onCloseProtectionChange}
+          />
+
           {!portal &&
             field(
               "hearAbout",
@@ -1900,12 +1932,11 @@ const storedPrice = (quoted: (Price & { suggested?: boolean }) | null): Price | 
     vat: quoted.vat,
     fee: quoted.fee,
     feeVat: quoted.feeVat,
-    ...(quoted.extras
-      ? {
-          extras: quoted.extras.filter((line) => !isCloseProtectionTier(line.key)),
-          extrasVat: quoted.extrasVat,
-        }
-      : {}),
+    ...(quoted.extras ? { extras: quoted.extras, extrasVat: quoted.extrasVat } : {}),
+    ...(quoted.closeProtectionTier ? { closeProtectionTier: quoted.closeProtectionTier } : {}),
+    ...(quoted.closeProtectionSelected ? { closeProtectionSelected: quoted.closeProtectionSelected } : {}),
+    ...(quoted.closeProtectionLabel ? { closeProtectionLabel: quoted.closeProtectionLabel } : {}),
+    ...(quoted.closeProtectionRateCents !== undefined ? { closeProtectionRateCents: quoted.closeProtectionRateCents } : {}),
     ...(quoted.onRequest ? { onRequest: true } : {}),
     ...(quoted.pricePending ? { pricePending: true } : {}),
     ...(quoted.requiresManualQuote ? { requiresManualQuote: true } : {}),
@@ -1922,6 +1953,7 @@ function buildRideReceipt({
   copy: t,
   addOns,
   locale,
+  closeProtectionRates,
 }: {
   trip: Trip;
   entered: DetailsEntry;
@@ -1930,6 +1962,7 @@ function buildRideReceipt({
   copy: BookingCopy;
   addOns: AddOnsCopy;
   locale: Locale;
+  closeProtectionRates?: CloseProtectionRateOverrides;
 }): RideReceipt {
   const hourly = trip.mode === "hourly";
   const lead =
@@ -1942,7 +1975,16 @@ function buildRideReceipt({
           .join(" · ")
       : t.reviewSameAsBooker;
 
+  const cpTier = normalizeCloseProtectionTier(trip.closeProtectionTier ?? quoted?.closeProtectionTier);
+  const cpLabel = cpTier ? resolveSecurityPackageTitle(cpTier) : "";
+  const cpRateCents = cpTier ? (closeProtectionRateCents(cpTier, closeProtectionRates) ?? 0) : 0;
   const effectivePrice = storedPrice(quoted);
+  if (effectivePrice && cpTier) {
+    effectivePrice.closeProtectionTier = effectivePrice.closeProtectionTier ?? cpTier;
+    effectivePrice.closeProtectionSelected = true;
+    effectivePrice.closeProtectionLabel = effectivePrice.closeProtectionLabel ?? cpLabel;
+    effectivePrice.closeProtectionRateCents = effectivePrice.closeProtectionRateCents ?? cpRateCents;
+  }
 
   return {
     passengerName: (booker?.name ?? detailValue(entered, "name")).trim(),
@@ -1955,17 +1997,17 @@ function buildRideReceipt({
     hourly,
     stops: hourly ? [] : trip.stops.map((s) => s.place.trim()).filter(Boolean),
     price: effectivePrice,
-    extraNames: (quoted?.extras ?? []).filter((line) => !isCloseProtectionTier(line.key)).map((line) => extraName(addOns, line)),
+    extraNames: (quoted?.extras ?? []).map((line) => extraName(addOns, line)),
     onRequestLabel: addOns.closeProtectionOnRequest,
     fromPrefix: addOns.closeProtectionFromPrefix,
     vehicle: receiptVehicle(trip, t),
     passengers: partyLine(t, trip.pax, trip.bags, trip.small),
     settlement: quoted && quoted.total > 0 ? (checkoutSettlement(trip.at, amsterdamDay(), quoted.total, quoted) ?? undefined) : undefined,
-    closeProtection: "0",
-    closeProtectionSelected: "false",
-    closeProtectionTier: null,
-    closeProtectionLabel: "",
-    closeProtectionRateCents: 0,
+    closeProtection: cpTier ? "1" : "0",
+    closeProtectionSelected: cpTier ? "true" : "false",
+    closeProtectionTier: cpTier,
+    closeProtectionLabel: cpLabel,
+    closeProtectionRateCents: cpRateCents,
   };
 }
 

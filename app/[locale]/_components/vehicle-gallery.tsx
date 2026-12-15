@@ -26,7 +26,7 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
   </svg>
 );
 
-export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes = "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw" }: { name: string; images: string[]; alt: string; copy: GalleryCopy; fit?: "cover" | "contain"; /** How wide the photo shows, for the image optimiser. */ sizes?: string }) {
+export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes = "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw", showIndex = false }: { name: string; images: string[]; alt: string; copy: GalleryCopy; fit?: "cover" | "contain"; /** How wide the photo shows, for the image optimiser. */ sizes?: string; /** Keep the "1 / N" pill visible even when there is only one photo. */ showIndex?: boolean }) {
   const photos = galleryImages(images);
   const photoKey = photos.join("|");
   const [index, setIndex] = useState(0);
@@ -181,6 +181,11 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
             {safeIndex + 1} / {shown.length}
           </span>
         </>
+      )}
+      {showIndex && !many && (
+        <span className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1 text-[10px] tracking-[0.2em] text-[#fff] backdrop-blur-md shadow-sm" aria-hidden="true">
+          1 / 1
+        </span>
       )}
       <span className="sr-only" aria-live="polite">
         {status}

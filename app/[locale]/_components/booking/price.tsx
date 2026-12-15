@@ -55,7 +55,7 @@ export function tripPrice(
     cars,
     suggested,
     extras: trip.extras,
-    closeProtection: null,
+    closeProtection: trip.closeProtectionTier ?? null,
     closeProtectionRates,
     rateOverrides,
     customRates,

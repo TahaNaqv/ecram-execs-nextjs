@@ -223,6 +223,83 @@ export function CarMixPreview({
   );
 }
 
+type ReservedCar = { key: string; name: string; images: string[]; count: number };
+
+function reservedSpec(key: string, offered: readonly OfferedVehicle[], t: BookingCopy): string {
+  const offer = offered.find((item) => item.key === key || (normalizeVehicleKey(item.key) != null && normalizeVehicleKey(item.key) === normalizeVehicleKey(key)));
+  const fleet = vehicleByKey(key);
+  const seats = offer?.seats ?? fleet?.specs?.passengers ?? null;
+  const highlight = fleet?.drivetrain === "ice" ? t.includedArrivals : t.includedElectric;
+  return seats && seats > 0 ? `${interpolate(t.seatsUpTo, { seats })} · ${highlight}` : highlight;
+}
+
+function ReservedPhoto({ car, copy, sizes }: { car: ReservedCar; copy: GalleryCopy; sizes: string }) {
+  if (car.images.length === 0) {
+    return <span className="grid h-full w-full place-items-center px-4 text-center text-[13px] text-zinc-200">{car.name}</span>;
+  }
+  return <VehicleGallery key={car.images.join("|")} name={car.name} images={car.images} alt={car.name} copy={copy} fit="cover" sizes={sizes} showIndex />;
+}
+
+/** One vehicle, or the odd last vehicle, is a full-width photo | navy-details card. Paired vehicles share one vertical layout. */
+function ReservedVehicleCard({
+  car,
+  wide,
+  spec,
+  rate,
+  summary,
+  copy,
+}: {
+  car: ReservedCar;
+  wide: boolean;
+  spec: string;
+  rate: string;
+  summary: string;
+  copy: GalleryCopy;
+}) {
+  const title = car.key === "advise" ? car.name : `${car.count} × ${car.name}`;
+  const photo = (
+    <div className={`relative overflow-hidden bg-[#06144a] ${wide ? "h-full min-h-56" : "aspect-[16/10] w-full shrink-0"}`}>
+      <div className="absolute inset-0">
+        <ReservedPhoto car={car} copy={copy} sizes={wide ? "(max-width: 768px) 100vw, 50vw" : "(max-width: 768px) 100vw, 40vw"} />
+      </div>
+    </div>
+  );
+
+  if (wide) {
+    return (
+      <li className="overflow-hidden rounded-[12px] border border-solid border-ink-150 bg-white last:odd:md:col-span-2">
+        <div className="grid h-full grid-cols-1 md:grid-cols-2">
+          {photo}
+          <div className="flex min-h-44 flex-col justify-between gap-4 bg-[#041033] px-5 py-5 text-[#ffffff] md:px-6">
+            <div>
+              <p className="m-0 line-clamp-2 min-h-12 font-serif text-[22px] leading-6 font-normal text-[#ffffff]">{title}</p>
+              <p className="m-0 mt-2 min-h-5 truncate text-[14px] font-medium text-zinc-200 tabular-nums">{rate || "\u00a0"}</p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <p className="m-0 min-h-5 truncate text-[13px] text-zinc-200">{spec}</p>
+              <p className="m-0 min-h-5 truncate text-[14px] font-semibold text-[#ffffff]">{summary}</p>
+            </div>
+          </div>
+        </div>
+      </li>
+    );
+  }
+
+  return (
+    <li className="flex h-full flex-col justify-between overflow-hidden rounded-[12px] border border-solid border-ink-150 bg-white last:odd:md:col-span-2">
+      <div className="px-3.5 pt-3 pb-2">
+        <p className="m-0 line-clamp-2 min-h-10 text-[14px] leading-5 font-semibold text-ink-950">{title}</p>
+        <p className="m-0 mt-1 min-h-5 truncate text-[13px] font-medium text-ink-700 tabular-nums">{rate || "\u00a0"}</p>
+      </div>
+      {photo}
+      <div className="mt-auto flex flex-col gap-1 border-t border-solid border-ink-150 px-3.5 py-3">
+        <p className="m-0 min-h-5 truncate text-[13px] text-ink-700">{spec}</p>
+        <p className="m-0 min-h-5 truncate text-[13px] font-semibold text-ink-950">{summary}</p>
+      </div>
+    </li>
+  );
+}
+
 /** "2 × Audi E-Tron GT" or "1 × Audi E-Tron GT, 1 × Cadillac Escalade IQ". Null for one single car. */
 export function selectionLabel(
   t: BookingCopy,
@@ -791,7 +868,10 @@ export function ReviewStep({
   if (listed) ride.push([t.reviewVehicle, listed]);
 
   const extraPicks = cleanExtras(trip.extras);
-  const extraItems = extraPicks.map((pick) => `${pick.count} × ${extraName(addOns, pick)}`);
+  const extraItems = [
+    ...extraPicks.map((pick) => `${pick.count} × ${extraName(addOns, pick)}`),
+    ...(trip.closeProtectionTier ? [extraName(addOns, { key: trip.closeProtectionTier })] : []),
+  ];
   if (extraItems.length > 0) {
     ride.push([
       t.reviewExtras,
@@ -1256,7 +1336,7 @@ export function ReviewStep({
                 {formErrors.vehicle && <span className="text-[12px] text-error">{formErrors.vehicle}</span>}
               </div>
             ) : (
-              <ul className="m-0 grid list-none grid-cols-1 items-stretch gap-3 p-0 sm:grid-cols-2">
+              <ul className="m-0 grid list-none grid-cols-1 items-stretch gap-3 p-0 md:grid-cols-2">
                 {(mix.length > 0
                   ? mix
                   : [
@@ -1267,33 +1347,32 @@ export function ReviewStep({
                         count: picks[0]?.count || 1,
                       },
                     ]
-                ).map((car) => {
-                  const rate = price?.legs.flatMap((leg) =>
-                    leg.lines.flatMap((line) => {
-                      const same =
-                        line.key === car.key ||
-                        (normalizeVehicleKey(line.key) != null && normalizeVehicleKey(line.key) === normalizeVehicleKey(car.key));
-                      if (!same) return [];
-                      const part = lineDay(leg, line);
-                      return [interpolate(t.priceLineHours, { hours: part.hours, rate: formatCents(line.rate, locale) })];
-                    }),
-                  );
-                  const rateLabel = rate && rate.length > 0 ? rate.join(" · ") : null;
-                  const titled = car.key === "advise" ? car.name : `${car.count} × ${car.name}`;
+                ).map((car, index, list) => {
+                  const matched =
+                    price?.legs.flatMap((leg) =>
+                      leg.lines.flatMap((line) => {
+                        const same =
+                          line.key === car.key ||
+                          (normalizeVehicleKey(line.key) != null && normalizeVehicleKey(line.key) === normalizeVehicleKey(car.key));
+                        if (!same) return [];
+                        const part = lineDay(leg, line);
+                        return [{ hours: part.hours, rate: line.rate, amount: line.amount }];
+                      }),
+                    ) ?? [];
+                  const rateLabel = matched.length > 0 ? matched.map((line) => interpolate(t.priceLineHours, { hours: line.hours, rate: formatCents(line.rate, locale) })).join(" · ") : "";
+                  const amount = matched.reduce((sum, line) => sum + line.amount, 0);
+                  const summary = amount > 0 ? `${t.carSelected} · ${formatCents(amount, locale)}` : t.carSelected;
+                  const wide = list.length % 2 === 1 && index === list.length - 1;
                   return (
-                    <li key={car.key} className="flex h-full min-h-0 flex-col overflow-hidden rounded-[12px] border border-solid border-ink-150 bg-white">
-                      <div className="flex items-start justify-between gap-3 px-3 py-2.5">
-                        <span className="min-w-0 text-[14px] leading-snug font-semibold text-ink-950">{titled}</span>
-                        {rateLabel ? <span className="shrink-0 text-right text-[13px] font-medium text-ink-700 tabular-nums">{rateLabel}</span> : null}
-                      </div>
-                      <div className="relative mt-auto min-h-[9.5rem] flex-1 overflow-hidden bg-ink-100">
-                        {car.images.length > 0 ? (
-                          <VehicleGallery key={car.images.join("|")} name={car.name} images={car.images} alt={car.name} copy={gallery} fit="contain" />
-                        ) : (
-                          <span className="grid h-full min-h-[9.5rem] place-items-center px-4 text-center text-[13px] text-ink-500">{car.name}</span>
-                        )}
-                      </div>
-                    </li>
+                    <ReservedVehicleCard
+                      key={car.key}
+                      car={car}
+                      wide={wide}
+                      spec={reservedSpec(car.key, vehicles, t)}
+                      rate={rateLabel}
+                      summary={summary}
+                      copy={gallery}
+                    />
                   );
                 })}
               </ul>

@@ -1,7 +1,12 @@
 import { hourlyDurations, type Service } from "@/lib/quotes/constants";
 import { MAX_STOPS, asWait } from "@/lib/quotes/stops";
 import { bagCapacity, carsTowTrailer, FLEET, LARGEST_CAR_SEATS, MAX_CARS, normalizeVehicleKey, vehicleByKey, VEHICLE_CHOICES, type OfferedVehicle } from "@/lib/fleet/vehicles";
-import { normalizeCloseProtectionTier, type CloseProtectionTierKey } from "@/lib/pricing/close-protection";
+import {
+  closeProtectionPackageTitle,
+  closeProtectionRateCents,
+  normalizeCloseProtectionTier,
+  type CloseProtectionTierKey,
+} from "@/lib/pricing/close-protection";
 import { curatedKind } from "@/lib/places/curated";
 import { isAirportKind, PLACE_KINDS, type PlaceKind } from "@/lib/places/types";
 import { cleanExtras, type ExtraPick, TRAILER_KEY } from "@/lib/pricing/extras";
@@ -291,8 +296,7 @@ export function tripFromParams(params: URLSearchParams): Trip {
       return { key, option, count: Number(count) };
     }),
   );
-  trip.closeProtectionTier = null;
-  trip.closeProtection = false;
+  trip.closeProtectionTier = normalizeCloseProtectionTier(params.get("cp"));
   if (trip.cars.length === 0 && trip.vehicle && trip.vehicle !== "advise") {
     const key = normalizeVehicleKey(trip.vehicle) ?? trip.vehicle;
     if (/^[a-z0-9_]{1,64}$/.test(key)) trip.cars = [{ key, count: 1 }];
@@ -337,11 +341,15 @@ export function tripToParams(trip: Trip): URLSearchParams {
   if (trip.vehicle) p.set("vehicle", trip.vehicle);
   if (trip.cars.length > 0) p.set("cars", trip.cars.map((c) => `${c.key}:${c.count}`).join("|"));
   if (trip.extras.length > 0) p.set("extras", trip.extras.map((e) => `${e.key}${e.option ? `.${e.option}` : ""}:${e.count}`).join("|"));
+  if (trip.closeProtectionTier) p.set("cp", trip.closeProtectionTier);
   return p;
 }
 
 /** The trip as the fields the quote actions read (lib/quotes/actions.ts, lib/corporate/portal-actions.ts). */
 export function tripFields(trip: Trip, purpose: "business" | "private"): [string, string][] {
+  const cpTier = normalizeCloseProtectionTier(trip.closeProtectionTier);
+  const cpLabel = cpTier ? closeProtectionPackageTitle(cpTier) : "";
+  const cpRateCents = cpTier ? (closeProtectionRateCents(cpTier) ?? 0) : 0;
   const fields: [string, string][] = [
     ["collection", trip.from.text],
     ["pickupPlaceId", trip.from.id ?? ""],
@@ -355,11 +363,11 @@ export function tripFields(trip: Trip, purpose: "business" | "private"): [string
     ["vehicle", trip.cars[0]?.key ?? trip.vehicle],
     ["vehicles", trip.cars.length > 0 ? JSON.stringify(trip.cars) : ""],
     ["extras", trip.extras.length > 0 ? JSON.stringify(trip.extras) : ""],
-    ["closeProtection", "0"],
-    ["closeProtectionSelected", "false"],
-    ["closeProtectionTier", ""],
-    ["closeProtectionLabel", ""],
-    ["closeProtectionRateCents", "0"],
+    ["closeProtection", cpTier ? "1" : "0"],
+    ["closeProtectionSelected", cpTier ? "true" : "false"],
+    ["closeProtectionTier", cpTier ?? ""],
+    ["closeProtectionLabel", cpLabel],
+    ["closeProtectionRateCents", String(cpRateCents)],
   ];
   if (trip.mode === "hourly") fields.push(["durationHours", String(trip.hours)]);
   else {
