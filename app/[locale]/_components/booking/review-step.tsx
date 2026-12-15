@@ -1526,7 +1526,7 @@ export function ReviewStep({
                     }
                     onSend(price, payPlan && price ? { plan: payPlan, totalCents: price.total, payNow: Boolean(timing?.autoConfirmed) } : null);
                   }}
-                  className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] hover:bg-[#b8956a] disabled:cursor-progress disabled:opacity-70"
+                  className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 bg-[#ffffff] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] hover:bg-[#b8956a] disabled:cursor-progress disabled:opacity-70"
                 >
                   {result.pending ? t.sending : timing?.autoConfirmed && upfront != null ? interpolate(t.submitPay, { amount: formatCents(upfront, locale) }) : t.submit}
                   {!result.pending && <ArrowRight />}
