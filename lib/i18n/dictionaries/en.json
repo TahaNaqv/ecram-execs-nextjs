@@ -1331,6 +1331,7 @@
       "statTeam": "Team",
       "statApplications": "Applications to review",
       "emptyOnShift": "No drivers on shift",
+      "emptyRoster": "No active drivers.",
       "emptyOnShiftNote": "Start a shift from the available list and the driver's clock appears here.",
       "ending": "Ending…",
       "availableTitle": "Available",

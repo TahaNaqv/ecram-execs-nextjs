@@ -177,7 +177,7 @@ export function DriversClient({
         </Link>
         <form action="/admin/drivers" className="flex items-center gap-2">
           <label htmlFor="drivers-date" className="sr-only">{t.dateLabel}</label>
-          <input id="drivers-date" type="date" name="date" defaultValue={date} className={`${field} h-9 w-40`} />
+          <input key={date} id="drivers-date" type="date" name="date" defaultValue={date} className={`${field} h-9 w-40`} />
           <button className={`${btn.base} ${btn.secondary} ${btn.md}`}>{t.showDay}</button>
         </form>
         <Link href={`/admin/requests/schedule?date=${date}`} className={`${btn.base} ${btn.ghost} ${btn.md}`}>
@@ -198,7 +198,7 @@ export function DriversClient({
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-4 py-10 text-center text-sm text-zinc-500">{t.emptyOnShift}</td>
+                <td colSpan={4} className="px-4 py-10 text-center text-sm text-zinc-500">{t.emptyRoster}</td>
               </tr>
             ) : (
               rows.map((row) => (
@@ -253,10 +253,10 @@ export function DriversClient({
                       <Link href={`/admin/drivers/${row.id}`} className={`${btn.base} ${btn.secondary} ${btn.sm}`}>{p.openProfile}</Link>
                       <button type="button" onClick={() => setEditId(row.id)} className={`${btn.base} ${btn.secondary} ${btn.sm}`}>{t.edit}</button>
                       <button type="button" onClick={() => { setLinkFor(row.id); }} className={`${btn.base} ${btn.secondary} ${btn.sm}`}>{t.linkVehicle}</button>
-                      <ActionForm action={setDriverActive} tone="delete" success="Deleted!">
+                      <ActionForm action={setDriverActive} tone="status" success="Driver archived!">
                         <input type="hidden" name="driverId" value={row.id} />
                         <input type="hidden" name="active" value="false" />
-                        <button className={`${btn.base} ${btn.ghost} ${btn.sm} text-red-700`}>{t.remove}</button>
+                        <button className={`${btn.base} ${btn.ghost} ${btn.sm} text-red-700`}>{t.archive}</button>
                       </ActionForm>
                     </div>
                   </td>

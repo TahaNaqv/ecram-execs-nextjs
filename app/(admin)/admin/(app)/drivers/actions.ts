@@ -31,7 +31,11 @@ export type AddDriverState = { ok?: boolean; error?: string };
 
 export async function addDriver(_prev: AddDriverState, formData: FormData): Promise<AddDriverState> {
   await requireArea("/admin/drivers");
-  const parsed = addSchema.safeParse({ name: formData.get("name") ?? "", phone: formData.get("phone") ?? "" });
+  const parsed = addSchema.safeParse({
+    name: formData.get("name") ?? "",
+    phoneCountry: formData.get("phoneCountry") ?? "31",
+    phone: formData.get("phone") ?? "",
+  });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Invalid input." };
   await db.insert(drivers).values(parsed.data);
   refresh();
@@ -158,12 +162,13 @@ export async function removeDriverAssignment(formData: FormData) {
 }
 
 /** Records a break the team adds or moves by hand. Only a block of at least 15 minutes counts toward the target. */
-export async function saveDriverBreak(formData: FormData) {
+export async function saveDriverBreak(formData: FormData): Promise<{ ok: true } | { error: string }> {
   await requireArea("/admin/drivers");
   const driver = z.uuid().safeParse(formData.get("driverId"));
   const start = wall(formData, "date", "start");
   const end = wall(formData, "date", "end");
-  if (!driver.success || !start || !end || end <= start) return;
+  if (!driver.success) return { error: "Choose a driver." };
+  if (!start || !end || end <= start) return { error: "The break must end after it starts." };
   const notes = String(formData.get("notes") ?? "").trim().slice(0, 500) || null;
   const [open] = await db
     .select({ id: driverShifts.id })
@@ -172,6 +177,7 @@ export async function saveDriverBreak(formData: FormData) {
     .limit(1);
   await db.insert(driverBreakBlocks).values({ driverId: driver.data, shiftId: open?.id ?? null, startTime: start, endTime: end, notes });
   refreshDrivers();
+  return { ok: true };
 }
 
 export async function removeDriverBreak(formData: FormData) {
@@ -189,9 +195,9 @@ export async function adjustDriverShift(formData: FormData) {
   const start = wall(formData, "startDate", "startTime");
   const endRaw = wall(formData, "endDate", "endTime");
   const status = z.enum(["active", "completed", "auto_closed"]).safeParse(formData.get("status"));
-  if (!id.success || !start || !status.success) return;
+  if (!id.success || !start || !status.success) return { error: "Enter a start time and a status." };
   const [current] = await db.select({ driverId: driverShifts.driverId }).from(driverShifts).where(eq(driverShifts.id, id.data)).limit(1);
-  if (!current) return;
+  if (!current) return { error: "That shift is no longer on the board." };
   const cap = new Date(start.getTime() + SHIFT_CAP_MS);
   const closing = status.data !== "active";
   const end = closing ? (endRaw && endRaw > start ? (endRaw > cap ? cap : endRaw) : cap) : null;
@@ -201,7 +207,7 @@ export async function adjustDriverShift(formData: FormData) {
       .from(driverShifts)
       .where(and(eq(driverShifts.driverId, current.driverId), isNull(driverShifts.endedAt), sql`${driverShifts.id} <> ${id.data}`))
       .limit(1);
-    if (other) return;
+    if (other) return { error: "This driver already has an open shift." };
   }
   const nextStatus = end && end.getTime() >= cap.getTime() ? "auto_closed" : status.data;
   await db

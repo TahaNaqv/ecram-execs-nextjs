@@ -1331,6 +1331,7 @@
       "statTeam": "Team",
       "statApplications": "Aanmeldingen te beoordelen",
       "emptyOnShift": "Geen chauffeurs in dienst",
+      "emptyRoster": "Geen actieve chauffeurs.",
       "emptyOnShiftNote": "Start een dienst vanuit de beschikbare lijst en de klok van de chauffeur verschijnt hier.",
       "ending": "Beëindigen…",
       "availableTitle": "Beschikbaar",

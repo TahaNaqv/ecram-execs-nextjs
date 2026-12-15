@@ -791,10 +791,7 @@ export function ReviewStep({
   if (listed) ride.push([t.reviewVehicle, listed]);
 
   const extraPicks = cleanExtras(trip.extras);
-  const extraItems = [
-    ...extraPicks.map((pick) => `${pick.count} × ${extraName(addOns, pick)}`),
-    ...(trip.closeProtectionTier ? [extraName(addOns, { key: trip.closeProtectionTier })] : []),
-  ];
+  const extraItems = extraPicks.map((pick) => `${pick.count} × ${extraName(addOns, pick)}`);
   if (extraItems.length > 0) {
     ride.push([
       t.reviewExtras,

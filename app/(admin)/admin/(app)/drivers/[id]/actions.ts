@@ -8,14 +8,17 @@ import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import {
   ACCOUNT_STATUSES,
+  COMPLIANCE_LABELS,
   DRIVER_TYPES,
   KIWA_CARD_TYPES,
   MEDICAL_STATUSES,
+  missingForActive,
   normaliseBtw,
   normaliseIban,
   normaliseKvk,
   normalisePlate,
 } from "@/lib/drivers/compliance";
+import { ownVehiclesByDriver } from "@/lib/drivers/dispatch";
 import { DRIVER_DOCUMENT_KINDS, documentAccepts, maySeePrivate } from "@/lib/drivers/documents";
 import { digitsOnly } from "@/lib/phone";
 import { listFiles, removeFiles, signedUploadUrl, storageConfigured } from "@/lib/storage";
@@ -146,6 +149,16 @@ export async function saveDriverSection(formData: FormData): Promise<Result> {
   const values: Record<string, unknown> = { ...parsed.data };
   // Someone who cannot see the private fields cannot clear them either
   if (!maySeePrivate(admin)) for (const key of PRIVATE_FIELDS) delete values[key];
+  if (section.data === "status" && values.accountStatus === "active") {
+    const [row] = await db.select().from(d).where(eq(d.id, id.data)).limit(1);
+    if (!row) return { ok: false, error: "This driver no longer exists." };
+    const own = await ownVehiclesByDriver([id.data]);
+    const missing = missingForActive(row, own.get(id.data) ?? []);
+    if (missing.length > 0) {
+      const items = missing.map((key) => COMPLIANCE_LABELS[key]).join(", ");
+      return { ok: false, error: `This driver stays pending until these are on file: ${items}.` };
+    }
+  }
   if (section.data === "core") values.partner = values.driverType === "freelance";
   if (section.data === "licence" && !values.catDCode95) values.code95Expiry = null;
   const [saved] = await db.update(d).set(values).where(eq(d.id, id.data)).returning({ id: d.id });
