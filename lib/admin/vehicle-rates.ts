@@ -26,7 +26,9 @@ export type KmRatePatch = {
 
 export function publishFleetRevalidation(fromServerAction = false) {
   revalidatePath("/[locale]/admin", "layout");
+  revalidatePath("/[locale]/fleet", "page");
   revalidatePath("/[locale]/book", "page");
+  revalidatePath("/[locale]/corporate-partner/account/new-booking", "page");
   revalidatePath("/admin/vehicles");
   revalidatePath("/admin");
   revalidatePath("/api/vehicles/rates");

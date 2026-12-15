@@ -31,6 +31,33 @@ export type CarsCopy = {
   close: string;
 };
 
+export type CarOffer = { key: string; name: string; image?: string; seats?: number | null };
+
+type ShownCar = {
+  key: string;
+  name: string;
+  image?: string;
+  seats: number | null;
+  printed: FleetVehicle | null;
+};
+
+function shownCar(key: string, offers: readonly CarOffer[]): ShownCar {
+  const normalized = normalizeVehicleKey(key) ?? key;
+  const printed = FLEET.find((car) => car.key === normalized) ?? null;
+  const offer = offers.find((item) => item.key === key || item.key === normalized);
+  const raw = offer?.name?.trim() || printed?.name || "";
+  const name = raw && raw.toLowerCase() !== key.toLowerCase()
+    ? raw
+    : printed?.name || key.replace(/[_-]+/g, " ").replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+  return {
+    key: printed?.key ?? offer?.key ?? normalized,
+    name,
+    image: offer?.image || printed?.images[0],
+    seats: offer?.seats ?? printed?.specs?.passengers ?? null,
+    printed,
+  };
+}
+
 const Chevron = ({ direction }: { direction: "left" | "right" }) => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
     <path d={direction === "left" ? "M15 5l-7 7 7 7" : "M9 5l7 7-7 7"} />
@@ -42,9 +69,11 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
  * each car its seats, a button to choose it and one for its photos and answers (the dialog the booking flow uses). The last
  * slide is "no preference". Choosing is the visitor's own act; the chat turns it into their message and into the booking draft.
  */
-export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale, at, hours, recommendedKey, recommendedLabel }: {
+export function CarCarousel({ keys, offers = [], selected, onChoose, copy, fleetDict, locale, at, hours, recommendedKey, recommendedLabel }: {
   /** The cars on offer (the server leaves out the ones the team has switched off) */
   keys: string[];
+  /** Live fleet cards from Admin Fleet, including cars that are not in the printed list. */
+  offers?: readonly CarOffer[];
   /** The car chosen so far: a fleet key, or "advise" for no preference */
   selected: string | undefined;
   onChoose: (choice: string, name: string | null) => void;
@@ -60,7 +89,7 @@ export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale,
   /** Short badge, "Recommended" or "Aanbevolen". */
   recommendedLabel?: string;
 }) {
-  const cars = keys.map((k) => FLEET.find((f) => f.key === normalizeVehicleKey(k))).filter((v): v is FleetVehicle => Boolean(v));
+  const cars = keys.map((key) => shownCar(key, offers));
   const slides = cars.length + 1;
   const track = useRef<HTMLUListElement>(null);
   const [index, setIndex] = useState(0);
@@ -120,7 +149,7 @@ export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale,
         {cars.map((car, i) => {
           const isChosen = selected === car.key;
           const recommended = Boolean(recommendedKey) && recommendedKey === car.key;
-          const seats = car.specs?.passengers ?? null;
+          const seats = car.seats;
           const rate = rateText(car.key);
           return (
             <li
@@ -130,17 +159,22 @@ export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale,
               aria-label={interpolate(copy.slide, { car: car.name, number: i + 1, total: slides })}
               className={`w-[82%] shrink-0 snap-center overflow-hidden rounded-2xl border bg-ink-850 ${recommended ? "border-amber-300 ring-2 ring-amber-300/80" : isChosen ? "border-white" : "border-ink-700"}`}
             >
-              <div className="relative">
-                {/* eslint-disable-next-line @next/next/no-img-element -- a small cover photo from /public, as in the booking flow's car step */}
-                <img src={car.images[0]} alt="" loading="lazy" draggable={false} className="aspect-[16/10] w-full object-cover" />
+              <div className="relative aspect-[16/10] w-full overflow-hidden bg-ink-900">
+                {car.image ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- a small cover photo from /public, as in the booking flow's car step
+                  <img src={car.image} alt="" loading="lazy" draggable={false} className="h-full w-full object-contain" />
+                ) : (
+                  <span className="grid h-full place-items-center px-4 text-center text-sm font-semibold text-white">{car.name}</span>
+                )}
                 {recommended && recommendedLabel ? (
                   <span className="absolute top-2.5 left-2.5 rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-ink-950 uppercase">
                     {recommendedLabel}
                   </span>
                 ) : null}
+                {car.printed ? (
                 <button
                   type="button"
-                  onClick={() => setDetails(car)}
+                  onClick={() => setDetails(car.printed)}
                   aria-label={interpolate(copy.details, { car: car.name })}
                   className="absolute top-2.5 right-2.5 grid size-9 cursor-pointer place-items-center rounded-full border-0 bg-white/90 text-ink-950 shadow-sm hover:bg-white"
                 >
@@ -149,6 +183,7 @@ export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale,
                     <path d="M12 11v6M12 7.5v.5" />
                   </svg>
                 </button>
+                ) : null}
               </div>
               <div className="flex flex-col gap-2.5 p-3.5">
                 <div className="flex items-baseline justify-between gap-3">
@@ -156,8 +191,8 @@ export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale,
                   {seats !== null && <span className="text-[12px] whitespace-nowrap text-ink-400">{interpolate(copy.seatsUpTo, { seats })}</span>}
                 </div>
                 {rate && <span className="text-[13px] font-medium text-white tabular-nums">{rate}</span>}
-                {car.specs?.highlights?.[locale] && (
-                  <span className="text-[12px] leading-5 text-ink-300">{car.specs.highlights[locale].join(" · ")}</span>
+                {car.printed?.specs?.highlights?.[locale] && (
+                  <span className="text-[12px] leading-5 text-ink-300">{car.printed.specs.highlights[locale].join(" · ")}</span>
                 )}
                 <button
                   type="button"
@@ -175,16 +210,21 @@ export function CarCarousel({ keys, selected, onChoose, copy, fleetDict, locale,
           role="group"
           aria-roledescription="slide"
           aria-label={interpolate(copy.slide, { car: copy.noPreference, number: slides, total: slides })}
-          className={`flex w-[82%] shrink-0 snap-center flex-col justify-end rounded-2xl border border-dashed bg-transparent p-3.5 ${selected === "advise" ? "border-white" : "border-ink-600"}`}
+          className={`flex w-[82%] shrink-0 snap-center flex-col rounded-2xl border border-dashed bg-ink-900 ${selected === "advise" ? "border-white" : "border-ink-600"}`}
         >
-          <button
-            type="button"
-            aria-pressed={selected === "advise"}
-            onClick={() => onChoose("advise", null)}
-            className={`cursor-pointer rounded-xl px-3.5 py-2 text-[13px] font-semibold transition-opacity ${selected === "advise" ? "border border-white bg-transparent text-white" : "border-0 bg-white text-ink-950 hover:opacity-90"}`}
-          >
-            {selected === "advise" ? `✓ ${copy.noPreference}` : copy.noPreference}
-          </button>
+          <div className="flex flex-1 items-center justify-center px-4 py-8 text-center">
+            <span className="text-sm font-semibold text-white">{copy.noPreference}</span>
+          </div>
+          <div className="p-3.5">
+            <button
+              type="button"
+              aria-pressed={selected === "advise"}
+              onClick={() => onChoose("advise", null)}
+              className={`w-full cursor-pointer rounded-xl px-3.5 py-2 text-[13px] font-semibold transition-opacity ${selected === "advise" ? "border border-white bg-transparent text-white" : "border-0 bg-white text-ink-950 hover:opacity-90"}`}
+            >
+              {selected === "advise" ? `✓ ${copy.noPreference}` : copy.noPreference}
+            </button>
+          </div>
         </li>
       </ul>
 

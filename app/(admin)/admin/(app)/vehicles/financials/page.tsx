@@ -4,7 +4,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { PageBody, PageHeader, Skeleton } from "../../../_components/ui";
-import { EvFinancialsSection } from "../ev-financials-section";
+import { MonthCostSection } from "../month-cost-section";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { admin } = await adminDictionary();
@@ -16,7 +16,7 @@ async function Heading() {
   return admin.vehicles.ev.title;
 }
 
-export default function VehicleCostsPage() {
+export default function VehicleCostsPage({ searchParams }: { searchParams: Promise<{ month?: string }> }) {
   return (
     <PageBody>
       <PageHeader
@@ -26,8 +26,8 @@ export default function VehicleCostsPage() {
           </Suspense>
         }
       />
-      <Suspense fallback={<Skeleton className="mt-6 h-80" />}>
-        <EvFinancialsSection />
+      <Suspense fallback={<Skeleton className="mt-6 h-64" />}>
+        <MonthCostSection searchParams={searchParams} />
       </Suspense>
     </PageBody>
   );

@@ -53,6 +53,7 @@ export const PRESERVED_TABLES = [
   "terms_versions",
   "vehicles",
   "vehicle_financials",
+  "vehicle_month_costs",
 ] as const;
 
 export type TableCounts = Record<string, number>;

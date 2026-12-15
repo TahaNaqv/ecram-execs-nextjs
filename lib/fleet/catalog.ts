@@ -2,6 +2,7 @@ import "server-only";
 import { desc, eq, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
+import { galleryImages } from "@/lib/fleet/gallery-images";
 import { bagCapacity, displayVehicleName, FLEET, isTrailerVehicle, normalizeVehicleKey, UPCOMING, VEHICLE_KEYS, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import { extraKmRate, hourlyRate, kmPerHour, RATE_OVERRIDES_KEY, type DayKind, type RateOverrides } from "@/lib/pricing/rates";
 
@@ -314,9 +315,8 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
       if (row.seats != null) offer.seats = row.seats;
       if (row.luggage != null) offer.bags = row.luggage;
 
-      if (row.images && row.images.length > 0) {
-        offer.images = row.images;
-      }
+      const photos = galleryImages(row.images);
+      if (photos.length > 0) offer.images = photos;
       if (row.evRangeKm != null && row.evRangeKm > 0) offer.rangeKm = row.evRangeKm;
 
       offer.rates = {
@@ -354,7 +354,7 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
     offers.push({
       key: row.id,
       name: displayVehicleName(row.name),
-      images: row.images ?? [],
+      images: galleryImages(row.images),
       seats: row.seats,
       bags: row.luggage,
       rangeKm: row.evRangeKm,

@@ -1,5 +1,5 @@
 import "server-only";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const MAX_FILES = 8;
@@ -40,32 +40,73 @@ function contentType(file: string) {
   return "image/jpeg";
 }
 
-/** Writes the photographs for one vehicle and returns their public paths. An empty list leaves the folder untouched. */
-export async function saveFleetImages(id: string, files: File[]): Promise<{ ok: true; urls: string[] } | { ok: false; error: string }> {
+/**
+ * Writes uploaded photographs and returns their public paths.
+ * `replace` clears the folder first (a full new set). Otherwise new files fill numbered slots that are still free,
+ * so photos the visitor is keeping stay on disk at the same URL.
+ */
+export async function saveFleetImages(
+  id: string,
+  files: File[],
+  opts: { replace?: boolean; reserved?: number[] } = {},
+): Promise<{ ok: true; urls: string[] } | { ok: false; error: string }> {
   if (!ID_RE.test(id)) return { ok: false, error: "invalid" };
   const chosen = files.filter((file) => file.size > 0).slice(0, MAX_FILES);
   if (chosen.length === 0) return { ok: true, urls: [] };
   if (chosen.some((file) => file.size > MAX_BYTES)) return { ok: false, error: "too-large" };
 
-  const prepared: { name: string; bytes: Uint8Array }[] = [];
+  const prepared: { kind: "jpg" | "png" | "webp"; bytes: Uint8Array }[] = [];
   for (const file of chosen) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const kind = sniff(bytes);
     if (!kind) return { ok: false, error: "type" };
-    prepared.push({ name: `${prepared.length + 1}.${kind}`, bytes });
+    prepared.push({ kind, bytes });
   }
 
   const dir = path.join(fleetImagesRoot(), id);
-  await rm(dir, { recursive: true, force: true });
+  const reserved = new Set(opts.reserved ?? []);
+  if (opts.replace !== false) {
+    await rm(dir, { recursive: true, force: true });
+    reserved.clear();
+  }
   await mkdir(dir, { recursive: true });
+
   const urls: string[] = [];
   for (const image of prepared) {
-    const dest = path.join(dir, image.name);
+    let slot = 0;
+    for (let n = 1; n <= MAX_FILES; n++) {
+      if (!reserved.has(n)) {
+        slot = n;
+        break;
+      }
+    }
+    if (!slot) return { ok: false, error: "invalid" };
+    const name = `${slot}.${image.kind}`;
+    const dest = path.join(dir, name);
     if (!dest.startsWith(dir + path.sep)) return { ok: false, error: "invalid" };
     await writeFile(dest, image.bytes);
-    urls.push(fleetImageUrl(id, image.name));
+    reserved.add(slot);
+    urls.push(fleetImageUrl(id, name));
   }
   return { ok: true, urls };
+}
+
+/** Removes numbered files that are no longer part of the saved gallery. */
+export async function pruneFleetImages(id: string, keepSlots: ReadonlySet<number>) {
+  if (!ID_RE.test(id)) return;
+  const dir = path.join(fleetImagesRoot(), id);
+  let names: string[] = [];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const match = FILE_RE.exec(name);
+    if (!match || keepSlots.has(Number(name[0]))) continue;
+    const dest = path.join(dir, name);
+    if (dest.startsWith(dir + path.sep)) await rm(dest, { force: true });
+  }
 }
 
 export async function readFleetImage(id: string, file: string): Promise<{ bytes: Uint8Array; type: string } | null> {

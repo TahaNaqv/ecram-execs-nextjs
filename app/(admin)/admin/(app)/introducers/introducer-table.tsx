@@ -7,7 +7,7 @@ import { commissionBasisPoints, COMMISSION_SCHEDULE_BP, anniversary, formatRate 
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { AdminModal } from "../../_components/admin-modal";
 import { ActionForm } from "../../_components/action-feedback";
-import { MailIcon, PhoneIcon, PlusIcon, SearchIcon, TrashIcon, UsersIcon } from "../../_components/icons";
+import { MailIcon, PhoneIcon, PlusIcon, SearchIcon, UsersIcon } from "../../_components/icons";
 import { LIST_PAGE_SIZE, PaginatedList } from "../../_components/list-pagination";
 import { btn, Card, EmptyState, field, fieldLabel, PageHeader } from "../../_components/ui";
 import { deleteIntroducer, emailIntroducer, saveIntroducer } from "./actions";
@@ -62,15 +62,6 @@ export type PartnerOption = {
 const compact = "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 h-8 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50";
 const NOTES_MAX = 500;
 
-function PencilIcon() {
-  return (
-    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-      <path d="M21.17 6.81a2.83 2.83 0 0 0-4-4L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z" />
-      <path d="m15 5 4 4" />
-    </svg>
-  );
-}
-
 export function IntroducerBoard({
   rows,
   partners,
@@ -84,11 +75,15 @@ export function IntroducerBoard({
 }) {
   // `key` changes on every open, so the form always starts from the latest saved values.
   const [editor, setEditor] = useState<{ key: number; row: IntroducerView | null } | null>(null);
-  const [preview, setPreview] = useState<IntroducerView | null>(null);
-  const [viewing, setViewing] = useState<IntroducerView | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [viewingId, setViewingId] = useState<string | null>(null);
   const closeEditor = useCallback(() => setEditor(null), []);
   const open = (row: IntroducerView | null) => setEditor({ key: Date.now(), row });
   const names = useMemo(() => new Map(rows.map((row) => [row.id, row.name])), [rows]);
+  const byId = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
+  // Look the open dialogs up on each render so a save or reload cannot leave them on the previous figures.
+  const viewing = viewingId ? byId.get(viewingId) ?? null : null;
+  const preview = previewId ? byId.get(previewId) ?? null : null;
 
   const addButton = (
     <button type="button" onClick={() => open(null)} className={`${btn.base} ${btn.primary} ${btn.lg}`}>
@@ -113,130 +108,129 @@ export function IntroducerBoard({
           />
         </Card>
       ) : (
-        <Card className="mt-6 overflow-hidden">
-          <PaginatedList items={rows} pageSize={LIST_PAGE_SIZE} noun={rows.length === 1 ? "introducer" : "introducers"}>
+        <div className="mt-6">
+          <PaginatedList key={rows.length} items={rows} pageSize={LIST_PAGE_SIZE} always noun={rows.length === 1 ? "introducer" : "introducers"}>
             {(slice) => (
-              <div className="grid gap-4 p-4 sm:p-5">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {slice.map((row) => (
-                  <IntroducerRow key={row.id} row={row} onView={() => setViewing(row)} onEdit={() => open(row)} onEmail={() => setPreview(row)} />
+                  <IntroducerRow key={row.id} row={row} onView={() => setViewingId(row.id)} onEdit={() => open(row)} onEmail={() => setPreviewId(row.id)} />
                 ))}
               </div>
             )}
           </PaginatedList>
-        </Card>
+        </div>
       )}
       {editor ? <IntroducerDialog key={editor.key} row={editor.row} partners={partners} names={names} onClose={closeEditor} /> : null}
-      {preview ? <InvoicePreview row={preview} subjectTemplate={subjectTemplate} bodyTemplate={bodyTemplate} onClose={() => setPreview(null)} /> : null}
-      {viewing ? <IntroducerDetails row={viewing} onClose={() => setViewing(null)} /> : null}
+      {preview ? <InvoicePreview key={preview.id} row={preview} subjectTemplate={subjectTemplate} bodyTemplate={bodyTemplate} onClose={() => setPreviewId(null)} /> : null}
+      {viewing ? (
+        <IntroducerDetails
+          key={viewing.id}
+          row={viewing}
+          onClose={() => setViewingId(null)}
+          onEdit={() => {
+            setViewingId(null);
+            open(viewing);
+          }}
+          onEmail={() => {
+            setViewingId(null);
+            setPreviewId(viewing.id);
+          }}
+        />
+      ) : null}
     </>
   );
 }
 
+const actionBtn = "inline-flex h-7 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50";
+
 function IntroducerRow({ row, onView, onEdit, onEmail }: { row: IntroducerView; onView: () => void; onEdit: () => void; onEmail: () => void }) {
   const [confirming, setConfirming] = useState(false);
   return (
-    <article className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm">
-      <header className="flex items-start justify-between gap-3">
+    <article className="flex flex-col gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-2.5 shadow-sm">
+      <header className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="m-0 truncate text-base font-semibold text-zinc-950">{row.name}</h2>
-          {row.company ? <p className="m-0 mt-0.5 truncate text-sm text-zinc-500">{row.company}</p> : null}
+          <h2 className="m-0 truncate text-sm font-semibold leading-5 text-zinc-950">{row.name}</h2>
+          {row.company ? <p className="m-0 truncate text-[11px] leading-4 text-zinc-500">{row.company}</p> : null}
         </div>
         {row.active ? (
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200 ring-inset">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium leading-4 text-emerald-700 ring-1 ring-emerald-200 ring-inset">
             <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
             Active
           </span>
         ) : (
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-600 ring-1 ring-zinc-200 ring-inset">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium leading-4 text-zinc-600 ring-1 ring-zinc-200 ring-inset">
             <span aria-hidden="true" className="size-1.5 rounded-full bg-zinc-400" />
             Inactive
           </span>
         )}
       </header>
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <div className="min-w-0">
-          <p className="m-0 text-[11px] font-medium tracking-wide text-zinc-400 uppercase">Contact</p>
-          {row.email ? (
-            <a href={`mailto:${row.email}`} className="mt-1.5 flex items-center gap-1.5 truncate text-sm text-zinc-800 no-underline hover:text-zinc-950 hover:underline">
-              <MailIcon size={14} className="shrink-0 text-zinc-400" />
-              <span className="truncate">{row.email}</span>
-            </a>
-          ) : (
-            <p className="m-0 mt-1.5 text-sm text-zinc-400">No email</p>
-          )}
-          {row.phone ? (
-            <a href={`tel:${row.phone.replace(/[^\d+]/g, "")}`} className="mt-1 flex items-center gap-1.5 text-sm text-zinc-600 no-underline hover:text-zinc-950 hover:underline">
-              <PhoneIcon size={13} className="shrink-0 text-zinc-400" />
-              {row.phone}
-            </a>
-          ) : null}
-        </div>
-        <div className="min-w-0">
-          <p className="m-0 text-[11px] font-medium tracking-wide text-zinc-400 uppercase">Linked corporate partners</p>
-          {row.partners.length === 0 ? (
-            <p className="m-0 mt-1.5 text-sm text-zinc-400">None yet</p>
-          ) : (
-            <ul className="m-0 mt-1.5 flex list-none flex-wrap gap-1.5 p-0">
-              {row.partners.map((partner) => (
-                <li key={partner.id}>
-                  <Link href={`/admin/corporate/${partner.id}`} className="inline-flex rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-900 no-underline hover:bg-zinc-200">
-                    {partner.name}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-      {row.notes ? <p className="m-0 mt-3 line-clamp-2 text-xs text-zinc-400" title={row.notes}>{row.notes}</p> : null}
-      <footer className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 pt-4">
-        <div>
-          <p className="m-0 text-[11px] font-medium tracking-wide text-zinc-400 uppercase">Commission for {row.monthLabel}</p>
-          <p className="m-0 mt-1 text-lg font-semibold tabular-nums text-zinc-950">{row.monthCommission}</p>
-          <p className="m-0 mt-0.5 text-xs text-zinc-500">
-            {row.monthNet} net, ex. VAT
-            {row.tenureYear === 0 ? "" : ` · ${row.rate} · year ${row.tenureYear}`}
-          </p>
-          <p className="m-0 mt-0.5 text-xs font-medium text-zinc-700">This year: {row.yearCommission}</p>
-          {row.nextChange ? <p className="m-0 mt-0.5 text-xs text-zinc-400">{row.nextChange}</p> : null}
-        </div>
-        {confirming ? (
-          <ActionForm action={deleteIntroducer} tone="delete" success="Introducer removed!" className="flex flex-col items-end gap-2">
-            <input type="hidden" name="id" value={row.id} />
-            <p className="m-0 max-w-[15rem] text-right text-xs text-zinc-600">Remove {row.name}? Their partners stay, but are no longer linked, and their commission history is deleted.</p>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => setConfirming(false)} className={`${compact} border border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50`}>
-                Cancel
-              </button>
-              <RemoveButton />
-            </div>
-          </ActionForm>
+      <p className="m-0 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs leading-4 text-zinc-700">
+        {row.email ? (
+          <a href={`mailto:${row.email}`} className="inline-flex min-w-0 items-center gap-1 truncate text-zinc-800 no-underline hover:text-zinc-950 hover:underline">
+            <MailIcon size={12} className="shrink-0 text-zinc-400" />
+            <span className="truncate">{row.email}</span>
+          </a>
         ) : (
-          <div className="flex flex-col items-end gap-2">
-            <div className="flex flex-wrap justify-end gap-2">
-              <button type="button" onClick={onView} className={`${compact} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}>
-                View
-              </button>
-              <button type="button" onClick={onEdit} className={`${compact} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}>
-                <PencilIcon /> Edit
-              </button>
-              <button
-                type="button"
-                disabled={!row.email}
-                title={row.email ? undefined : "Add an email address first"}
-                onClick={onEmail}
-                className={`${compact} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}
-              >
-                <MailIcon size={13} /> Email invoice request
-              </button>
-              <button type="button" onClick={() => setConfirming(true)} aria-label={`Remove ${row.name}`} className={`${compact} text-red-700 ring-1 ring-red-200 ring-inset hover:bg-red-50`}>
-                <TrashIcon size={13} /> Remove
-              </button>
-            </div>
-            {row.notified ? <p className="m-0 text-[11px] text-zinc-500">Invoice request sent {row.notified}</p> : null}
-          </div>
+          <span className="text-zinc-400">No email</span>
         )}
-      </footer>
+        {row.phone ? (
+          <a href={`tel:${row.phone.replace(/[^\d+]/g, "")}`} className="inline-flex items-center gap-1 text-zinc-600 no-underline hover:text-zinc-950 hover:underline">
+            <PhoneIcon size={12} className="shrink-0 text-zinc-400" />
+            {row.phone}
+          </a>
+        ) : null}
+      </p>
+      <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs leading-4">
+        <span className="text-zinc-500">Partners:</span>
+        {row.partners.length === 0 ? (
+          <span className="text-zinc-400">None</span>
+        ) : (
+          <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
+            {row.partners.map((partner) => (
+              <li key={partner.id}>
+                <Link href={`/admin/corporate/${partner.id}`} className="inline-flex rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium leading-4 text-zinc-900 no-underline hover:bg-zinc-200">
+                  {partner.name}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <p className="m-0 text-xs leading-4 text-zinc-600">
+        <span className="font-semibold tabular-nums text-zinc-950">{row.monthCommission}</span>
+        <span> · {row.monthNet} net ex. VAT · {row.yearCommission} this year · {row.rate}</span>
+      </p>
+      {confirming ? (
+        <ActionForm action={deleteIntroducer} tone="delete" success="Introducer removed!" className="flex flex-wrap items-center gap-1.5">
+          <input type="hidden" name="id" value={row.id} />
+          <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-600">Remove {row.name}?</span>
+          <button type="button" onClick={() => setConfirming(false)} className={`${actionBtn} border border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50`}>
+            Cancel
+          </button>
+          <RemoveButton />
+        </ActionForm>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1">
+          <button type="button" onClick={onView} className={`${actionBtn} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}>
+            View
+          </button>
+          <button type="button" onClick={onEdit} className={`${actionBtn} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}>
+            Edit
+          </button>
+          <button
+            type="button"
+            disabled={!row.email}
+            title={row.email ? (row.notified ? `Invoice request sent ${row.notified}` : undefined) : "Add an email address first"}
+            onClick={onEmail}
+            className={`${actionBtn} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}
+          >
+            Email Invoice
+          </button>
+          <button type="button" onClick={() => setConfirming(true)} aria-label={`Remove ${row.name}`} className={`${actionBtn} text-red-700 ring-1 ring-red-200 ring-inset hover:bg-red-50`}>
+            Remove
+          </button>
+        </div>
+      )}
     </article>
   );
 }
@@ -244,7 +238,7 @@ function IntroducerRow({ row, onView, onEdit, onEmail }: { row: IntroducerView; 
 function RemoveButton() {
   const { pending } = useFormStatus();
   return (
-    <button disabled={pending} className={`${compact} bg-red-600 text-white hover:bg-red-700`}>
+    <button disabled={pending} className={`${actionBtn} bg-red-600 text-white hover:bg-red-700`}>
       {pending ? "Removing…" : "Remove"}
     </button>
   );
@@ -502,34 +496,100 @@ function InvoicePreview({ row, subjectTemplate, bodyTemplate, onClose }: { row: 
 }
 
 /** Everything about an introducer, read-only, so nothing can be changed by mistake (the client, 28 Nov 2026). */
-function IntroducerDetails({ row, onClose }: { row: IntroducerView; onClose: () => void }) {
+function IntroducerDetails({
+  row,
+  onClose,
+  onEdit,
+  onEmail,
+}: {
+  row: IntroducerView;
+  onClose: () => void;
+  onEdit: () => void;
+  onEmail: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const rateNow = row.tenureYear === 0 ? row.rate : `${row.rate} (year ${row.tenureYear})`;
   const fact = (label: string, value: ReactNode) => (
     <div className="min-w-0">
       <dt className="text-[11px] font-medium tracking-wide text-zinc-400 uppercase">{label}</dt>
-      <dd className="m-0 mt-1 text-sm text-zinc-900">{value}</dd>
+      <dd className="m-0 mt-1 text-sm leading-5 text-zinc-900">{value}</dd>
     </div>
   );
   return (
-    <AdminModal isOpen onClose={onClose} title={row.name} subtitle={row.company ?? undefined}>
-      <div className="grid gap-5">
-        <dl className="m-0 grid gap-4 sm:grid-cols-2">
+    <AdminModal
+      isOpen
+      onClose={onClose}
+      title={row.name}
+      subtitle={row.company ?? undefined}
+      size="lg"
+      scroll
+      footer={
+        confirming ? (
+          <ActionForm action={deleteIntroducer} tone="delete" success="Introducer removed!" className="flex flex-wrap items-center justify-end gap-1.5">
+            <input type="hidden" name="id" value={row.id} />
+            <span className="min-w-0 flex-1 truncate text-xs text-zinc-600">Remove {row.name}?</span>
+            <button type="button" onClick={() => setConfirming(false)} className={`${actionBtn} border border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50`}>
+              Cancel
+            </button>
+            <RemoveButton />
+          </ActionForm>
+        ) : (
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            <button type="button" onClick={onEdit} className={`${actionBtn} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}>
+              Edit
+            </button>
+            <button
+              type="button"
+              disabled={!row.email}
+              title={row.email ? (row.notified ? `Invoice request sent ${row.notified}` : undefined) : "Add an email address first"}
+              onClick={onEmail}
+              className={`${actionBtn} border border-zinc-200 bg-white text-zinc-800 shadow-sm hover:border-zinc-300 hover:bg-zinc-50`}
+            >
+              Email Invoice
+            </button>
+            <button type="button" onClick={() => setConfirming(true)} aria-label={`Remove ${row.name}`} className={`${actionBtn} text-red-700 ring-1 ring-red-200 ring-inset hover:bg-red-50`}>
+              Remove
+            </button>
+          </div>
+        )
+      }
+    >
+      <div className="grid gap-4">
+        <dl className="m-0 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {fact("Rate now", rateNow)}
+          {fact("Next change", row.nextChange ?? "—")}
+          {fact("This year", <span className="font-semibold tabular-nums">{row.yearCommission}</span>)}
+        </dl>
+        <div className="min-w-0">
+          <p className="m-0 text-[11px] font-medium tracking-wide text-zinc-400 uppercase">Linked corporate partners</p>
+          {row.partners.length === 0 ? (
+            <p className="m-0 mt-1 text-sm text-zinc-500">None yet</p>
+          ) : (
+            <ul className="m-0 mt-1.5 flex list-none flex-wrap gap-1 p-0">
+              {row.partners.map((partner) => (
+                <li key={partner.id}>
+                  <Link href={`/admin/corporate/${partner.id}`} className="inline-flex rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium leading-4 text-zinc-900 no-underline hover:bg-zinc-200">
+                    {partner.name}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <dl className="m-0 grid grid-cols-2 gap-3 border-t border-zinc-100 pt-3 sm:grid-cols-4">
           {fact("Email", row.email ?? "—")}
           {fact("Phone", row.phone ?? "—")}
           {fact("Status", row.active ? "Active" : "Inactive")}
           {fact("Started", shortDate(row.startDate))}
-          {fact("Rate now", row.tenureYear === 0 ? row.rate : `${row.rate} (year ${row.tenureYear})`)}
-          {fact("Next change", row.nextChange ?? "—")}
-          {fact("Linked corporate partners", row.partners.length ? row.partners.map((p) => p.name).join(", ") : "None yet")}
-          {fact("This year", row.yearCommission)}
         </dl>
-        {row.notes ? <p className="m-0 whitespace-pre-wrap rounded-lg bg-zinc-50 px-3 py-2 text-sm text-zinc-700">{row.notes}</p> : null}
+        {row.notes ? <p className="m-0 whitespace-pre-wrap rounded-lg bg-zinc-50 px-3 py-2 text-sm leading-5 text-zinc-700">{row.notes}</p> : null}
         <CommissionSchedule startDate={row.startDate} />
         <div>
           <p className="m-0 text-[13px] font-semibold text-zinc-950">Commission by month</p>
-          <p className="m-0 mt-0.5 text-xs text-zinc-500">Net payments of their partners, ex. VAT. Paid to the introducer mid the following month.</p>
+          <p className="m-0 mt-0.5 text-xs leading-4 text-zinc-500">Net payments of their partners, ex. VAT. Paid to the introducer mid the following month.</p>
           <div className="mt-2 overflow-x-auto rounded-lg border border-zinc-200">
-            <table className="w-full text-left text-[13px]">
-              <thead className="bg-zinc-50 text-[11px] text-zinc-500 uppercase">
+            <table className="w-full min-w-[32rem] border-collapse text-left text-[13px]">
+              <thead className="bg-zinc-50 text-[11px] tracking-wide text-zinc-500 uppercase">
                 <tr>
                   <th className="px-3 py-2 font-medium">Month</th>
                   <th className="px-3 py-2 text-right font-medium">Net</th>
@@ -537,9 +597,9 @@ function IntroducerDetails({ row, onClose }: { row: IntroducerView; onClose: () 
                   <th className="px-3 py-2 font-medium">Invoice request</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-100">
+              <tbody>
                 {row.history.map((h) => (
-                  <tr key={h.month}>
+                  <tr key={h.month} className="border-t border-zinc-100">
                     <td className="whitespace-nowrap px-3 py-2 text-zinc-900">{h.label}</td>
                     <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-zinc-600">{h.net}</td>
                     <td className="whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums text-zinc-950">{h.commission}</td>
@@ -547,10 +607,10 @@ function IntroducerDetails({ row, onClose }: { row: IntroducerView; onClose: () 
                       {h.sent ? (
                         <>
                           Sent {h.sent.at}
-                          {h.sent.differs ? <span className="block text-amber-800">Sent for {h.sent.commission}; now {h.commission}</span> : null}
+                          {h.sent.differs ? <span className="mt-0.5 block text-xs text-amber-800">Sent for {h.sent.commission}; now {h.commission}</span> : null}
                         </>
                       ) : (
-                        "—"
+                        <span className="text-zinc-400">—</span>
                       )}
                     </td>
                   </tr>

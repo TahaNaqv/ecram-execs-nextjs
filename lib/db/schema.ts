@@ -4,6 +4,7 @@ import {
   check,
   date,
   index,
+  primaryKey,
   integer,
   jsonb,
   numeric,
@@ -1185,6 +1186,39 @@ export type QuoteRequest = typeof quoteRequests.$inferSelect;
 export type RequestEvent = typeof requestEvents.$inferSelect;
 export type Vehicle = typeof vehicles.$inferSelect;
 export type VehicleFinancial = typeof vehicleFinancials.$inferSelect;
+
+/**
+ * One row per car per calendar month (Europe/Amsterdam).
+ * Null starting cost keeps the car's fixed monthly running cost.
+ * Null driver cost means no payout has been entered for that month.
+ */
+export const vehicleMonthCosts = pgTable(
+  "vehicle_month_costs",
+  {
+    vehicleId: text("vehicle_id")
+      .notNull()
+      .references(() => vehicles.id, { onDelete: "cascade" }),
+    /** First day of the month, YYYY-MM-01. */
+    month: date("month", { mode: "string" }).notNull(),
+    startingCost: numeric("starting_cost", { precision: 12, scale: 2 }),
+    driverCost: numeric("driver_cost", { precision: 12, scale: 2 }),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [
+    primaryKey({ columns: [t.vehicleId, t.month] }),
+    index("vehicle_month_costs_month_idx").on(t.month),
+    check("vehicle_month_costs_month_first", sql`${t.month} = date_trunc('month', ${t.month}::timestamp)::date`),
+    check(
+      "vehicle_month_costs_nonneg",
+      sql`(${t.startingCost} is null or ${t.startingCost} >= 0) and (${t.driverCost} is null or ${t.driverCost} >= 0)`,
+    ),
+  ],
+);
+
+export type VehicleMonthCost = typeof vehicleMonthCosts.$inferSelect;
 export type Driver = typeof drivers.$inferSelect;
 export type DriverShift = typeof driverShifts.$inferSelect;
 export type DriverDocument = typeof driverDocuments.$inferSelect;

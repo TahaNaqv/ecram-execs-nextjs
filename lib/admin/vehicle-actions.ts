@@ -11,7 +11,8 @@ import { revalidatePath } from "next/cache";
 import { refresh } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
-import { removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
+import { galleryImages, fleetImageSlot } from "@/lib/fleet/gallery-images";
+import { pruneFleetImages, removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
 import {
   applyOverallRateAdjustment,
   type DayKind,
@@ -240,6 +241,8 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   if (insurance && insurance < today && insurance !== before?.insuranceExpiry) return { ok: false, error: "insurance-past" };
 
   const files = imageFiles(formData);
+  const replaced = new Set(formData.getAll("replacedImageUrls").map(String));
+  const kept = galleryImages(formData.getAll("existingImages").map(String).filter((url) => !replaced.has(url)));
   let id = existingId && slug(existingId) === existingId ? existingId : slug(name);
   if (!id) return { ok: false, error: "name" };
 
@@ -248,8 +251,10 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     if (taken.length > 0) id = `${id.slice(0, 60)}_${Date.now().toString(36)}`.slice(0, 64);
   }
 
-  const saved = await saveFleetImages(id, files);
+  const keptSlots = kept.map((url) => fleetImageSlot(id, url)).filter((slot): slot is number => slot != null);
+  const saved = await saveFleetImages(id, files, { replace: keptSlots.length === 0, reserved: keptSlots });
   if (!saved.ok) return { ok: false, error: saved.error };
+  const images = galleryImages([...kept, ...saved.urls]);
 
   const allowanceProvided = !trailer && rawAllowance != null && rawAllowance !== "—";
   const corpKmProvided = rawCorpKm != null && rawCorpKm !== "—";
@@ -306,7 +311,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     rateSunday,
     listed: existingId ? hasAnyOverrideOrSpec : modelKey != null || rateWeekday != null,
     updatedAt: new Date(),
-    ...(saved.urls.length > 0 ? { images: saved.urls } : {}),
+    images,
   };
 
   const catalog = {
@@ -447,6 +452,14 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     if (!existingId) await removeFleetImages(id);
     return { ok: false, error: "save" };
   }
+
+  const keepSlots = new Set(
+    images.flatMap((url) => {
+      const slot = fleetImageSlot(id, url);
+      return slot == null ? [] : [slot];
+    }),
+  );
+  await pruneFleetImages(id, keepSlots).catch((error) => console.error("Error pruning vehicle photos:", error));
 
   publishFleetChange();
   return { ok: true };

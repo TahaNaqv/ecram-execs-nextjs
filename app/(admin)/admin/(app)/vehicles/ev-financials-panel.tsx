@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { computeEvFinancials, formatEur, type EvFinancialInputs } from "@/lib/financials/ev-tax";
 import { btn, Card, field, fieldLabel } from "../../_components/ui";
 
@@ -125,13 +126,20 @@ export function EvFinancialsPanel({
   records,
   copy,
   loadError = false,
+  focusId,
+  embedded = false,
 }: {
   vehicles: EvVehicleOption[];
   records: EvFinancialSeed[];
   copy: EvFinancialCopy;
   loadError?: boolean;
+  /** When set, the form stays on this car and hides the vehicle picker. */
+  focusId?: string;
+  /** Render inside a table row instead of as a separate page section. */
+  embedded?: boolean;
 }) {
-  const [vehicleId, setVehicleId] = useState(vehicles[0]?.id ?? "");
+  const router = useRouter();
+  const [vehicleId, setVehicleId] = useState(focusId ?? vehicles[0]?.id ?? "");
   const [savedIds, setSavedIds] = useState(() => new Set(records.filter((row) => row.saved).map((row) => row.vehicleId)));
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => Object.fromEntries(records.map((row) => [row.vehicleId, draftFromSeed(row)])));
   const [pending, setPending] = useState(false);
@@ -172,6 +180,7 @@ export function EvFinancialsPanel({
       }
       setSavedIds((current) => new Set(current).add(vehicleId));
       setNotice({ ok: true, text: copy.saved });
+      if (embedded) router.refresh();
     } catch (error) {
       console.error("[ev-financials] save failed", error);
       setNotice({ ok: false, text: copy.saveFailed });
@@ -181,14 +190,14 @@ export function EvFinancialsPanel({
   };
 
   if (loadError) {
-    return <p className="mt-6 text-sm text-red-700" role="alert">{copy.loadFailed}</p>;
+    return <p className={embedded ? "m-0 text-sm text-red-700" : "mt-6 text-sm text-red-700"} role="alert">{copy.loadFailed}</p>;
   }
   if (vehicles.length === 0) {
-    return <p className="mt-6 text-sm text-zinc-600">{copy.noVehicles}</p>;
+    return <p className={embedded ? "m-0 text-sm text-zinc-600" : "mt-6 text-sm text-zinc-600"}>{copy.noVehicles}</p>;
   }
 
   return (
-    <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+    <div className={embedded ? "grid items-start gap-4 lg:grid-cols-2" : "mt-10 grid items-start gap-6 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]"}>
       <Card>
         <form
           className="flex flex-col gap-4 p-5"
@@ -197,23 +206,25 @@ export function EvFinancialsPanel({
             void save();
           }}
         >
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{copy.vehicle}</span>
-            <select
-              value={vehicleId}
-              onChange={(event) => {
-                setVehicleId(event.target.value);
-                setNotice(null);
-              }}
-              className={`${field} h-10`}
-            >
-              {vehicles.map((vehicle) => (
-                <option key={vehicle.id} value={vehicle.id}>
-                  {vehicle.licensePlate ? `${vehicle.name} · ${vehicle.licensePlate}` : vehicle.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {focusId ? null : (
+            <label className="flex flex-col gap-1.5">
+              <span className={fieldLabel}>{copy.vehicle}</span>
+              <select
+                value={vehicleId}
+                onChange={(event) => {
+                  setVehicleId(event.target.value);
+                  setNotice(null);
+                }}
+                className={`${field} h-10`}
+              >
+                {vehicles.map((vehicle) => (
+                  <option key={vehicle.id} value={vehicle.id}>
+                    {vehicle.licensePlate ? `${vehicle.name} · ${vehicle.licensePlate}` : vehicle.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <label className="flex flex-col gap-1.5">
             <span className={fieldLabel}>{copy.catalogueValue}</span>

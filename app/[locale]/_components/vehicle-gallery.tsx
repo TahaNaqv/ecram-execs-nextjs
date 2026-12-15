@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { galleryImages } from "@/lib/fleet/gallery-images";
 import { interpolate } from "@/lib/i18n/interpolate";
 
 export type GalleryCopy = {
@@ -26,13 +27,25 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
 );
 
 export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes = "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw" }: { name: string; images: string[]; alt: string; copy: GalleryCopy; fit?: "cover" | "contain"; /** How wide the photo shows, for the image optimiser. */ sizes?: string }) {
+  const photos = galleryImages(images);
+  const photoKey = photos.join("|");
   const [index, setIndex] = useState(0);
+  const [failed, setFailed] = useState<string[]>([]);
   const track = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const faqHold = useRef(0);
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const many = images.length > 1;
+  const shown = photos.filter((src) => !failed.includes(src));
+  const many = shown.length > 1;
+  const safeIndex = shown.length === 0 ? 0 : Math.min(index, shown.length - 1);
+
+  useEffect(() => {
+    setFailed([]);
+    setIndex(0);
+  }, [photoKey]);
+
+  const drop = (src: string) => setFailed((prev) => (prev.includes(src) ? prev : [...prev, src]));
 
   useEffect(() => setMounted(true), []);
 
@@ -48,8 +61,8 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
   const go = (to: number, event?: { preventDefault(): void; stopPropagation(): void }) => {
     event?.preventDefault();
     event?.stopPropagation();
-    if (images.length === 0) return;
-    const next = (to + images.length) % images.length;
+    if (shown.length === 0) return;
+    const next = (to + shown.length) % shown.length;
     setIndex(next);
     const el = track.current;
     const slide = el?.children.item(next) as HTMLElement | null;
@@ -72,8 +85,8 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
     if (e.key === "Escape") return;
     e.stopPropagation();
     if (!many) return;
-    if (e.key === "ArrowLeft") go(index - 1);
-    if (e.key === "ArrowRight") go(index + 1);
+    if (e.key === "ArrowLeft") go(safeIndex - 1);
+    if (e.key === "ArrowRight") go(safeIndex + 1);
   };
 
   // The flag stays up briefly after the photo closes so the same tap cannot land on the FAQ close button.
@@ -114,7 +127,11 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
     el.showModal();
   }, [open, mounted]);
 
-  const status = interpolate(copy.counter, { current: index + 1, total: images.length });
+  const status = interpolate(copy.counter, { current: safeIndex + 1, total: shown.length });
+
+  if (shown.length === 0) {
+    return <div className="relative isolate h-full w-full rounded-[inherit] bg-ink-900" role="img" aria-label={interpolate(copy.label, { name })} />;
+  }
 
   return (
     // Takes its corners from the box it sits in, and is its own stacking layer: the photos scroll sideways inside it, and without
@@ -125,14 +142,16 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
         onScroll={onScroll}
         className="flex h-full w-full min-w-0 snap-x snap-mandatory overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {images.map((src, i) => (
-          <div key={src} className="relative h-full min-w-0 shrink-0 grow-0 basis-full snap-center" aria-hidden={i !== index}>
+        {shown.map((src, i) => (
+          <div key={src} className="relative h-full min-w-0 shrink-0 grow-0 basis-full snap-center" aria-hidden={i !== safeIndex}>
             <Image
               className={`block h-full w-full ${fit === "contain" ? "object-contain object-center" : "object-cover object-center"}`}
               src={src}
-              alt={many ? `${alt} (${i + 1}/${images.length})` : alt}
+              alt={many ? `${alt} (${i + 1}/${shown.length})` : alt}
               fill
               sizes={sizes}
+              unoptimized={src.startsWith("/api/fleet-images/")}
+              onError={() => drop(src)}
             />
           </div>
         ))}
@@ -152,14 +171,14 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
 
       {many && (
         <>
-          <button type="button" onClick={(event) => go(index - 1, event)} aria-label={copy.prev} className={`${arrowButton} left-3`}>
+          <button type="button" onClick={(event) => go(safeIndex - 1, event)} aria-label={copy.prev} className={`${arrowButton} left-3`}>
             <Chevron direction="left" />
           </button>
-          <button type="button" onClick={(event) => go(index + 1, event)} aria-label={copy.next} className={`${arrowButton} right-3`}>
+          <button type="button" onClick={(event) => go(safeIndex + 1, event)} aria-label={copy.next} className={`${arrowButton} right-3`}>
             <Chevron direction="right" />
           </button>
           <span className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1 text-[10px] tracking-[0.2em] text-[#fff] backdrop-blur-md shadow-sm" aria-hidden="true">
-            {index + 1} / {images.length}
+            {safeIndex + 1} / {shown.length}
           </span>
         </>
       )}
@@ -187,7 +206,15 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
           >
             {open && (
               <div className="relative aspect-video w-full bg-black" onClick={(e) => e.stopPropagation()}>
-                <Image className="object-contain" src={images[index]} alt={alt} fill sizes="96vw" />
+                <Image
+                  className="object-contain"
+                  src={shown[safeIndex]}
+                  alt={alt}
+                  fill
+                  sizes="96vw"
+                  unoptimized={shown[safeIndex].startsWith("/api/fleet-images/")}
+                  onError={() => drop(shown[safeIndex])}
+                />
                 <button
                   type="button"
                   autoFocus
@@ -202,10 +229,10 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
                 </button>
                 {many && (
                   <>
-                    <button type="button" onClick={(event) => go(index - 1, event)} aria-label={copy.prev} className={`${arrowButton} left-4`}>
+                    <button type="button" onClick={(event) => go(safeIndex - 1, event)} aria-label={copy.prev} className={`${arrowButton} left-4`}>
                       <Chevron direction="left" />
                     </button>
-                    <button type="button" onClick={(event) => go(index + 1, event)} aria-label={copy.next} className={`${arrowButton} right-4`}>
+                    <button type="button" onClick={(event) => go(safeIndex + 1, event)} aria-label={copy.next} className={`${arrowButton} right-4`}>
                       <Chevron direction="right" />
                     </button>
                   </>

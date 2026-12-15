@@ -9,7 +9,7 @@ import { markBookingSent } from "./booking/sent";
 import { capacityProblem } from "./booking/trip";
 import type { FleetDictionary } from "./booking/vehicle-details";
 import type { DateTimeCopy } from "@/components/date-time-field";
-import { CarCarousel } from "./concierge-cars";
+import { CarCarousel, type CarOffer } from "./concierge-cars";
 import { ExtrasCarousel, extrasCarouselFromCatalog, type ExtrasCarouselItem } from "./concierge-extras";
 import { extrasLine, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
 import { CloseProtectionPicker, formatCloseProtectionOptionText } from "./booking/close-protection-picker";
@@ -31,6 +31,8 @@ type Message = {
   handoff?: boolean;
   /** The cars to show under this message, as a carousel to choose from (fleet keys) */
   cars?: string[];
+  /** Names and photos for those keys, including cars added in Admin Fleet. */
+  fleet?: CarOffer[];
   /** The add-ons to show under this message, as the same kind of carousel */
   extras?: boolean;
   /** Structured extras carousel cards from the API (extras.ts prices/images). */
@@ -477,6 +479,19 @@ export function ConciergeChat({
           text: data.reply || copy.noAnswer,
           handoff: data.handoff ?? false,
           cars: guestsState ? undefined : Array.isArray(data.cars) && data.cars.length > 0 ? data.cars : undefined,
+          fleet: Array.isArray(data.fleet)
+            ? data.fleet.flatMap((item: unknown) => {
+                if (!item || typeof item !== "object") return [];
+                const card = item as { key?: unknown; name?: unknown; image?: unknown; seats?: unknown };
+                if (typeof card.key !== "string" || typeof card.name !== "string") return [];
+                return [{
+                  key: card.key,
+                  name: card.name,
+                  image: typeof card.image === "string" ? card.image : undefined,
+                  seats: typeof card.seats === "number" ? card.seats : null,
+                }];
+              })
+            : undefined,
           guestsPicker: guestsState,
           extras: showExtras,
           addons: addonItems,
@@ -758,9 +773,10 @@ export function ConciergeChat({
               </div>
 
               {m.cars && i === lastCars && !guestsOpen && (
-                <div className="self-stretch">
+                <div className="w-full min-w-0 max-w-full self-stretch">
                   <CarCarousel
                     keys={m.cars}
+                    offers={m.fleet}
                     selected={typeof draft.vehicle === "string" ? draft.vehicle : undefined}
                     onChoose={chooseCar}
                     fleetDict={fleetDict}

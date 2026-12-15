@@ -337,6 +337,13 @@
       "when": 1796800000000,
       "tag": "0047_vehicle_modal_specs",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796900000000,
+      "tag": "0048_vehicle_month_costs",
+      "breakpoints": true
     }
   ]
 }

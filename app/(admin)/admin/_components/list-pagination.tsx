@@ -9,7 +9,7 @@ function pageWindow(page: number, pages: number): (number | null)[] {
   return shown.flatMap((n, i) => (i > 0 && n - shown[i - 1]! > 1 ? [null, n] : [n]));
 }
 
-/** Footer for any admin list: Showing X–Y of Z, Previous / Next, and page numbers. Hidden when total ≤ page size. */
+/** Footer for any admin list: Showing X–Y of Z, Previous / Next, and page numbers. Hidden when total ≤ page size, unless `always` is set. */
 export function ListPagination({
   page,
   pages,
@@ -19,6 +19,7 @@ export function ListPagination({
   onPage,
   pageSize = LIST_PAGE_SIZE,
   noun = "records",
+  always = false,
 }: {
   page: number;
   pages: number;
@@ -28,8 +29,10 @@ export function ListPagination({
   onPage: (page: number) => void;
   pageSize?: number;
   noun?: string;
+  /** Show the footer even when everything fits on one page. */
+  always?: boolean;
 }) {
-  if (total <= pageSize) return null;
+  if (total === 0 || (!always && total <= pageSize)) return null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 px-4 py-3 text-xs text-zinc-600 sm:px-5">
       <p className="m-0">
@@ -96,18 +99,20 @@ export function PaginatedList<T>({
   items,
   pageSize = LIST_PAGE_SIZE,
   noun,
+  always = false,
   children,
 }: {
   items: readonly T[];
   pageSize?: number;
   noun?: string;
+  always?: boolean;
   children: (slice: T[]) => ReactNode;
 }) {
   const { page, pages, from, to, total, slice, setPage } = useListPage(items, pageSize);
   return (
     <>
       {children(slice)}
-      <ListPagination page={page} pages={pages} from={from} to={to} total={total} onPage={setPage} pageSize={pageSize} noun={noun} />
+      <ListPagination page={page} pages={pages} from={from} to={to} total={total} onPage={setPage} pageSize={pageSize} noun={noun} always={always} />
     </>
   );
 }

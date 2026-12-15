@@ -7,7 +7,9 @@ const routeEstimates = new Map<string, { meters: number; seconds: number }>();
 import {
   FLEET,
   MAX_GALLERY_IMAGES,
+  displayVehicleName,
   fitConvoy,
+  normalizeVehicleKey,
   recommendBookingVehicle,
   vehicleByKey,
   type ConvoyPlan,
@@ -22,7 +24,7 @@ import type { BookingResult, BookingStep, DetailsEntry } from "./booking-flow";
 import { CountryCode } from "./country-code";
 import { pretty, SeatIcon } from "./parts";
 import { netherlandsNow, type AddOnsCopy, type BookingCopy, type TripMessages } from "./copy";
-import { extrasLine } from "@/lib/pricing/extras";
+import { cleanExtras, extraName } from "@/lib/pricing/extras";
 import { AddressField } from "./address-field";
 import { DateTimeField, type DateTimeCopy } from "@/components/date-time-field";
 import { GuestsPicker, guestsText, partyLine } from "./guests-picker";
@@ -37,7 +39,7 @@ import { isBeforeLead, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
 import { formatRouteSpan, spanFromPrice } from "@/lib/pricing/route-span";
 import { PriceBreakdown, segmentOf, tripPrice, tripWaitMinutes } from "./price";
 import { amsterdamDay, launchSchedule, leadNotice } from "@/lib/payments/schedule";
-import { formatCents } from "@/lib/pricing/rates";
+import { formatCents, lineDay } from "@/lib/pricing/rates";
 
 type EditableSection = "contact" | "ride" | "vehicle" | null;
 
@@ -133,8 +135,47 @@ export function RouteOutline({ trip, copy: t, locale }: { trip: Trip; copy: Book
 
 const chosenPicks = (trip: Pick<Trip, "cars">) => trip.cars.filter((c) => c.count > 0);
 
-const lineFor = (t: BookingCopy, picks: { key: string; count: number }[]) =>
-  picks.map((p) => interpolate(t.convoyCars, { count: p.count, car: vehicleByKey(p.key)?.name ?? p.key })).join(", ");
+/** A stored name that is only the vehicle id (`hongqi_e_hs9`) rather than a title a guest should read. */
+function isRawVehicleId(name: string, key: string) {
+  const compact = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if (compact(name) === compact(key)) return true;
+  return /^[a-z0-9]+(?:[_-][a-z0-9]+)+$/.test(name.trim());
+}
+
+function humanizeVehicleId(value: string) {
+  return value
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
+    .replace(/\bEv\b/g, "EV")
+    .replace(/\bIq\b/g, "IQ")
+    .replace(/\bGt\b/g, "GT")
+    .replace(/\bHs\s*9\b/gi, "HS9")
+    .replace(/\bRwd\b/g, "RWD")
+    .replace(/\bPro\b/g, "PRO")
+    .replace(/\bE\s+HS9\b/g, "E-HS9");
+}
+
+/** The name shown on a booking card: the catalogue title, never a raw snake_case id. */
+export function bookingVehicleName(key: string, vehicles: readonly { key: string; name: string }[] = []): string {
+  const offer = vehicles.find((item) => item.key === key || (normalizeVehicleKey(item.key) && normalizeVehicleKey(item.key) === normalizeVehicleKey(key)));
+  const printed = vehicleByKey(key)?.name;
+  const raw = offer?.name?.trim() ?? "";
+  if (raw && !isRawVehicleId(raw, key)) return displayVehicleName(raw);
+  if (printed) return printed;
+  return humanizeVehicleId(raw || key);
+}
+
+const lineFor = (t: BookingCopy, picks: { key: string; count: number }[], offered: readonly { key: string; name?: string }[] = []) =>
+  picks
+    .map((p) =>
+      interpolate(t.convoyCars, {
+        count: p.count,
+        car: bookingVehicleName(p.key, offered.flatMap((item) => (item.name ? [{ key: item.key, name: item.name }] : []))),
+      }),
+    )
+    .join(", ");
 
 /** Cars to draw when more than one is in play: the visitor's mix, or the tight fit we suggest. Empty for a single car. */
 export function previewCars(
@@ -145,9 +186,9 @@ export function previewCars(
   const source = manual.length > 1 || (manual[0]?.count ?? 0) > 1 ? manual : manual.length === 0 ? fitConvoy(offered, trip.pax) ?? [] : [];
   return source.flatMap((pick) => {
     const vehicle = vehicleByKey(pick.key);
-    const extra = offered.find((item) => item.key === pick.key);
+    const extra = offered.find((item) => item.key === pick.key || (normalizeVehicleKey(item.key) && normalizeVehicleKey(item.key) === normalizeVehicleKey(pick.key)));
     const images = (extra?.images?.length ? extra.images : vehicle?.images) ?? [];
-    const name = vehicle?.name ?? extra?.name;
+    const name = bookingVehicleName(pick.key, offered);
     return name ? [{ key: pick.key, name, images: images.slice(0, MAX_GALLERY_IMAGES), count: pick.count }] : [];
   });
 }
@@ -741,19 +782,31 @@ export function ReviewStep({
 
   const picks = trip.cars.filter((c) => c.count > 0);
   const plan = convoyPlan(trip);
-  const convoy = convoySentence(t, trip);
   const listed =
-    picks.length > 1 || (picks[0]?.count ?? 0) > 1
-      ? picks.map((p) => `${p.count} × ${vehicles.find((item) => item.key === p.key)?.name ?? vehicleByKey(p.key)?.name ?? p.key}`).join(", ")
-      : null;
+    picks.length > 0
+      ? picks.map((p) => `${p.count} × ${bookingVehicleName(p.key, vehicles)}`).join(", ")
+      : trip.vehicle === "advise"
+        ? vehicleAdvise
+        : null;
   if (listed) ride.push([t.reviewVehicle, listed]);
-  else if (convoy) ride.push([t.reviewVehicle, convoy]);
 
-  const extras = extrasLine(addOns, trip.extras, trip.closeProtectionTier);
-  if (extras) ride.push([t.reviewExtras, extras]);
+  const extraPicks = cleanExtras(trip.extras);
+  const extraItems = [
+    ...extraPicks.map((pick) => `${pick.count} × ${extraName(addOns, pick)}`),
+    ...(trip.closeProtectionTier ? [extraName(addOns, { key: trip.closeProtectionTier })] : []),
+  ];
+  if (extraItems.length > 0) {
+    ride.push([
+      t.reviewExtras,
+      <ul key="extras" className="m-0 list-disc pl-4 text-left">
+        {extraItems.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>,
+    ]);
+  }
 
   const activeSingleVehicle = picks.length === 1 ? vehicleByKey(picks[0].key) : undefined;
-  const label = selectionLabel(t, trip);
   const mix = previewCars(trip, vehicles);
   const advised =
     trip.vehicle === "advise" && picks.length === 0
@@ -770,9 +823,9 @@ export function ReviewStep({
       : undefined;
   const lead = picks.length > 0 ? vehicleByKey(picks[0].key) : plan?.vehicle ?? activeSingleVehicle ?? propChosen ?? advised;
   const extra = picks[0] ? vehicles.find((item) => item.key === picks[0].key) : undefined;
-  const name = advised?.name || label || extra?.name || lead?.name || vehicleAdvise;
+  const shownKey = picks[0]?.key || advised?.key || "";
+  const name = shownKey ? bookingVehicleName(shownKey, vehicles) : vehicleAdvise;
   const photos = (extra?.images?.length ? extra.images : lead?.images ?? []).slice(0, MAX_GALLERY_IMAGES);
-  const seats = label ? null : extra?.seats ?? lead?.specs?.passengers ?? null;
 
   const renderSectionActions = (
     sectionKey: Exclude<EditableSection, null>,
@@ -818,11 +871,12 @@ export function ReviewStep({
     <dl className="m-0 flex h-full flex-1 flex-col">
       {items.map(([k, v], i) => {
         const notes = k === t.notes;
+        const stacked = notes || k === t.reviewExtras;
         return (
           <div
             key={`${k}-${i}`}
             className={
-              notes
+              stacked
                 ? "flex flex-col gap-1.5 border-0 border-b border-solid border-ink-150 py-2.5 text-[14px] last:border-b-0"
                 : "flex justify-between gap-4 border-0 border-b border-solid border-ink-150 py-2.5 text-[14px] last:border-b-0"
             }
@@ -832,7 +886,9 @@ export function ReviewStep({
               className={
                 notes
                   ? "m-0 max-h-28 min-w-0 overflow-y-auto text-left break-words whitespace-pre-wrap [overflow-wrap:anywhere]"
-                  : "m-0 min-w-0 text-right wrap-break-word"
+                  : stacked
+                    ? "m-0 min-w-0 text-left wrap-break-word"
+                    : "m-0 min-w-0 text-right wrap-break-word"
               }
             >
               {v}
@@ -851,8 +907,8 @@ export function ReviewStep({
       <h2 id="booking-review" ref={headingRef} tabIndex={-1} className="m-0 mb-6 font-serif text-[clamp(32px,4vw,44px)] leading-[1.05] font-normal outline-none">
         {t.reviewTitle}
       </h2>
-      <div className="flex min-w-0 flex-col gap-4">
-        <div className="grid items-stretch gap-4 md:grid-cols-2">
+      <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1.38fr)_minmax(0,1fr)]">
+        <div className="flex min-w-0 flex-col gap-4">
           {/* Contact Details Card */}
           <section
             aria-label={t.reviewContact}
@@ -950,7 +1006,17 @@ export function ReviewStep({
                   </label>
                 </div>
               ) : (
-                rows(contact)
+                <dl className="m-0 grid flex-1 grid-cols-1 content-start gap-x-6 gap-y-3 sm:grid-cols-2">
+                  {contact.map(([k, v]) => {
+                    const wide = k === t.reviewPassenger || k === t.notes || k === t.reviewCompany;
+                    return (
+                      <div key={k} className={`min-w-0 ${wide ? "sm:col-span-2" : ""}`}>
+                        <dt className="text-[12px] text-ink-500">{k}</dt>
+                        <dd className={`m-0 mt-0.5 text-[14px] wrap-break-word ${k === t.notes ? "whitespace-pre-wrap" : ""}`}>{v}</dd>
+                      </div>
+                    );
+                  })}
+                </dl>
               )}
             </div>
           </section>
@@ -1140,9 +1206,7 @@ export function ReviewStep({
               )}
             </div>
           </section>
-        </div>
 
-        <div className="grid items-stretch gap-4 lg:grid-cols-2">
           {/* Vehicle Card */}
           <section
             aria-label={t.reviewVehicle}
@@ -1195,46 +1259,55 @@ export function ReviewStep({
                 {formErrors.vehicle && <span className="text-[12px] text-error">{formErrors.vehicle}</span>}
               </div>
             ) : (
-              <>
-                {mix.length > 0 ? (
-                  <div className="min-h-0 flex-1">
-                    <CarMixPreview cars={mix} copy={gallery} />
-                  </div>
-                ) : photos.length > 0 ? (
-                  <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-[12px] bg-ink-100">
-                    <VehicleGallery key={photos.join("|")} name={name} images={photos} alt={name} copy={gallery} fit="contain" />
-                  </div>
-                ) : (
-                  <div className="min-h-0 flex-1" />
-                )}
-                <div className="flex shrink-0 items-start justify-between gap-3">
-                  {listed ? (
-                    <span className="flex flex-col gap-1 font-serif text-[22px] leading-tight">
-                      {picks.map((p) => (
-                        <span key={p.key}>
-                          {p.count} × {vehicles.find((item) => item.key === p.key)?.name ?? vehicleByKey(p.key)?.name ?? p.key}
-                        </span>
-                      ))}
-                    </span>
-                  ) : (
-                    <span className="min-w-0 font-serif text-[22px] leading-tight">{name}</span>
-                  )}
-                  {seats !== null && (
-                    <span className="flex shrink-0 items-center gap-1.5 text-[13px] whitespace-nowrap text-ink-700">
-                      <SeatIcon />
-                      {interpolate(t.seatsUpTo, { seats })}
-                    </span>
-                  )}
-                </div>
-                {convoy && <p className="m-0 shrink-0 text-[14px] leading-snug text-ink-700">{convoy}</p>}
-              </>
+              <ul className="m-0 grid list-none grid-cols-1 items-stretch gap-3 p-0 sm:grid-cols-2">
+                {(mix.length > 0
+                  ? mix
+                  : [
+                      {
+                        key: picks[0]?.key || advised?.key || "advise",
+                        name: picks[0] ? bookingVehicleName(picks[0].key, vehicles) : name,
+                        images: photos,
+                        count: picks[0]?.count || 1,
+                      },
+                    ]
+                ).map((car) => {
+                  const rate = price?.legs.flatMap((leg) =>
+                    leg.lines.flatMap((line) => {
+                      const same =
+                        line.key === car.key ||
+                        (normalizeVehicleKey(line.key) != null && normalizeVehicleKey(line.key) === normalizeVehicleKey(car.key));
+                      if (!same) return [];
+                      const part = lineDay(leg, line);
+                      return [interpolate(t.priceLineHours, { hours: part.hours, rate: formatCents(line.rate, locale) })];
+                    }),
+                  );
+                  const rateLabel = rate && rate.length > 0 ? rate.join(" · ") : null;
+                  const titled = car.key === "advise" ? car.name : `${car.count} × ${car.name}`;
+                  return (
+                    <li key={car.key} className="flex h-full min-h-0 flex-col overflow-hidden rounded-[12px] border border-solid border-ink-150 bg-white">
+                      <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                        <span className="min-w-0 text-[14px] leading-snug font-semibold text-ink-950">{titled}</span>
+                        {rateLabel ? <span className="shrink-0 text-right text-[13px] font-medium text-ink-700 tabular-nums">{rateLabel}</span> : null}
+                      </div>
+                      <div className="relative mt-auto min-h-[9.5rem] flex-1 overflow-hidden bg-ink-100">
+                        {car.images.length > 0 ? (
+                          <VehicleGallery key={car.images.join("|")} name={car.name} images={car.images} alt={car.name} copy={gallery} fit="contain" />
+                        ) : (
+                          <span className="grid h-full min-h-[9.5rem] place-items-center px-4 text-center text-[13px] text-ink-500">{car.name}</span>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </section>
+        </div>
 
           {/* Price Card */}
           <section
             aria-label={t.reviewPrice}
-            className="box-border flex h-full min-w-0 flex-col justify-between gap-3 rounded-[20px] border border-solid border-ink-150 bg-white p-5 text-ink-950 md:p-6"
+            className="box-border flex h-fit min-w-0 flex-col gap-3 rounded-[20px] border border-solid border-ink-150 bg-white p-5 text-ink-950 md:p-6 lg:sticky lg:top-6"
           >
             <h3 className="m-0 shrink-0 text-[16px] font-semibold">{t.reviewPrice}</h3>
             <div className="flex min-h-0 flex-1 flex-col justify-between">
@@ -1248,14 +1321,30 @@ export function ReviewStep({
                 locale={locale}
                 vehicles={vehicles}
               />
-              {payPlan && (
-                <p className="m-0 mt-3 text-[13px] leading-snug text-ink-800">
-                  {payLead === "short" ? t.payNoticeShort : payLead === "long" ? t.payNoticeAuto : payLead === "mid" ? t.payNoticeAdvance : t.payNoticeFull}
-                </p>
-              )}
-              <p className="m-0 mt-3 text-[13px] leading-snug text-ink-700">
-                {interpolate(t.cancellationPolicy, { hours: cancellationHours })}
-              </p>
+              <div className="mt-4 flex flex-col gap-3">
+                <div className="rounded-xl border border-solid border-ink-150 px-3 py-2.5">
+                  <p className="m-0 text-[11px] font-semibold tracking-[0.14em] text-ink-500 uppercase">{locale === "nl" ? "Handmatige bevestiging" : "Manual confirmation required"}</p>
+                  <p className="m-0 mt-1 text-[13px] leading-snug text-ink-800">{price?.onRequest ? t.closeProtectionManualNote : t.next1}</p>
+                </div>
+                <div className="rounded-xl border border-solid border-ink-150 px-3 py-2.5">
+                  <p className="m-0 text-[11px] font-semibold tracking-[0.14em] text-ink-500 uppercase">{locale === "nl" ? "Gratis annuleren" : "Free cancellation"}</p>
+                  <p className="m-0 mt-1 text-[13px] leading-snug text-ink-800">{interpolate(t.cancellationPolicy, { hours: cancellationHours })}</p>
+                </div>
+                <div className="rounded-xl border border-solid border-ink-150 px-3 py-2.5">
+                  <p className="m-0 text-[11px] font-semibold tracking-[0.14em] text-ink-500 uppercase">{locale === "nl" ? "Betaling" : "Payment notice"}</p>
+                  <p className="m-0 mt-1 text-[13px] leading-snug text-ink-800">
+                    {payPlan
+                      ? payLead === "short"
+                        ? t.payNoticeShort
+                        : payLead === "long"
+                          ? t.payNoticeAuto
+                          : payLead === "mid"
+                            ? t.payNoticeAdvance
+                            : t.payNoticeFull
+                      : t.payNoticeFee}
+                  </p>
+                </div>
+              </div>
             </div>
             <div className="shrink-0 border-0 border-t border-solid border-ink-150 pt-3">
               <label htmlFor={`${uid}-agree`} className="flex cursor-pointer items-start gap-2.5 text-[13px] leading-snug">
@@ -1306,84 +1395,77 @@ export function ReviewStep({
                 </span>
               )}
             </div>
-          </section>
-        </div>
-
-        {sentPayment && (
-          <div className="flex flex-col gap-1 rounded-lg border border-solid border-ink-225 bg-white px-4 py-3 text-ink-950">
-            {referenceOk ? <p className="m-0 text-[12px] font-semibold tracking-[0.16em] uppercase">{reference}</p> : null}
-            <p className="m-0 text-[15px] font-semibold">{payLabel(payStatus, t)}</p>
-            {upfront != null ? <p className="m-0 text-[14px] tabular-nums">{formatCents(upfront, locale)}</p> : null}
-          </div>
-        )}
-        {(() => {
-          const fieldNotes = [...new Set(Object.values(result.fieldErrors).filter(Boolean))];
-          const submitError =
-            [result.message, ...fieldNotes].filter((text, i, all) => text && all.indexOf(text) === i).join(" ") ||
-            payError ||
-            (sentPayment?.popupBlocked && !paid ? t.payLiveBlocked : !paid && sentPayment && !checkoutUrl ? t.payLiveMissing : "");
-          return (
-            <p
-              role={submitError ? "alert" : undefined}
-              aria-live="polite"
-              className={submitError ? "m-0 rounded-xl bg-[#fef3f2] px-4 py-3 text-[14px] text-[#7f1d1d]" : "sr-only"}
-            >
-              {submitError}
-            </p>
-          );
-        })()}
-        <div className="mt-1 flex flex-wrap items-center justify-end gap-4">
-          <div className="flex w-full gap-2.5 lg:w-auto">
-            <button
-              type="button"
-              onClick={() => onEdit("details")}
-              className="inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-lg border border-solid border-ink-225 bg-white px-4 text-[13px] font-semibold tracking-wide text-ink-950 hover:border-ink-950"
-            >
-              <ArrowLeft />
-              {t.back}
-            </button>
+            {sentPayment && (
+              <div className="flex flex-col gap-1 rounded-lg border border-solid border-ink-225 bg-white px-4 py-3 text-ink-950">
+                {referenceOk ? <p className="m-0 text-[12px] font-semibold tracking-[0.16em] uppercase">{reference}</p> : null}
+                <p className="m-0 text-[15px] font-semibold">{payLabel(payStatus, t)}</p>
+                {upfront != null ? <p className="m-0 text-[14px] tabular-nums">{formatCents(upfront, locale)}</p> : null}
+              </div>
+            )}
+            {(() => {
+              const fieldNotes = [...new Set(Object.values(result.fieldErrors).filter(Boolean))];
+              const submitError =
+                [result.message, ...fieldNotes].filter((text, i, all) => text && all.indexOf(text) === i).join(" ") ||
+                payError ||
+                (sentPayment?.popupBlocked && !paid ? t.payLiveBlocked : !paid && sentPayment && !checkoutUrl ? t.payLiveMissing : "");
+              return (
+                <p
+                  role={submitError ? "alert" : undefined}
+                  aria-live="polite"
+                  className={submitError ? "m-0 rounded-xl bg-[#fef3f2] px-4 py-3 text-[14px] text-[#7f1d1d]" : "sr-only"}
+                >
+                  {submitError}
+                </p>
+              );
+            })()}
             {lockedNotice ??
               (sentPayment ? (
-                <>
-                {paid ? (
+                paid ? (
                   <button
                     type="button"
                     disabled={!referenceOk}
                     onClick={() => openReviewReceipt(reference, locale, t.payLivePaid, t)}
-                    className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center rounded-lg border-0 bg-ink-950 px-5 text-[13px] font-semibold tracking-wide text-white hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
+                    className="inline-flex h-12 w-full cursor-pointer items-center justify-center rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] hover:bg-[#b8956a] disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {savedReceipt(reference) ? t.payLiveReceipt : t.payLivePaid}
                   </button>
                 ) : checkoutUrl ? (
-                  <a href={checkoutUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center rounded-lg border-0 bg-ink-950 px-5 text-[13px] font-semibold tracking-wide text-white no-underline hover:bg-ink-800 sm:flex-none">
+                  <a href={checkoutUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-12 w-full cursor-pointer items-center justify-center rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] no-underline hover:bg-[#b8956a]">
                     {t.payLiveNow}
                   </a>
                 ) : (
-                  <button type="button" disabled className="inline-flex h-11 flex-1 cursor-not-allowed items-center justify-center rounded-lg border-0 bg-ink-950 px-5 text-[13px] font-semibold tracking-wide text-white opacity-60 sm:flex-none">
+                  <button type="button" disabled className="inline-flex h-12 w-full cursor-not-allowed items-center justify-center rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] opacity-60">
                     {t.payLiveNow}
                   </button>
-                )}
-                </>
+                )
               ) : (
-              <button
-                type="button"
-                disabled={result.pending}
-                onClick={() => {
-                  if (!agreed) {
-                    setMustAgree(true);
-                    document.getElementById(`${uid}-agree`)?.focus();
-                    return;
-                  }
-                  onSend(price, payPlan && price ? { plan: payPlan, totalCents: price.total, payNow: Boolean(timing?.autoConfirmed) } : null);
-                }}
-                className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border-0 bg-ink-950 px-5 text-[13px] font-semibold tracking-wide text-white hover:bg-ink-800 disabled:cursor-progress disabled:opacity-70 sm:flex-none"
-              >
-                {result.pending ? t.sending : timing?.autoConfirmed && upfront != null ? interpolate(t.submitPay, { amount: formatCents(upfront, locale) }) : t.submit}
-                {!result.pending && <ArrowRight />}
-              </button>
+                <button
+                  type="button"
+                  disabled={result.pending}
+                  onClick={() => {
+                    if (!agreed) {
+                      setMustAgree(true);
+                      document.getElementById(`${uid}-agree`)?.focus();
+                      return;
+                    }
+                    onSend(price, payPlan && price ? { plan: payPlan, totalCents: price.total, payNow: Boolean(timing?.autoConfirmed) } : null);
+                  }}
+                  className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] hover:bg-[#b8956a] disabled:cursor-progress disabled:opacity-70"
+                >
+                  {result.pending ? t.sending : timing?.autoConfirmed && upfront != null ? interpolate(t.submitPay, { amount: formatCents(upfront, locale) }) : t.submit}
+                  {!result.pending && <ArrowRight />}
+                </button>
               ))}
-          </div>
-        </div>
+            
+            <button
+              type="button"
+              onClick={() => onEdit("details")}
+              className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 self-center rounded-lg border-0 bg-transparent px-0 text-[13px] font-semibold text-ink-700 hover:text-ink-950"
+            >
+              <ArrowLeft />
+              {t.back}
+            </button>
+          </section>
       </div>
     </section>
   );

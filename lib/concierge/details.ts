@@ -1,4 +1,5 @@
-import type { Draft } from "@/lib/concierge/booking";
+import { splitPhone, type Draft } from "@/lib/concierge/booking";
+import { phoneLengthOk } from "@/lib/phone";
 import { MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS } from "@/app/[locale]/_components/booking/trip";
 import { matchCloseProtectionPackage, normalizeCloseProtectionTier, type CloseProtectionTierKey } from "@/lib/pricing/close-protection";
 
@@ -24,6 +25,17 @@ const NO_BAGS = /\b(?:no|zero|none|geen)\s+(?:large\s+|grote\s+)?(?:bags?|suitca
 const NO_SMALL = /\b(?:no|zero|none|geen)\s+(?:small|kleine|hand)\s+(?:bags?|tassen|luggage|bagage)\b/i;
 const NAME = /\b(?:my name is|i am called|name is|this is)\s+([A-Za-z][A-Za-z'’. -]{1,80})/i;
 const PHONE = /(?:\+|00)\d[\d\s().-]{6,}\d|\b0\d[\d\s().-]{7,}\d\b/;
+const LABELLED_PHONE = /(?:phone|mobile|mobiel|telefoon|nummer|tel)\s*(?:number|nummer)?\s*(?:is|:)?\s*(\+?\d[\d\s().-]{6,}\d)/i;
+const BARE_PHONE = /^\+?\d[\d\s().-]{7,16}\d$/;
+
+function readPhone(text: string): string | undefined {
+  const labelled = text.match(LABELLED_PHONE)?.[1]?.trim();
+  const loose = text.match(PHONE)?.[0]?.trim();
+  const bare = BARE_PHONE.test(text.trim()) ? text.trim() : undefined;
+  const phone = labelled || loose || bare;
+  if (!phone) return undefined;
+  return phone.replace(/\D/g, "").length >= 8 ? phone : undefined;
+}
 
 const clamp = (n: number, min: number, max: number) =>
   Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : undefined;
@@ -110,8 +122,8 @@ export function readPartyDetails(message: string): PartyBits {
     if (bags !== undefined) out.bags = bags;
   }
 
-  const phone = text.match(PHONE)?.[0]?.trim();
-  if (phone && phone.replace(/\D/g, "").length >= 8) out.phone = phone;
+  const phone = readPhone(text);
+  if (phone) out.phone = phone;
   return out;
 }
 
@@ -274,7 +286,13 @@ export function absorbParty(draft: Draft, message: string, lastAssistant = ""): 
   if (bits.passengers !== undefined) next.passengers = bits.passengers;
   if (bits.bags !== undefined) next.bags = bits.bags;
   if (bits.small !== undefined) next.small = bits.small;
-  if (!next.phone && bits.phone) next.phone = bits.phone;
+  if (bits.phone) {
+    if (!next.phone) next.phone = bits.phone;
+    else {
+      const stored = splitPhone(next.phone);
+      if (!phoneLengthOk(stored.country || "31", stored.number)) next.phone = bits.phone;
+    }
+  }
   if (!next.name && bits.name) next.name = bits.name;
   if (!next.email && bits.email) next.email = bits.email;
 

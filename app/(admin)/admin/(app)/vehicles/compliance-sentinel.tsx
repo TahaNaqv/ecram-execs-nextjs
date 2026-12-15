@@ -12,10 +12,10 @@ import type { Locale } from "@/lib/i18n/config";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
-import { customerHourly, defaultExtraKmRate, defaultKmPerHour, defaultRateCard, formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
+import { formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
 import { MODEL_TEMPLATES, modelTemplate, type ModelTemplate } from "@/lib/fleet/templates";
-import { displayVehicleName, FLEET, isTrailerVehicle, UPCOMING, vehicleModel } from "@/lib/fleet/vehicles";
-import { catalogTallyModels, modelTally, tallyKey } from "@/lib/fleet/tally";
+import { displayVehicleName, isTrailerVehicle, vehicleModel } from "@/lib/fleet/vehicles";
+import { modelTally, tallyKey } from "@/lib/fleet/tally";
 import { pushToast } from "../../_components/action-feedback";
 
 type VehicleCopy = Dictionary["admin"]["vehicles"];
@@ -47,69 +47,23 @@ function photoFileAllowed(file: File) {
 }
 
 function pdfRatePlaceholders(template: ModelTemplate | null | undefined) {
-  const key = template?.key ?? "hongqi_e_hs9";
-  const fmt = (cents: number | null) => (cents == null ? "" : (cents / 100).toFixed(2));
-  const fallbackKey = defaultRateCard(key, "public", "weekday") != null ? key : "hongqi_e_hs9";
+  const fmt = (cents: number | null | undefined) => (cents == null ? "" : (cents / 100).toFixed(2));
   return {
     public: {
-      weekday: template?.rates.public.weekday != null ? fmt(template.rates.public.weekday) : fmt(defaultRateCard(fallbackKey, "public", "weekday")),
-      saturday: template?.rates.public.saturday != null ? fmt(template.rates.public.saturday) : fmt(defaultRateCard(fallbackKey, "public", "saturday")),
-      sunday: template?.rates.public.sunday != null ? fmt(template.rates.public.sunday) : fmt(defaultRateCard(fallbackKey, "public", "sunday")),
+      weekday: fmt(template?.rates.public.weekday),
+      saturday: fmt(template?.rates.public.saturday),
+      sunday: fmt(template?.rates.public.sunday),
     },
     corporate: {
-      weekday: template?.rates.corporate.weekday != null ? fmt(template.rates.corporate.weekday) : fmt(defaultRateCard(fallbackKey, "corporate", "weekday")),
-      saturday: template?.rates.corporate.saturday != null ? fmt(template.rates.corporate.saturday) : fmt(defaultRateCard(fallbackKey, "corporate", "saturday")),
-      sunday: template?.rates.corporate.sunday != null ? fmt(template.rates.corporate.sunday) : fmt(defaultRateCard(fallbackKey, "corporate", "sunday")),
+      weekday: fmt(template?.rates.corporate.weekday),
+      saturday: fmt(template?.rates.corporate.saturday),
+      sunday: fmt(template?.rates.corporate.sunday),
     },
   };
 }
 
 const CATALOG_PREFIX = "catalog:";
 const isCatalogPlaceholder = (id: string) => id.startsWith(CATALOG_PREFIX);
-
-function catalogPlaceholders(registered: readonly VehicleRow[]): EditableVehicleRow[] {
-  const present = new Set(
-    registered.map((row) => tallyKey(row)).filter((key) => !key.startsWith("car:")),
-  );
-  const imagesOf = (key: string) =>
-    FLEET.find((vehicle) => vehicle.key === key)?.images ?? UPCOMING.find((vehicle) => vehicle.key === key)?.images ?? [];
-  const epoch = new Date(0);
-  return catalogTallyModels()
-    .filter((model) => !present.has(model.key))
-    .map((model) => ({
-      id: `${CATALOG_PREFIX}${model.key}`,
-      name: model.name,
-      vin: null,
-      licensePlate: null,
-      color: null,
-      evRangeKm: 0,
-      electricRange: null,
-      minBookingHours: null,
-      maxBookingHours: null,
-      luxuryFeatures: null,
-      luggageDescription: null,
-      amenities: [],
-      batterySoC: 0,
-      status: "unavailable",
-      apkExpiry: null,
-      insuranceExpiry: null,
-      iltPermitStatus: "Pending",
-      images: [...imagesOf(model.key)],
-      seats: null,
-      luggage: null,
-      rateWeekday: null,
-      rateSaturday: null,
-      rateSunday: null,
-      corpRateWeekday: null,
-      corpRateSaturday: null,
-      corpRateSunday: null,
-      includedKmPerHour: null,
-      corporateRatePerKm: null,
-      publicRatePerKm: null,
-      modelKey: model.key,
-      updatedAt: epoch,
-    }));
-}
 
 const labelClass = "mb-1.5 block text-[13px] font-medium leading-5 text-zinc-700";
 const fieldClass =
@@ -503,7 +457,7 @@ function VehiclePhoto({ name, src, className, fit = "cover" }: { name: string; s
 
 function rateFigure(cents: number | null, weekday: number | null, weekend: boolean, copy: VehicleCopy) {
   const resolved = cents ?? (weekend ? weekday : null);
-  return resolved == null ? "—" : `${formatCents(resolved, "nl")}${copy.ratePerHour}`;
+  return resolved == null ? "" : `${formatCents(resolved, "nl")}${copy.ratePerHour}`;
 }
 
 const rateKey = (car: { id: string; modelKey: string | null }) => car.modelKey ?? car.id;
@@ -594,12 +548,12 @@ function ModelField({
   );
 }
 
-function publicRateCents(id: string, day: DayKind, stored: number | null): number | null {
-  return stored ?? customerHourly(id, "public", day) ?? defaultRateCard(id, "public", day);
+function publicRateCents(_id: string, _day: DayKind, stored: number | null): number | null {
+  return stored;
 }
 
-function corporateRateCents(id: string, day: DayKind, stored?: number | null): number | null {
-  return stored ?? customerHourly(id, "corporate", day) ?? defaultRateCard(id, "corporate", day);
+function corporateRateCents(_id: string, _day: DayKind, stored?: number | null): number | null {
+  return stored ?? null;
 }
 
 function corporateRateLabel(id: string, day: DayKind, copy: VehicleCopy, stored?: number | null) {
@@ -756,7 +710,7 @@ export function FleetComplianceSentinel({
     setVehicleSource(vehicles);
     setVehicleList(vehicles);
   }
-  const displayList = [...vehicleList, ...catalogPlaceholders(vehicleList)];
+  const displayList = vehicleList;
   const [view, setView] = useState<"table" | "showcase" | "apk">("table");
   const [pricingTier, setPricingTier] = useState<PricingTier>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -917,16 +871,15 @@ export function FleetComplianceSentinel({
   };
 
   const renderKmRates = (veh: EditableVehicleRow) => {
-    const key = rateKey(veh);
     const trailer = isTrailerVehicle(veh);
-    const allowance = trailer ? null : (veh.includedKmPerHour ?? defaultKmPerHour(key) ?? (veh.modelKey ? null : 40));
-    const corpKm = veh.corporateRatePerKm ?? (trailer ? null : defaultExtraKmRate("corporate", key));
-    const pubKm = veh.publicRatePerKm ?? (trailer ? null : defaultExtraKmRate("public", key));
-    const fmtKm = (cents: number | null) => (cents == null ? "—" : `${formatCents(cents, "nl")}/km`);
+    const allowance = trailer ? null : veh.includedKmPerHour;
+    const corpKm = trailer ? null : veh.corporateRatePerKm;
+    const pubKm = trailer ? null : veh.publicRatePerKm;
+    const fmtKm = (cents: number | null) => (cents == null ? "" : `${formatCents(cents, "nl")}/km`);
 
     return (
       <td className="px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700">
-        <span className="block font-medium text-zinc-900">{allowance == null ? "—" : `${allowance} km/hr`}</span>
+        <span className="block font-medium text-zinc-900">{allowance == null ? "" : `${allowance} km/hr`}</span>
         {pricingTier === "corporate" ? (
           <span className="mt-0.5 block text-[11px] text-zinc-500">{`Corp ${fmtKm(corpKm)}`}</span>
         ) : pricingTier === "public" ? (
@@ -1062,7 +1015,7 @@ export function FleetComplianceSentinel({
               <div className="flex h-[36rem] flex-col overflow-y-auto rounded-2xl border border-zinc-200 bg-white">
                 {shown.map((veh) => {
                   const comingSoon = modelComingSoon(veh);
-                  const on = veh.status === "available" && !comingSoon;
+                  const on = veh.status === "available";
                   const active = veh.id === selected.id;
                   return (
                     <button
@@ -1075,14 +1028,12 @@ export function FleetComplianceSentinel({
                       <span className="min-w-0 flex-1">
                         <span className="flex items-start justify-between gap-2">
                           <span className="min-w-0 text-sm font-semibold leading-5 text-zinc-950">{veh.name}</span>
-                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${comingSoon ? "bg-amber-50 text-amber-800" : on ? "bg-emerald-50 text-emerald-700" : "bg-zinc-100 text-zinc-600"}`}>
-                            {comingSoon ? copy.soonToggle : on ? copy.statusOn : copy.statusOff}
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${on ? "bg-emerald-50 text-emerald-700" : "bg-zinc-100 text-zinc-600"}`}>
+                            {on ? copy.statusOn : copy.statusOff}
                           </span>
                         </span>
                         <span className="mt-1 block text-[11px] leading-4 text-zinc-500">
-                          {veh.seats != null ? `${veh.seats} ${copy.labelSeats}` : "—"}
-                          {" · "}
-                          {veh.luggage != null ? `${veh.luggage} ${copy.labelLuggage}` : "—"}
+                          {[veh.seats != null ? `${veh.seats} ${copy.labelSeats}` : "", veh.luggage != null ? `${veh.luggage} ${copy.labelLuggage}` : ""].filter(Boolean).join(" · ")}
                         </span>
                       </span>
                     </button>
@@ -1121,7 +1072,7 @@ export function FleetComplianceSentinel({
                   {shown.map((veh) => {
                     const comingSoon = modelComingSoon(veh);
                     const expectedWhen = modelExpected(veh);
-                    const isAvailable = veh.status === "available" && !comingSoon;
+                    const isAvailable = veh.status === "available";
                     return (
                       <tr key={veh.id} className="transition-colors hover:bg-zinc-50/60">
                         <td className="px-4 py-3">
@@ -1129,7 +1080,7 @@ export function FleetComplianceSentinel({
                             <VehiclePhoto name={veh.name} src={veh.images[0]} className="size-12 shrink-0 rounded-lg" />
                             <div className="min-w-0">
                               <p className="m-0 truncate font-medium text-zinc-950">{veh.name}</p>
-                              <p className="m-0 mt-0.5 font-mono text-[11px] text-zinc-500">{veh.licensePlate ?? "—"}</p>
+                              {veh.licensePlate ? <p className="m-0 mt-0.5 font-mono text-[11px] text-zinc-500">{veh.licensePlate}</p> : null}
                               {comingSoon ? (
                                 <p className="m-0 mt-0.5 text-[11px] font-medium text-amber-700">
                                   {expectedWhen ? `${copy.soonToggle} · ${expectedWhen}` : copy.soonToggle}
@@ -1138,25 +1089,13 @@ export function FleetComplianceSentinel({
                             </div>
                           </div>
                         </td>
-                        <td className="px-3 py-3.5 font-mono text-zinc-700">{veh.evRangeKm == null ? "—" : `${veh.evRangeKm} km`}</td>
+                        <td className="px-3 py-3.5 font-mono text-zinc-700">{veh.evRangeKm == null || veh.evRangeKm <= 0 ? "" : `${veh.evRangeKm} km`}</td>
                         {renderDayRates(veh, "weekday", veh.rateWeekday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-900")}
                         {renderDayRates(veh, "saturday", veh.rateSaturday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700")}
                         {renderDayRates(veh, "sunday", veh.rateSunday, "px-3 py-3.5 whitespace-nowrap tabular-nums text-zinc-700")}
                         {renderKmRates(veh)}
                         <td className="px-4 py-3.5 text-center">
-                          {isCatalogPlaceholder(veh.id) ? (
-                            <span
-                              className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${
-                                comingSoon ? "bg-amber-50 text-amber-800 ring-amber-200" : "bg-zinc-100 text-zinc-600 ring-zinc-200"
-                              }`}
-                            >
-                              {comingSoon ? copy.soonToggle : copy.statusOff}
-                            </span>
-                          ) : comingSoon ? (
-                            <span className="inline-flex rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">{copy.soonToggle}</span>
-                          ) : (
-                            <AvailabilitySwitch on={isAvailable} onClick={() => handleToggle(veh.id, veh.status)} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
-                          )}
+                          <AvailabilitySwitch on={isAvailable} onClick={() => handleToggle(veh.id, veh.status)} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
                         </td>
 
                         <td className="px-4 py-3.5 text-right whitespace-nowrap">
@@ -1355,7 +1294,11 @@ export function FleetComplianceSentinel({
                     const rawPubKm = String(data.get("publicRatePerKm") ?? "").trim();
                     const nextCorpKm = rawCorpKm && rawCorpKm !== "—" ? parseEuroToCents(rawCorpKm) : null;
                     const nextPubKm = rawPubKm && rawPubKm !== "—" ? parseEuroToCents(rawPubKm) : null;
-                    const keptUrls = data.getAll("existingImages").map((v) => String(v));
+                    const replacedUrls = new Set(data.getAll("replacedImageUrls").map((v) => String(v)));
+                    const keptUrls = data
+                      .getAll("existingImages")
+                      .map((v) => String(v))
+                      .filter((url) => url.startsWith("/") && !url.startsWith("//") && !replacedUrls.has(url));
 
                     if (submittedId) {
                       setVehicleList((prev) =>
@@ -1696,13 +1639,7 @@ export function FleetComplianceSentinel({
                         max={10000}
                         step={1}
                         inputMode="numeric"
-                        placeholder={
-                          activeTemplate?.includedKmPerHour != null
-                            ? String(activeTemplate.includedKmPerHour)
-                            : defaultKmPerHour(editor ? rateKey(editor) : draftModelKey) != null
-                              ? String(defaultKmPerHour(editor ? rateKey(editor) : draftModelKey))
-                              : "40"
-                        }
+                        placeholder={activeTemplate?.includedKmPerHour != null ? String(activeTemplate.includedKmPerHour) : ""}
                         defaultValue={editor?.includedKmPerHour != null ? String(editor.includedKmPerHour) : ""}
                         className={fieldClass}
                       />
@@ -1719,7 +1656,7 @@ export function FleetComplianceSentinel({
                           ? "—"
                           : activeTemplate?.corporateRatePerKm != null
                             ? (activeTemplate.corporateRatePerKm / 100).toFixed(2)
-                            : "1.50"
+                            : ""
                       }
                       defaultValue={editor?.corporateRatePerKm != null ? (editor.corporateRatePerKm / 100).toFixed(2) : ""}
                       className={fieldClass}
@@ -1736,7 +1673,7 @@ export function FleetComplianceSentinel({
                           ? "—"
                           : activeTemplate?.publicRatePerKm != null
                             ? (activeTemplate.publicRatePerKm / 100).toFixed(2)
-                            : "1.75"
+                            : ""
                       }
                       defaultValue={editor?.publicRatePerKm != null ? (editor.publicRatePerKm / 100).toFixed(2) : ""}
                       className={fieldClass}

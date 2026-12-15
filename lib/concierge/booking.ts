@@ -107,8 +107,12 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
   flight: text(12),
   vehicle: (v) => {
     if (typeof v !== "string") return undefined;
-    const key = normalizeVehicleKey(v) ?? v.trim();
-    return (VEHICLE_CHOICES as readonly string[]).includes(key) ? key : undefined;
+    const trimmed = v.trim();
+    if (!trimmed) return undefined;
+    const key = normalizeVehicleKey(trimmed) ?? trimmed;
+    if ((VEHICLE_CHOICES as readonly string[]).includes(key)) return key;
+    if (/^[a-z0-9][a-z0-9_-]{0,80}$/i.test(key)) return key;
+    return undefined;
   },
   who: oneOf(["me", "other"] as const),
   purpose: oneOf(["business", "private"] as const),
@@ -156,6 +160,11 @@ export function applyPatch(draft: Draft, patch: unknown): { draft: Draft; reject
       continue;
     }
     if (raw === null || (typeof raw === "string" && raw.trim() === "")) {
+      const sticky = key === "from" || key === "to" || key === "at" || key === "name" || key === "email" || key === "phone" || key === "vehicle" || key === "passengerName" || key === "company" || key === "kvk";
+      if (sticky && next[key] != null && next[key] !== "") {
+        rejected.push(key);
+        continue;
+      }
       delete next[key];
       continue;
     }
@@ -334,6 +343,7 @@ export function assess(
   if (!draft.name) missing.push("name");
   if (!draft.email) missing.push("email");
   if (!draft.phone) missing.push("phone");
+  if (!draft.purpose) missing.push("purpose");
   if (draft.passengerPhone && !draft.passengerName) missing.push("passengerName");
   if (!draft.vehicle) missing.push("vehicle");
   if (missing.length === 0 && draft.extras === undefined) missing.push("extras");

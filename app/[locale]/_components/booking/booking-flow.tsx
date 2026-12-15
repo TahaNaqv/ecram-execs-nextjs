@@ -52,7 +52,7 @@ import { carsCapacityProblem, isTripReady, MAX_PER_CAR, normalizeTrip, pickupAtA
 import { CountryCode } from "./country-code";
 import { Check, pretty, SeatIcon } from "./parts";
 import { dayLabel, segmentOf } from "./price";
-import { CarMixPreview, convoySentence, previewCars, ReviewStep, RouteOutline, selectionLabel } from "./review-step";
+import { bookingVehicleName, CarMixPreview, previewCars, ReviewStep, RouteOutline, selectionLabel } from "./review-step";
 import { buildReceiptPdf, downloadReceiptPdf } from "./receipt-pdf";
 import { bookingsSent } from "./sent";
 import { VehicleDetails, type FleetDictionary } from "./vehicle-details";
@@ -1023,7 +1023,7 @@ function CarStep({
     const recommended = recommendedKeys.has(c.vehicle.key);
 
     return (
-      <li key={c.vehicle.key} className="relative">
+      <li key={c.vehicle.key} className="relative flex h-full">
         <div
           className={`box-border flex h-full flex-col rounded-2xl bg-white text-ink-950 ${!selected && atLimit ? "opacity-60" : ""} ${
             recommended
@@ -1181,7 +1181,7 @@ function CarStep({
         </p>
       )}
 
-      <ul aria-labelledby="booking-car" className="m-0 mt-6 grid list-none grid-cols-1 gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
+      <ul aria-labelledby="booking-car" className="m-0 mt-6 grid list-none auto-rows-fr grid-cols-1 gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
         {[...cars]
           .sort((a, b) => Number(recommendedKeys.has(b.vehicle.key)) - Number(recommendedKeys.has(a.vehicle.key)))
           .map(card)}
@@ -1193,7 +1193,7 @@ function CarStep({
           const image = offer.images?.[0] ?? known?.images[0];
           const seats = offer.seats ?? known?.specs?.passengers ?? null;
           return [
-            <li key={known?.key ?? offer.key} className="relative">
+            <li key={known?.key ?? offer.key} className="relative flex h-full">
               <div aria-disabled="true" className="box-border flex h-full flex-col rounded-2xl border border-solid border-ink-225 bg-white p-2 text-ink-950">
                 {image ? (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -1235,13 +1235,13 @@ function CarStep({
           ];
         })}
 
-        <li className="col-span-full">
+        <li className="flex h-full">
           <button
             type="button"
             aria-pressed={advise}
             onClick={onAdvise}
-            className={`box-border flex min-h-[160px] w-full cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl text-center text-ink-950 sm:min-h-[180px] ${
-              advise ? "border-2 border-solid border-ink-950 bg-white p-[21px]" : "border border-dashed border-ink-400 bg-transparent p-[22px] hover:border-ink-950"
+            className={`box-border flex h-full w-full cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl text-center text-ink-950 ${
+              advise ? "border-2 border-solid border-ink-950 bg-white p-[21px]" : "border border-dashed border-ink-400 bg-white p-[22px] hover:border-ink-950"
             }`}
           >
             <span className="grid size-11 shrink-0 place-items-center rounded-xl border border-solid border-ink-225 bg-white">
@@ -1791,14 +1791,14 @@ function Summary({
   if (pickupAtAirport(trip) && trip.flight.trim()) rows.push([t.summaryFlight, trip.flight.trim()]);
 
   const picks = trip.cars.filter((c) => c.count > 0);
-  const convoy = convoySentence(t, trip);
   const listed =
-    picks.length > 1 || (picks[0]?.count ?? 0) > 1
-      ? picks.map((p) => `${p.count} × ${vehicleByKey(p.key)?.name ?? p.key}`).join(", ")
-      : null;
+    picks.length > 0
+      ? picks.map((p) => `${p.count} × ${bookingVehicleName(p.key, vehicles)}`).join(", ")
+      : trip.vehicle === "advise"
+        ? vehicleAdvise
+        : null;
 
   if (listed) rows.push([t.reviewVehicle, listed]);
-  else if (convoy) rows.push([t.reviewVehicle, convoy]);
 
   const label = selectionLabel(t, trip);
   const mix = previewCars(trip, vehicles);
@@ -1848,7 +1848,7 @@ function Summary({
             <span className="flex flex-col gap-1 font-serif text-[22px] leading-tight font-normal">
               {picks.map((p) => (
                 <span key={p.key}>
-                  {p.count} × {vehicleByKey(p.key)?.name ?? p.key}
+                  {p.count} × {bookingVehicleName(p.key, vehicles)}
                 </span>
               ))}
             </span>
