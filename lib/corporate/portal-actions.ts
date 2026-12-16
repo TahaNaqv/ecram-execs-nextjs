@@ -162,6 +162,9 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
           import("@/lib/marketing/contacts")
             .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
             .catch((err) => console.error(`[newsletter] ${request.reference} portal opt-in not recorded`, err)),
+          import("@/lib/marketing/brevo").then(({ sendNewsletterConfirmation }) =>
+            sendNewsletterConfirmation({ email: request.email, name: request.name, locale: request.locale }),
+          ),
         );
       }
       return Promise.all(tasks);
@@ -169,9 +172,14 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   } else if (created.marketingConsent) {
     const request = created;
     after(() =>
-      import("@/lib/marketing/contacts")
-        .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
-        .catch((err) => console.error(`[newsletter] ${request.reference} portal opt-in not recorded`, err)),
+      Promise.all([
+        import("@/lib/marketing/contacts")
+          .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
+          .catch((err) => console.error(`[newsletter] ${request.reference} portal opt-in not recorded`, err)),
+        import("@/lib/marketing/brevo").then(({ sendNewsletterConfirmation }) =>
+          sendNewsletterConfirmation({ email: request.email, name: request.name, locale: request.locale }),
+        ),
+      ]),
     );
   }
   // A thrown redirect from this action reaches the error screen, while the booking is already saved.

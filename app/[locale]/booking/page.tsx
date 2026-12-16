@@ -37,7 +37,7 @@ export async function generateMetadata(): Promise<Metadata> {
 /** The booking the link opens, or the same plain answer for anything else (a wrong key reveals nothing). */
 async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "searchParams">) {
   await connection();
-  const { ref, k, pay } = await searchParams;
+  const { ref, k, pay, newsletter } = await searchParams;
   const [locale, d, en] = await Promise.all([currentLocale(), getDict(), getDictionary("en")]);
   const t = d.guestBooking;
   // Close-protection fare copy stays English (QA: English-only VAT labels, no nl-NL money wording)
@@ -162,6 +162,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
       checkoutUrl={checkout.url}
       paymentStatus={checkout.status}
       payBlocked={pay === "blocked"}
+      newsletterPendingConfirmation={newsletter === "1"}
     />
   );
 }
@@ -193,7 +194,7 @@ export default async function BookingPage({ searchParams }: PageProps<"/[locale]
           </Suspense>
         </div>
       </main>
-      <SiteFooter />
+      <SiteFooter newsletter={false} />
     </div>
   );
 }

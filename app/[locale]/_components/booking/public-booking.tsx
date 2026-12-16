@@ -100,6 +100,7 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
   // Counted once per sent booking, so the booking bar on the home page and the next visit to /book start empty. Then the
   // visitor goes to the booking's own page, where they follow the review by hand (the client, 8 Nov 2026)
   const href = state.status === "success" ? state.href : undefined;
+  const newsletterPending = state.status === "success" && state.newsletterPendingConfirmation === true;
   const payingNow = state.status === "success" && state.payNow === true;
   const payUrl = state.status === "success" && checkoutUrlOk(state.payUrl) ? state.payUrl : undefined;
   const sentReference = state.status === "success" ? state.reference : "";
@@ -129,17 +130,18 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
     markBookingSent();
     claimRideReceipt(sentReference);
     // Mollie opens only after submit returns a real checkout URL (never a blank tab held during the click).
+    const destination = (path: string) => (newsletterPending ? `${path}${path.includes("?") ? "&" : "?"}newsletter=1` : path);
     if (payingNow) {
       if (!payUrl) {
-        if (href) router.push(`${href}${href.includes("?") ? "&" : "?"}pay=blocked`);
+        if (href) router.push(destination(`${href}${href.includes("?") ? "&" : "?"}pay=blocked`));
         return;
       }
       const opened = openCheckout(payUrl);
-      if (href) router.push(opened === "tab" ? href : `${href}${href.includes("?") ? "&" : "?"}pay=blocked`);
+      if (href) router.push(destination(opened === "tab" ? href : `${href}${href.includes("?") ? "&" : "?"}pay=blocked`));
     } else if (href) {
-      router.push(href);
+      router.push(destination(href));
     }
-  }, [sentReference, href, payUrl, payingNow, router]);
+  }, [sentReference, href, payUrl, payingNow, router, newsletterPending]);
 
   if (state.status === "success" && !again && payingNow) {
     return <div className="min-h-[60svh]" aria-busy="true" />;
@@ -148,7 +150,7 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
   if (state.status === "success" && !again && !payingNow) {
     // On its way to the booking's page when there is nothing to pay now
     if (href) return <div className="min-h-[60svh]" aria-busy="true" />;
-    return <BookingDone copy={copy} locale={locale} name={state.name} reference={state.reference} map={state.map} price={state.price} onAgain={onAgain} />;
+    return <BookingDone copy={copy} locale={locale} name={state.name} reference={state.reference} map={state.map} price={state.price} onAgain={onAgain} newsletterPendingConfirmation={newsletterPending} />;
   }
 
   return (

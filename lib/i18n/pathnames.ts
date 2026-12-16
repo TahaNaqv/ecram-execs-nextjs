@@ -25,6 +25,8 @@ export const PATHNAMES = {
   "/corporate-partner/account/introduction": { en: "corporate-partner/account/introduction", nl: "zakelijke-partner/account/kennismaking" },
   "/privacy": { en: "privacy", nl: "privacybeleid" },
   "/terms": { en: "terms", nl: "voorwaarden" },
+  // Opened by Brevo after the visitor confirms the newsletter email. Same slug in both languages so the redirect stays stable.
+  "/newsletter-confirmed": { en: "newsletter-confirmed", nl: "newsletter-confirmed" },
   // The booking flow after the homepage's bar; the trip travels in the query string
   "/book": { en: "book", nl: "boeken" },
   // A visitor's own booking after it is sent, opened with ?ref=EE-XXXXXX&k=… (the private key, see lib/quotes/guest-link.ts)

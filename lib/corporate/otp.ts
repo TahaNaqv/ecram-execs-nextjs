@@ -34,7 +34,7 @@ export const VERIFIED_COOKIE = "ee_cp_verified";
 export const ACCESS_COOKIE = "ee_cp_access";
 
 /** Which wording of the marketing consent the person agreed to; bump when the form's text changes. */
-export const CONSENT_TEXT_VERSION = "2026-11"; // 27 Nov 2026: the label names how to withdraw (unsubscribe link, or email)
+export const CONSENT_TEXT_VERSION = "2026-12"; // 16 Dec 2026: "I agree to receive news from Ecram Execs by email."
 
 /**
  * A six-digit code has only a million possibilities, so a stored plain hash could be reversed in an

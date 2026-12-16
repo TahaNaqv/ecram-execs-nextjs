@@ -51,6 +51,8 @@ export type QuoteFormState =
       payUrl?: string;
       /** Book and pay was chosen: the confirmation stays up even when checkout could not be opened */
       payNow?: boolean;
+      /** The details-step newsletter tick: Brevo's confirmation email is on its way, and the booking itself is unaffected */
+      newsletterPendingConfirmation?: boolean;
     };
 
 const FIELDS = [
@@ -230,6 +232,9 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
           import("@/lib/marketing/contacts")
             .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
             .catch((err) => console.error(`[newsletter] ${request.reference} opt-in not recorded`, err)),
+          import("@/lib/marketing/brevo").then(({ sendNewsletterConfirmation }) =>
+            sendNewsletterConfirmation({ email: request.email, name: request.name, locale: request.locale }),
+          ),
         );
       }
       await Promise.all(tasks);
@@ -245,6 +250,7 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
       payUrl,
       payNow: Boolean(payUrl),
       price: request.priceEstimate ? { total: request.priceEstimate.total, exact: request.priceEstimate.exact } : null,
+      newsletterPendingConfirmation: Boolean(request.marketingConsent),
     };
   } catch (err) {
     console.error("[quote] submit failed", err);

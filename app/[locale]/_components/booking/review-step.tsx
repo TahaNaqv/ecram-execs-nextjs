@@ -1501,16 +1501,25 @@ export function ReviewStep({
                     type="button"
                     disabled={!referenceOk}
                     onClick={() => openReviewReceipt(reference, locale, t.payLivePaid, t)}
-                    className="inline-flex h-12 w-full cursor-pointer items-center justify-center rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] hover:bg-[#b8956a] disabled:cursor-not-allowed disabled:opacity-60"
+                    className="inline-flex h-12 w-full cursor-pointer items-center justify-center rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] transition-colors hover:!bg-neutral-200 hover:!text-[#10224f] disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {savedReceipt(reference) ? t.payLiveReceipt : t.payLivePaid}
                   </button>
                 ) : checkoutUrl ? (
-                  <a href={checkoutUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-12 w-full cursor-pointer items-center justify-center rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] no-underline hover:bg-[#b8956a]">
+                  <a
+                    href={checkoutUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-12 w-full cursor-pointer items-center justify-center rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] no-underline transition-colors hover:!bg-neutral-200 hover:!text-[#10224f]"
+                  >
                     {t.payLiveNow}
                   </a>
                 ) : (
-                  <button type="button" disabled className="inline-flex h-12 w-full cursor-not-allowed items-center justify-center rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] opacity-60">
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex h-12 w-full cursor-not-allowed items-center justify-center rounded-lg border-0 bg-[#c4a574] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] opacity-60"
+                  >
                     {t.payLiveNow}
                   </button>
                 )
@@ -1526,7 +1535,7 @@ export function ReviewStep({
                     }
                     onSend(price, payPlan && price ? { plan: payPlan, totalCents: price.total, payNow: Boolean(timing?.autoConfirmed) } : null);
                   }}
-                  className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 bg-[#ffffff] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] hover:bg-[#b8956a] disabled:cursor-progress disabled:opacity-70"
+                  className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 bg-[#ffffff] px-5 text-[14px] font-semibold tracking-wide text-[#10224f] transition-colors hover:!bg-neutral-200 hover:!text-[#10224f] disabled:cursor-progress disabled:opacity-70"
                 >
                   {result.pending ? t.sending : timing?.autoConfirmed && upfront != null ? interpolate(t.submitPay, { amount: formatCents(upfront, locale) }) : t.submit}
                   {!result.pending && <ArrowRight />}

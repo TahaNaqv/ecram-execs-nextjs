@@ -1491,25 +1491,25 @@ function DetailsStep({
 
   const formId = `${uid}-details`;
   const actionButtons = () => (
-    <div className="flex w-full min-w-0 gap-2 sm:gap-2.5">
-      <button
-        type="button"
-        onClick={onBack}
-        className="inline-flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-solid border-ink-225 bg-white px-3 text-[13px] font-semibold tracking-wide text-ink-950 hover:border-ink-950 sm:flex-none sm:px-4"
-      >
-        <ArrowLeft />
-        {t.back}
-      </button>
-      <button
-        type="submit"
-        form={formId}
-        className="inline-flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border-0 bg-ink-950 px-4 text-[13px] font-semibold tracking-wide text-white hover:bg-ink-800 sm:flex-none sm:px-5"
-      >
-        {t.reviewButton}
-        <ArrowRight />
-      </button>
-    </div>
-  );
+  <div className="flex w-full min-w-0 gap-2 sm:gap-2.5">
+    <button
+      type="button"
+      onClick={onBack}
+      className="inline-flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-solid border-ink-225 bg-white px-3 text-[13px] font-semibold tracking-wide text-ink-950 transition-colors hover:border-neutral-400 hover:bg-neutral-100 sm:flex-none sm:px-4"
+    >
+      <ArrowLeft />
+      {t.back}
+    </button>
+    <button
+      type="submit"
+      form={formId}
+      className="inline-flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border-0 bg-ink-950 px-4 text-[13px] font-semibold tracking-wide text-white transition-colors hover:bg-neutral-700 sm:flex-none sm:px-5"
+    >
+      {t.reviewButton}
+      <ArrowRight />
+    </button>
+  </div>
+);
 
   return (
     <section aria-labelledby="booking-details" className="scroll-mt-6">
@@ -2404,6 +2404,7 @@ export function BookingDone({
   price,
   onAgain,
   payment,
+  newsletterPendingConfirmation = false,
 }: {
   copy: BookingCopy;
   locale: Locale;
@@ -2413,6 +2414,8 @@ export function BookingDone({
   price?: { total: number; exact: boolean } | null;
   onAgain: () => void;
   payment?: { checkoutUrl: string | null; guestKey: string | null; popupBlocked: boolean } | null;
+  /** Set only after the final booking submit, when the details-step newsletter box was ticked */
+  newsletterPendingConfirmation?: boolean;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const shown = useRef(false);
@@ -2518,6 +2521,7 @@ export function BookingDone({
       </div>
 
       <p className="m-0 text-[15px] text-ink-600">{t.doneNote}</p>
+      {newsletterPendingConfirmation ? <p className="m-0 text-[15px] text-ink-600">{t.newsletterPendingNote}</p> : null}
 
       {payment && (
         <div className="flex flex-col gap-3 rounded-[20px] border border-solid border-ink-150 bg-white p-4 text-ink-950">

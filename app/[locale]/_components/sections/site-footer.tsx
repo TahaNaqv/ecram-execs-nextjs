@@ -6,6 +6,7 @@ import { getDict } from "@/lib/i18n/get-dictionary";
 import Link from "next/link";
 import { siteConfig, socialLinks, telHref } from "@/lib/site-config";
 import { CookieSettingsButton } from "../cookie-settings-button";
+import { NewsletterForm } from "../newsletter-form";
 import { SocialIcon } from "../social-icons";
 
 async function CopyrightYear() {
@@ -14,7 +15,7 @@ async function CopyrightYear() {
   return new Date().getFullYear();
 }
 
-export async function SiteFooter() {
+export async function SiteFooter({ newsletter = true }: { newsletter?: boolean } = {}) {
   const [locale, d] = await Promise.all([currentLocale(), getDict()]);
   // Anchors have to carry the locale prefix, or `/` would redirect the visitor out of it.
   const home = localizedPath("/", locale);
@@ -89,6 +90,27 @@ export async function SiteFooter() {
             </div>
           </div>
         </div>
+        {newsletter ? (
+          <div className="mt-10 border-t border-ink-850 pt-8 md:mt-12">
+            <NewsletterForm
+              locale={locale}
+              copy={{
+                label: d.footer.newsletterLabel,
+                note: d.footer.newsletterNote,
+                email: d.footer.newsletterEmail,
+                emailPlaceholder: d.footer.newsletterEmailPlaceholder,
+                name: d.footer.newsletterName,
+                namePlaceholder: d.footer.newsletterNamePlaceholder,
+                consent: d.footer.newsletterConsent,
+                submit: d.footer.newsletterSubmit,
+                sending: d.footer.newsletterSending,
+                success: d.footer.newsletterSuccess,
+                error: d.footer.newsletterError,
+                unavailable: d.footer.newsletterUnavailable,
+              }}
+            />
+          </div>
+        ) : null}
       </div>
       <div className="light-surface bg-white text-ink-600">
         {/* From md the copyright and icons share one row. From lg the icons sit in the middle. */}

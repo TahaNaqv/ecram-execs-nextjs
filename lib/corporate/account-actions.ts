@@ -339,6 +339,8 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
         await recordOptIn({ email: contact.email, name: contact.name, source: "corporate", sourceRef: contact.companyName ?? null }).catch((err) =>
           console.error("[newsletter] corporate opt-in not recorded", err),
         );
+        const { sendNewsletterConfirmation } = await import("@/lib/marketing/brevo");
+        await sendNewsletterConfirmation({ email: contact.email, name: contact.name, locale: signup?.locale ?? "en" });
       });
     }
   } catch (err) {

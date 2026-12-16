@@ -68,6 +68,7 @@ export function GuestBookingView({
   paymentStatus = null,
   payBlocked = false,
   chargesToAccept = [],
+  newsletterPendingConfirmation = false,
 }: {
   reference: string;
   linkKey: string;
@@ -98,6 +99,8 @@ export function GuestBookingView({
   payBlocked?: boolean;
   /** Close protection added to the booking that the saved card should also pay: the guest agrees here */
   chargesToAccept?: { id: string; text: string }[];
+  /** The details-step newsletter box was ticked on the booking that was just sent */
+  newsletterPendingConfirmation?: boolean;
 }) {
   const router = useRouter();
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
@@ -238,6 +241,7 @@ export function GuestBookingView({
             {view.heading}
           </h2>
           {!paying && view.note ? <p className="m-0 max-w-[640px] text-[15px] text-ink-700">{view.note}</p> : null}
+          {newsletterPendingConfirmation ? <p className="m-0 max-w-[640px] text-[15px] text-ink-700">{bookingCopy.newsletterPendingNote}</p> : null}
           {payment?.awaitingConfirmation && !settled && !confirmedLook ? <p className="m-0 max-w-[640px] text-[15px] text-ink-700">{bookingCopy.payAwaitConfirm}</p> : null}
         </div>
         {paying && payment && (

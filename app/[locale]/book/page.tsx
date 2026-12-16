@@ -90,7 +90,7 @@ export default async function BookPage() {
           </Suspense>
         </div>
       </main>
-      <SiteFooter />
+      <SiteFooter newsletter={false} />
     </div>
   );
 }
