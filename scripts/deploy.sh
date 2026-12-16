@@ -4,6 +4,13 @@
 #   ./scripts/deploy.sh                      # pull, install if needed, build aside, swap in, restart, check
 #   APPLY_MIGRATIONS=1 ./scripts/deploy.sh   # …and apply pending migrations first, after you've read the list
 #   ./scripts/deploy.sh --rollback           # put the previous build back (the one before the last deploy)
+#   DEPLOY_REF=staging ./scripts/deploy.sh   # deploy the commit staging runs now, not the newest main (see below)
+#   DEPLOY_REF=<commit> ./scripts/deploy.sh  # deploy that commit of main
+#
+# Staging (/srv/ecram-staging) runs this same script. Its own .deploy.env (not in git) names its service, port and
+# priority, so the script there can only ever restart staging; the live folder has no such file and keeps the defaults.
+# Only one deploy runs at a time on the server (staging or live): a second one waits for the first, so two builds never
+# share the one CPU and the live site's build is never starved by staging's.
 #
 # The site never serves from a build that is being written. The new version is built into .next-build while the running
 # one keeps serving from .next; only when that build has succeeded are the folders swapped and the service restarted. If the
@@ -25,6 +32,93 @@ BUILD_DIR=.next-build
 PREVIOUS_DIR=.next-previous
 FAILED_DIR=.next-failed
 MIN_FREE_MB=${MIN_FREE_MB:-1500}
+DEPLOY_LOCK=${DEPLOY_LOCK:-$HOME/.ecram-deploy.lock}
+LIVE_DIR=${LIVE_DIR:-/srv/ecram-execs}
+LIVE_SERVICE=ecram-execs
+STAGING_DIR=${STAGING_DIR:-/srv/ecram-staging}
+DEPLOYED_FILE=.deployed-commit
+
+# The folder's own settings, when it has a .deploy.env (staging does; the live folder does not). Only these names are read,
+# so a stray line cannot change anything else about the deploy.
+load_folder_settings() {
+  [ -f .deploy.env ] || return 0
+  local line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    key=${line%%=*}; value=${line#*=}
+    value=$(printf '%s' "$value" | tr -d '[:space:]"'"'"'')
+    case "$key" in
+      SERVICE) SERVICE=${value%.service} ;;
+      HEALTH_URL) HEALTH_URL=$value ;;
+      APPLY_MIGRATIONS) APPLY_MIGRATIONS=$value ;;
+      DEPLOY_NICE) DEPLOY_NICE=$value ;;
+    esac
+  done < .deploy.env
+}
+
+# Refuses (before anything changes) when a folder other than the live one would restart the live service or use the live
+# database: the staging folder without its .deploy.env, say, would otherwise build staging's code into the live site.
+guard_folder() {
+  local here live_db here_db
+  here=$(pwd -P)
+  if [ "$here" != "$(cd "$LIVE_DIR" 2>/dev/null && pwd -P)" ]; then
+    if [ "${SERVICE%.service}" = "$LIVE_SERVICE" ]; then
+      echo "✗ $here is not the live folder ($LIVE_DIR) but would restart the live service $LIVE_SERVICE." >&2
+      echo "  Its .deploy.env must name its own service (SERVICE=…). Nothing was changed." >&2
+      return 1
+    fi
+    if [ -f "$LIVE_DIR/.env" ] && [ -f .env ]; then
+      live_db=$(grep -E '^DATABASE_URL=' "$LIVE_DIR/.env" | tail -1 || true)
+      here_db=$(grep -E '^DATABASE_URL=' .env | tail -1 || true)
+      if [ -n "$live_db" ] && [ "$live_db" = "$here_db" ]; then
+        echo "✗ $here uses the live database (its .env has the live DATABASE_URL). Nothing was changed." >&2
+        return 1
+      fi
+    fi
+  fi
+  return 0
+}
+
+# Low priority for CPU, disk and memory (the kernel kills this build first if memory runs out), when the folder asks for it
+lower_priority() {
+  [ -n "${DEPLOY_NICE:-}" ] || return 0
+  renice -n "$DEPLOY_NICE" -p $$ >/dev/null 2>&1 || true
+  ionice -c3 -p $$ >/dev/null 2>&1 || true
+  { echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null || true
+}
+
+# The commit to deploy: the newest main by default; DEPLOY_REF=staging is the commit staging runs now; any other DEPLOY_REF
+# is a commit, which must be on main and must not be older than what this folder runs (going back is --rollback's job).
+deploy_target() {
+  local ref=${DEPLOY_REF:-}
+  if [ -z "$ref" ]; then git rev-parse origin/main; return; fi
+  if [ "$ref" = "staging" ]; then
+    if [ ! -s "$STAGING_DIR/$DEPLOYED_FILE" ]; then
+      echo "✗ Staging has no deployed commit on record ($STAGING_DIR/$DEPLOYED_FILE)." >&2
+      return 1
+    fi
+    ref=$(tr -d '[:space:]' < "$STAGING_DIR/$DEPLOYED_FILE")
+  fi
+  local sha
+  if ! sha=$(git rev-parse --verify --quiet "${ref}^{commit}"); then
+    echo "✗ $ref is not a commit this folder knows (after fetching main)." >&2
+    return 1
+  fi
+  if ! git merge-base --is-ancestor "$sha" origin/main; then
+    echo "✗ $ref is not on main." >&2
+    return 1
+  fi
+  # What runs here is the deployed commit on record; the checkout may be ahead of it after a deploy that stopped early
+  local running
+  running=""
+  if [ -s "$DEPLOYED_FILE" ]; then running=$(tr -d '[:space:]' < "$DEPLOYED_FILE"); fi
+  if [ -z "$running" ] || ! git rev-parse --verify --quiet "${running}^{commit}" >/dev/null; then running=$(git rev-parse HEAD); fi
+  if ! git merge-base --is-ancestor "$running" "$sha"; then
+    echo "✗ $ref is older than what runs here ($(git rev-parse --short "$running")). To go back, use --rollback." >&2
+    return 1
+  fi
+  printf '%s\n' "$sha"
+}
 
 restart_service() {
   sudo systemctl restart "$SERVICE"
@@ -65,7 +159,7 @@ install_dependencies() {
     return 0
   fi
   echo "→ Installing dependencies"
-  npm ci --no-audit --no-fund
+  npm ci --no-audit --no-fund 9>&-
   printf '%s' "$sum" > node_modules/.deploy-lock-sum
 }
 
@@ -92,7 +186,7 @@ restore_live_types() {
 build_aside() {
   rm -rf "$BUILD_DIR"
   hide_live_types
-  if NEXT_DIST_DIR="$BUILD_DIR" npm run build; then
+  if NEXT_DIST_DIR="$BUILD_DIR" npm run build 9>&-; then
     restore_live_types
     git checkout -- tsconfig.json
     return 0
@@ -129,10 +223,23 @@ rollback() {
 
 main() {
   cd "$(dirname "$0")/.."
+  load_folder_settings
+  guard_folder || exit 1
+  lower_priority
+
+  # One deploy at a time on this server: the lock is held until the script ends, however it ends.
+  exec 9>>"$DEPLOY_LOCK"
+  if ! flock -n 9; then
+    echo "→ Another deploy is running on this server; waiting for it to finish"
+    flock -w 1800 9 || { echo "✗ Gave up after 30 minutes waiting for the other deploy. Nothing was changed."; exit 1; }
+  fi
+  echo "→ Deploying $(pwd) (service $SERVICE)"
 
   if [ "${1:-}" = "--rollback" ]; then
     echo "→ Putting the previous build back"
     rollback
+    # Which commit the previous build came from is not recorded, so there is no deployed commit on record any more
+    rm -f "$DEPLOYED_FILE"
     if healthy; then
       echo "✓ $SERVICE is running on the previous build"
     else
@@ -145,7 +252,17 @@ main() {
   echo "→ Fetching main"
   git fetch origin main
   git checkout main
-  git merge --ff-only origin/main
+  local target
+  target=$(deploy_target) || exit 1
+  if [ -n "${DEPLOY_REF:-}" ]; then echo "→ Deploying $(git rev-parse --short "$target") ($DEPLOY_REF), not the newest main"; fi
+  if git merge-base --is-ancestor HEAD "$target"; then
+    git merge --ff-only "$target"
+  else
+    # The checkout went past the target in a deploy that stopped before the build: move it back to the target
+    git checkout -q -B main "$target"
+  fi
+  local deploying
+  deploying=$(git rev-parse HEAD)
 
   install_dependencies
 
@@ -182,6 +299,7 @@ main() {
   restart_service
 
   if healthy; then
+    printf '%s\n' "$deploying" > "$DEPLOYED_FILE"
     echo "✓ $SERVICE is running ($(git rev-parse --short HEAD))"
     curl -fsS -o /dev/null -w "✓ homepage answered %{http_code}\n" "$HEALTH_URL/en"
     echo "  The previous build is kept in $PREVIOUS_DIR:  ./scripts/deploy.sh --rollback  puts it back."
