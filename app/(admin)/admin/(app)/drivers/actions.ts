@@ -168,7 +168,7 @@ export async function saveDriverBreak(formData: FormData): Promise<{ ok: true } 
   const start = wall(formData, "date", "start");
   const end = wall(formData, "date", "end");
   if (!driver.success) return { error: "Choose a driver." };
-  if (!start || !end || end <= start) return { error: "The break must end after it starts." };
+  if (!start || !end || end <= start) return { error: "Break end time must be after the start time." };
   const notes = String(formData.get("notes") ?? "").trim().slice(0, 500) || null;
   const [open] = await db
     .select({ id: driverShifts.id })
@@ -188,14 +188,22 @@ export async function removeDriverBreak(formData: FormData) {
   refreshDrivers();
 }
 
+const SHIFT_END_BEFORE_START = "Shift end date and time must be after the start date and time.";
+
 /** Moves a shift's start or end. An end past 10 hours is stored on the cap and marked auto-closed. */
 export async function adjustDriverShift(formData: FormData) {
   const admin = await requireArea("/admin/drivers");
   const id = z.uuid().safeParse(formData.get("shiftId"));
   const start = wall(formData, "startDate", "startTime");
+  const endDate = String(formData.get("endDate") ?? "").trim();
+  const endTime = String(formData.get("endTime") ?? "").trim();
   const endRaw = wall(formData, "endDate", "endTime");
   const status = z.enum(["active", "completed", "auto_closed"]).safeParse(formData.get("status"));
   if (!id.success || !start || !status.success) return { error: "Enter a start time and a status." };
+  if ((endDate && !endTime) || (!endDate && endTime) || ((endDate || endTime) && !endRaw)) {
+    return { error: "Enter both the shift end date and the end time." };
+  }
+  if (endRaw && endRaw <= start) return { error: SHIFT_END_BEFORE_START };
   const [current] = await db.select({ driverId: driverShifts.driverId }).from(driverShifts).where(eq(driverShifts.id, id.data)).limit(1);
   if (!current) return { error: "That shift is no longer on the board." };
   const cap = new Date(start.getTime() + SHIFT_CAP_MS);

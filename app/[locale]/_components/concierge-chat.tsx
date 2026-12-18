@@ -663,6 +663,7 @@ export function ConciergeChat({
     try {
       const data = new FormData();
       for (const [key, value] of ready.form) data.append(key, value);
+      if (!data.get("chatSession")) data.set("chatSession", sessionId());
       const result = await submitQuote({ status: "idle" }, data);
       if (result.status === "success") {
         markBookingSent();

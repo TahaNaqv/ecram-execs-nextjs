@@ -382,6 +382,53 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
   return offers;
 }
 
+export type AssignmentVehicle = {
+  key: string;
+  name: string;
+  seats: number | null;
+  available: boolean;
+};
+
+/** Every configured car an admin can assign, including ones switched off, with a live availability flag. */
+export async function fleetForAssignment(): Promise<AssignmentVehicle[]> {
+  const [offers, rows, soon] = await Promise.all([bookableFleet(), readAllVehicleCatalogRows(), comingSoon()]);
+  const soonKeys = new Set(Object.keys(soon));
+  const availableModels = new Set<string>();
+  const seenModels = new Set<string>();
+  for (const row of rows) {
+    const model = vehicleModel(row);
+    if (!model) continue;
+    seenModels.add(model);
+    if (row.status === "available") availableModels.add(model);
+  }
+
+  const byKey = new Map<string, AssignmentVehicle>();
+  for (const offer of offers) {
+    const key = normalizeVehicleKey(offer.key) ?? offer.key;
+    const switchedOff = seenModels.has(key) && !availableModels.has(key);
+    byKey.set(key, {
+      key,
+      name: offer.name,
+      seats: offer.seats ?? null,
+      available: !offer.expected && !soonKeys.has(key) && !switchedOff,
+    });
+  }
+
+  for (const row of rows) {
+    if (vehicleModel(row)) continue;
+    const key = row.id;
+    if (!key || byKey.has(key)) continue;
+    byKey.set(key, {
+      key,
+      name: displayVehicleName(row.name),
+      seats: row.seats,
+      available: row.status === "available" && !soonKeys.has(key),
+    });
+  }
+
+  return [...byKey.values()];
+}
+
 /** Hourly rates for listed cars that are not on the printed card. */
 export async function customRates(): Promise<CustomRates> {
   const rates: CustomRates = {};

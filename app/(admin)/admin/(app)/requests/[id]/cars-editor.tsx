@@ -21,7 +21,7 @@ export function CarsEditor({
 }: {
   requestId: string;
   status: string;
-  cars: { key: string; name: string; seats: number | null; driver?: string | null }[];
+  cars: { key: string; name: string; seats: number | null; driver?: string | null; available?: boolean }[];
   initial: Record<string, number>;
   max: number;
   copy: Copy;
@@ -46,11 +46,23 @@ export function CarsEditor({
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {cars.map((c) => {
             const n = counts[c.key] ?? 0;
+            const available = c.available !== false;
             return (
               <li key={c.key} className="flex items-center justify-between gap-3">
                 <span className={`min-w-0 text-sm ${c.driver ? "text-emerald-900" : "text-zinc-900"}`}>
-                  {c.name}
-                  {c.seats !== null && <span className="text-zinc-500"> · {c.seats}</span>}
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <span>
+                      {c.name}
+                      {c.seats !== null && <span className="text-zinc-500"> · {c.seats}</span>}
+                    </span>
+                    <span
+                      className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
+                        available ? "bg-emerald-50 text-emerald-800 ring-emerald-200" : "bg-zinc-100 text-zinc-600 ring-zinc-200"
+                      }`}
+                    >
+                      {available ? t.carsAvailable : t.carsUnavailable}
+                    </span>
+                  </span>
                   {c.driver && <span className="mt-0.5 block text-xs font-medium text-emerald-700">{c.driver}</span>}
                 </span>
                 <span className="flex items-center gap-2">

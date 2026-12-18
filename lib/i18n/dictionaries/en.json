@@ -1748,6 +1748,8 @@
       "carsFewer": "One fewer {car}",
       "carsMore": "One more {car}",
       "carsCount": "Number of {car}",
+      "carsAvailable": "Available",
+      "carsUnavailable": "Unavailable",
       "payUnpaid": "Not paid yet. The customer pays the amount due at booking by card, on their booking's page.",
       "payFee": "Service fee {amount} paid · Remaining balance {rest} unpaid.",
       "serviceFeeBadge": "Service Fee Paid: {amount}",

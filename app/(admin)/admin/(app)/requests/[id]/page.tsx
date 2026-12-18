@@ -2,7 +2,8 @@
 
 export const instant = false;
 import Link from "next/link";
-import { FLEET, fleetPicks, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
+import { fleetForAssignment } from "@/lib/fleet/catalog";
+import { fleetPicks, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { Suspense } from "react";
 import { formatDate, formatEuro, formatRelative, formatTimestamp, pickupInstant, pickupParts } from "@/lib/admin/format";
@@ -150,7 +151,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     events: Array<{ id: string; event: string; params: Record<string, string | number | null>; createdAt: Date; by: string | null }> 
   };
   const totalCents = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
-  const [chatId, invoiceOpen, currentInvoice, paidOnline, linked, conflict, paidSoFar, trailerGaps, cpCharges, cpRates] = await Promise.all([
+  const [chatId, invoiceOpen, currentInvoice, paidOnline, linked, conflict, paidSoFar, trailerGaps, cpCharges, cpRates, assignableFleet] = await Promise.all([
     chatForRequest(r.id),
     invoiceBlocksDelete(r.id),
     liveInvoice(r.id).catch(() => null),
@@ -162,6 +163,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     r.status === "cancelled" || r.status === "completed" ? Promise.resolve([] as string[]) : trailerLicenceGaps(r, parseInstant(r.pickupAt)),
     chargesFor(r.id),
     closeProtectionRateOverrides().catch(() => ({})),
+    fleetForAssignment().catch(() => []),
   ]);
   const invoiceAlreadySent = Boolean(currentInvoice && isSent(currentInvoice));
   const paymentAlreadyReceived = Boolean(
@@ -452,19 +454,50 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
               {interpolate(d.admin.driverProfile.boardTrailerWarning, { reference: r.reference, driver: trailerGaps.join(", ") })}
             </p>
           )}
-          {canEditCars(r) && (
-            <CarsEditor
-              key={r.status}
-              requestId={r.id}
-              status={r.status}
-              cars={FLEET.map((v) => ({ key: v.key, name: v.name, seats: v.specs?.passengers ?? null, driver: linked[v.key] ?? null }))}
-              initial={Object.fromEntries(
-                (fleetPicks(r.vehicles).length > 0 ? fleetPicks(r.vehicles) : r.vehicle && normalizeVehicleKey(r.vehicle) ? [{ key: normalizeVehicleKey(r.vehicle)!, count: r.vehicleCount }] : []).map((p) => [p.key, p.count]),
-              )}
-              max={MAX_PER_CAR}
-              copy={d.admin.review}
-            />
-          )}
+          {canEditCars(r) && (() => {
+            const picks = fleetPicks(r.vehicles).length > 0
+              ? fleetPicks(r.vehicles)
+              : r.vehicle && normalizeVehicleKey(r.vehicle)
+                ? [{ key: normalizeVehicleKey(r.vehicle)!, count: r.vehicleCount }]
+                : [];
+            const byKey = new Map(
+              assignableFleet.map((v) => {
+                const key = normalizeVehicleKey(v.key) ?? v.key;
+                return [
+                  key,
+                  {
+                    key,
+                    name: v.name,
+                    seats: v.seats,
+                    driver: linked[key] ?? linked[v.key] ?? null,
+                    available: v.available,
+                  },
+                ] as const;
+              }),
+            );
+            for (const pick of picks) {
+              if (byKey.has(pick.key)) continue;
+              const known = vehicleByKey(pick.key);
+              byKey.set(pick.key, {
+                key: pick.key,
+                name: known?.name ?? pick.key,
+                seats: known?.specs?.passengers ?? null,
+                driver: linked[pick.key] ?? null,
+                available: false,
+              });
+            }
+            return (
+              <CarsEditor
+                key={r.status}
+                requestId={r.id}
+                status={r.status}
+                cars={[...byKey.values()]}
+                initial={Object.fromEntries(picks.map((p) => [p.key, p.count]))}
+                max={MAX_PER_CAR}
+                copy={d.admin.review}
+              />
+            );
+          })()}
 
           <Card className="flex flex-col overflow-hidden">
             <CardHeader title={d.admin.requestDetail.client} />

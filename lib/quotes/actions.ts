@@ -202,7 +202,9 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
     // A booking paid at booking is announced once its payment is in (lib/mollie/schedule.ts): an abandoned checkout does
     // not page the team. Without a plan (online payment off, no price yet), or when no checkout was opened (a chat booking,
     // which pays on its page; Mollie down), it is announced now, as before, and not again once paid.
-    const announceNow = !request.paymentPlan || !payUrl;
+    // Concierge submissions always announce immediately: they never open Mollie at send time.
+    const fromChat = SESSION_ID.test(chat);
+    const announceNow = fromChat || !request.paymentPlan || !payUrl;
     if (announceNow && request.paymentPlan) {
       try {
         await markAnnounced(request.id);
@@ -210,8 +212,9 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
         console.error(`[booking] ${request.reference} markAnnounced failed`, err);
       }
     }
-    console.info(`[booking] ${request.reference} ${announceNow ? "dispatching team alert and client confirmation" : "waiting for the payment at booking"}`);
-    after(async () => {
+    console.info(`[booking] ${request.reference} ${announceNow ? "dispatching team alert and client confirmation" : "waiting for the payment at booking"}${fromChat ? " (concierge)" : ""}`);
+
+    const dispatchSideEffects = async () => {
       const tasks: Promise<unknown>[] = [];
       if (announceNow) {
         tasks.push(
@@ -225,8 +228,7 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
           ),
         );
       }
-      if (SESSION_ID.test(chat)) tasks.push(linkChatToRequest(chat, request.id));
-      // The "news and offers" tick: onto the newsletter list (lib/marketing/contacts.ts)
+      if (fromChat) tasks.push(linkChatToRequest(chat, request.id));
       if (request.marketingConsent) {
         tasks.push(
           import("@/lib/marketing/contacts")
@@ -238,7 +240,11 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
         );
       }
       await Promise.all(tasks);
-    });
+    };
+
+    // Concierge calls this action from a click handler: await emails so they are not lost if after() is deferred.
+    if (fromChat) await dispatchSideEffects();
+    else after(() => dispatchSideEffects());
 
     // The route is only drawn now that the booking is in: the confirmation shows it, the steps before it never load a map
     return {

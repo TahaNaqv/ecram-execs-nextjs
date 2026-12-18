@@ -2007,6 +2007,8 @@
       "carsFewer": "Eén {car} minder",
       "carsMore": "Eén {car} meer",
       "carsCount": "Aantal {car}",
+      "carsAvailable": "Beschikbaar",
+      "carsUnavailable": "Niet beschikbaar",
       "payUnpaid": "Nog niet betaald. De klant betaalt het bedrag bij het boeken per kaart, op de pagina van de boeking.",
       "payFee": "Servicekosten {amount} betaald · Resterend saldo {rest} onbetaald.",
       "serviceFeeBadge": "Servicekosten betaald: {amount}",

@@ -1845,7 +1845,18 @@ import {
   unavailableVehicleKeys,
   type Draft,
 } from "@/lib/concierge/booking";
-import { absorbBusinessDetails, absorbParty, mergeServiceMode, readOccasion, readWallClock } from "@/lib/concierge/details";
+import {
+  absorbBusinessDetails,
+  absorbParty,
+  mergeServiceMode,
+  pendingChangeField,
+  readChangeIntent,
+  readOccasion,
+  readPartyDetails,
+  readWallClock,
+  type ChangeField,
+} from "@/lib/concierge/details";
+import { siteConfig } from "@/lib/site-config";
 import {
   BOOKING_TOOL,
   SHOW_CARS_TOOL,
@@ -1856,7 +1867,7 @@ import { faqsFrom } from "@/lib/concierge/faqs";
 import { bookingRules, leadMinutesFrom, minHoursFrom } from "@/lib/admin/booking-rules";
 import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { hourlyDurations } from "@/lib/quotes/constants";
-import { bookingByChat, fleetNames, siteGuide } from "@/lib/concierge/guide";
+import { bookingByChat, siteGuide } from "@/lib/concierge/guide";
 import { bookableFleet, comingSoon, liveRateOverrides } from "@/lib/fleet/catalog";
 import { fuzzyBookingIntent } from "@/lib/concierge/intent";
 import { bestMatch } from "@/lib/concierge/match";
@@ -1889,10 +1900,16 @@ const FLOW_STEPS: BookingStepName[] = ["journey", "car", "extras", "details", "r
 const CONTACT_ONLY = new Set(["name", "email", "phone", "who", "purpose", "company", "kvk", "passengerName", "passengerPhone", "notes"]);
 const journeyDraft = (draft: Draft) =>
   Object.entries(draft).some(([key, val]) => !CONTACT_ONLY.has(key) && val !== undefined && val !== null && val !== "");
-const hasLeadContact = (draft: Draft) =>
-  Boolean(typeof draft.name === "string" && draft.name.trim() && typeof draft.email === "string" && draft.email.includes("@"));
 
 const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
+
+const hasLeadContact = (draft: Draft) =>
+  Boolean(
+    typeof draft.name === "string" &&
+      draft.name.trim() &&
+      typeof draft.email === "string" &&
+      EMAIL_RE.test(draft.email.trim()),
+  );
 
 const NON_NAME_WORDS = new Set([
   "yes", "yeah", "yep", "yup", "no", "nope", "nah", "ok", "okay", "sure",
@@ -2029,23 +2046,27 @@ function absorbOccasionAndContact(draft: Draft, message: string, history: Turn[]
     }
   }
 
+  const lastAssistant = [...history].reverse().find((t) => t.role === "assistant")?.content ?? "";
+  const pendingContact = pendingChangeField(lastAssistant);
+  const askedForEmail = pendingContact === "email" || /\b(e-?mail address|e-mailadres)\b/i.test(lastAssistant);
+  const askedForName =
+    pendingContact === "name" || /\b(full name|your name|volledige naam|uw naam)\b/i.test(lastAssistant);
+  const askedForPhone = pendingContact === "phone" || /\b(mobile number|mobiele nummer)\b/i.test(lastAssistant);
+  const rewritingContact =
+    Boolean(readChangeIntent(message, { lastAssistant, allowBareField: Boolean(next.email || next.name) })) ||
+    askedForEmail ||
+    askedForName ||
+    askedForPhone;
+
   const emailMatch = message.match(EMAIL_RE);
-  if (emailMatch && !next.email) {
+  if (emailMatch && (!next.email || rewritingContact)) {
     next.email = emailMatch[0].toLowerCase();
   }
 
-  const lastAssistant = [...history].reverse().find((t) => t.role === "assistant")?.content ?? "";
-
-  if (!next.name) {
-    const askedForName = /\b(full name|your name|volledige naam|uw naam)\b/i.test(lastAssistant);
-    const explicitName = /\b(?:my\s+(?:full\s+)?name\s+is|i\s+am|i'm|im|mijn\s+(?:volledige\s+)?naam\s+is|ik\s+ben)\b/i.test(message);
-
-    if (askedForName || explicitName) {
-      const cleaned = cleanCandidateName(message);
-      if (cleaned) {
-        next.name = cleaned;
-      }
-    }
+  const explicitName = /\b(?:my\s+(?:full\s+)?name\s+is|i\s+am|i'm|im|mijn\s+(?:volledige\s+)?naam\s+is|ik\s+ben)\b/i.test(message);
+  if ((!next.name || rewritingContact) && (askedForName || explicitName || rewritingContact)) {
+    const cleaned = cleanCandidateName(message);
+    if (cleaned) next.name = cleaned;
   }
 
   return absorbBusinessDetails(next, message, lastAssistant);
@@ -2092,6 +2113,8 @@ type FlowCtx = {
   lastAssistant: string;
   recName: string | null;
   addOnLine: string;
+  /** False when every bookable car is currently unavailable. */
+  hasCars?: boolean;
 };
 
 const VAGUE_PLACE = /^[\p{L}][\p{L}'.-]*$/u;
@@ -2196,6 +2219,13 @@ function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
   }
 
   if (!draft.vehicle) {
+    if (ctx.hasCars !== true) {
+      return {
+        step: "car",
+        cars: false,
+        text: noVehiclesReply(ctx.locale),
+      };
+    }
     return {
       step: "car",
       cars: true,
@@ -2444,20 +2474,11 @@ function singleRecommendedCarUnsafe(
     const normalized = normalizeVehicleKey(v.key) ?? v.key;
     return !unavailable.has(v.key) && !unavailable.has(normalized);
   });
-
-  const fallbackOffers =
-    availableOffers.length > 0
-      ? availableOffers
-      : FLEET.map((v) => ({
-          key: v.key,
-          name: v.name,
-          seats: v.specs?.passengers,
-          bags: bagCapacity(v),
-          images: v.images,
-        }));
+  // Never recommend a hardcoded fallback when every car is unavailable.
+  if (availableOffers.length === 0) return null;
 
   const suggested = recommendBookingVehicle(
-    fallbackOffers.map((offer) => ({ key: offer.key, seats: offer.seats })),
+    availableOffers.map((offer) => ({ key: offer.key, seats: offer.seats })),
     {
       pax,
       bags,
@@ -2486,9 +2507,6 @@ const MAX_ROUNDS = 3;
 const LIMIT = { max: 20, windowMs: 10 * 60_000 };
 const ADDRESS_LIMIT = { max: 120, windowMs: 10 * 60_000 };
 const MAX_BODY_BYTES = 64_000;
-
-const GREETING =
-  /^\s*(hi|hello|hey|hallo|hoi|good (morning|afternoon|evening|day)|goedemorgen|goedemiddag|goedenavond|goedendag)\b[\s!.,?]*$/i;
 
 const BOOKING_INTENT =
   /\b(book|booking|boek|boeking|reserve|reservation|reserveer|reservering|ride|rit|transfer|chauffeur|pick ?up|drop ?off|quote|offerte|price|prijs|rate|tarief|car|auto|fleet|vloot|airport|luchthaven|schiphol|rotterdam|eindhoven|passengers?|passagiers?|guests?|gasten|bags?|koffers?|luggage|bagage|extras?|add[\s-]?ons?|one[\s-]?way|hourly|business|private|zakelijk|prive|privé)\b/i;
@@ -2614,7 +2632,8 @@ function carsForDraftUnsafe(
   opts: { browse?: boolean; switchedOff?: ReadonlySet<string>; liveKeys?: readonly string[] } = {},
 ): string[] {
   const blocked = opts.browse ? (opts.switchedOff ?? unavailable) : unavailable;
-  const source = opts.liveKeys && opts.liveKeys.length > 0 ? opts.liveKeys : FLEET.map((vehicle) => vehicle.key);
+  // An explicit live list — even an empty one — is the fleet. Do not fall back to the printed catalogue.
+  const source = opts.liveKeys ? opts.liveKeys : FLEET.map((vehicle) => vehicle.key);
   // Every car still on offer is shown. Party size only chooses the recommended badge, as on the booking form.
   return source.filter((key) => {
     const normalized = normalizeVehicleKey(key) ?? key;
@@ -2631,9 +2650,8 @@ function carsForDraft(
     return carsForDraftUnsafe(draft, unavailable, opts);
   } catch (err) {
     console.error("carsForDraft failed:", err instanceof Error ? err.stack ?? err.message : err);
-    const source = opts.liveKeys && opts.liveKeys.length > 0 ? opts.liveKeys : FLEET.map((v) => v.key);
-    const open = source.filter((key) => !unavailable.has(key) && !unavailable.has(normalizeVehicleKey(key) ?? key));
-    return open.length > 0 ? open : [...source];
+    const source = opts.liveKeys ? opts.liveKeys : FLEET.map((v) => v.key);
+    return source.filter((key) => !unavailable.has(key) && !unavailable.has(normalizeVehicleKey(key) ?? key));
   }
 }
 
@@ -2647,16 +2665,39 @@ function singleRecommendedCar(
     return singleRecommendedCarUnsafe(draft, unavailable, dict, offers);
   } catch (err) {
     console.error("singleRecommendedCar failed:", err instanceof Error ? err.stack ?? err.message : err);
+    if (offers) return null;
     try {
       const pax = typeof draft.passengers === "number" && draft.passengers > 0 ? draft.passengers : 1;
       const open = FLEET.filter((v) => !unavailable.has(v.key));
-      const pool = open.length > 0 ? open : FLEET;
-      const pick = pool.find((v) => (v.specs?.passengers ?? 99) >= pax) ?? pool[0];
+      if (open.length === 0) return null;
+      const pick = open.find((v) => (v.specs?.passengers ?? 99) >= pax) ?? open[0];
       return pick ? { key: pick.key, name: pick.name, badge: "Recommended", reason: "" } : null;
     } catch {
       return null;
     }
   }
+}
+
+const CAR_MENU_REPLY =
+  /\b(recommend(?:ed)?|choose a car below|let us choose the best fit|kies hieronder een auto|bevelen wij|beste keuze|here are our vehicles|hier zijn onze auto)\b/i;
+
+function noVehiclesReply(locale: string): string {
+  const phone = siteConfig.contact.phone;
+  return locale === "nl"
+    ? `Er zijn momenteel geen auto's beschikbaar voor een boeking. Neem contact op met ons reserveringsteam via WhatsApp of bel ${phone} voor hulp.`
+    : `No vehicles are currently available for booking. Please contact our reservations team on WhatsApp or call ${phone} for assistance.`;
+}
+
+function carsBrowseReply(locale: string, recName: string | null, keys: string[]): string {
+  if (keys.length === 0) return noVehiclesReply(locale);
+  if (locale === "nl") {
+    return recName
+      ? `Hier zijn onze auto's — voor uw gezelschap en bagage bevelen wij ${recName} aan.`
+      : "Hier zijn onze auto's — kies er een in de lijst.";
+  }
+  return recName
+    ? `Here are our vehicles — for your party and luggage, we recommend ${recName}.`
+    : "Here are our vehicles — choose one from the list below.";
 }
 
 async function fleetBrowseKeys(draft: Draft, liveKeys?: readonly string[]): Promise<string[]> {
@@ -2744,7 +2785,9 @@ function cleanHistory(raw: unknown, message: string): Turn[] {
     turns.pop();
   }
 
-  while (turns[0]?.role === "assistant") {
+  // Drop a leading welcome line only when a visitor turn follows. A lone assistant prompt
+  // ("What is the new email address?") must stay so the next reply can update that field.
+  while (turns[0]?.role === "assistant" && turns.some((turn) => turn.role === "user")) {
     turns.shift();
   }
 
@@ -2776,16 +2819,9 @@ function visitorTurn(history: Turn[], message: string, draft: Draft) {
     }
   }
 
-  const missingContact = [
-    !draft.name ? "full name" : null,
-    !draft.email ? "email address" : null,
-  ].filter(Boolean);
-
-  if (missingContact.length > 0) {
-    parts.push(
-      `REQUIRED FIRST: the visitor's ${missingContact.join(" and ")} ${missingContact.length > 1 ? "are" : "is"} not recorded yet. Ask for ${missingContact.length > 1 ? "both" : "it"} politely first before continuing. If this message includes ${missingContact.length > 1 ? "them" : "it"}, record with update_booking (name, email), then continue.`,
-    );
-  }
+  parts.push(
+    "Do not ask for a name or email unless the visitor is giving one or explicitly asks to change one. If they ask to change a stored detail, record the new value with update_booking.",
+  );
 
   if (parts.length === 0) return message;
 
@@ -3027,23 +3063,13 @@ export async function POST(req: Request) {
     }
 
     // True only when THIS message completed the name and email (the guest is then greeted once).
-    const contactJustCompleted = !hasLeadContact(startDraft) && hasLeadContact(incoming);
-
     // Recover name/email already given earlier in this chat (e.g. after a booking was sent
-    // and the front-end cleared the draft), so the guest is not asked again.
+    // and the front-end cleared the draft). Name and email are optional until the visitor gives them.
     incoming = recoverContact(incoming, conversationHistory);
     incoming = recoverJourney(incoming, conversationHistory, minHours);
     incoming = recoverClock(incoming, conversationHistory);
     const keptServiceMode = incoming.mode;
 
-    // Pure browsing (fleet, add-ons, rates) needs no contact details; only booking does.
-    const browsingOnly =
-      conversationHistory.length >= 8 &&
-      !journeyDraft(incoming) &&
-      !/\b(book|booking|boek|boeking|reserve|reservation|reserveer|reservering)\b/i.test(message) &&
-      (wantsCarList(message, conversationHistory) || wantsAddonPrices(message, conversationHistory) || asksAboutPrice(message));
-
-    const hasContact = hasLeadContact(incoming) || browsingOnly;
     const wantsToBook =
       journeyDraft(incoming) ||
       confirmationPhrase(message) ||
@@ -3072,13 +3098,23 @@ export async function POST(req: Request) {
         }
       }
 
-      if (Array.isArray(payload.cars) && payload.cars.length > 0 && payload.fleet == null) {
-        payload.fleet = liveOffers.map((offer) => ({
-          key: offer.key,
-          name: offer.name,
-          image: offer.images?.[0],
-          seats: offer.seats ?? null,
-        }));
+      const offeredCars = Array.isArray(payload.cars)
+        ? payload.cars.filter((key): key is string => typeof key === "string" && key.length > 0)
+        : [];
+      if (offeredCars.length === 0 && CAR_MENU_REPLY.test(String(payload.reply ?? ""))) {
+        payload = { ...payload, reply: noVehiclesReply(locale), handoff: true };
+        delete payload.cars;
+        delete payload.recommendedCar;
+      } else if (offeredCars.length > 0 && payload.fleet == null) {
+        const offered = new Set(offeredCars);
+        payload.fleet = liveOffers
+          .filter((offer) => offered.has(offer.key) || offered.has(normalizeVehicleKey(offer.key) ?? offer.key))
+          .map((offer) => ({
+            key: offer.key,
+            name: offer.name,
+            image: offer.images?.[0],
+            seats: offer.seats ?? null,
+          }));
       }
       return NextResponse.json(payload);
     };
@@ -3158,6 +3194,206 @@ export async function POST(req: Request) {
       return finish({ reply: whatsappReply, handoff: true, draft: incoming }, { handoff: true }, incoming);
     }
 
+    // Conversational edits: "I want to change my email", bare "email" after Change something, or a follow-up value.
+    {
+      const allowBareField = hasLeadContact(incoming) || journeyDraft(incoming) || pendingChangeField(previousAssistant) != null;
+      const changeField = readChangeIntent(message, { lastAssistant: previousAssistant, allowBareField });
+      if (changeField) {
+        const before = { ...incoming };
+        const bits = readPartyDetails(message);
+        const clock = changeField === "at" ? readWallClock(message) : undefined;
+        const labelOf = (field: ChangeField) =>
+          field === "email"
+            ? locale === "nl"
+              ? "e-mailadres"
+              : "email"
+            : field === "name"
+              ? locale === "nl"
+                ? "naam"
+                : "name"
+              : field === "phone"
+                ? locale === "nl"
+                  ? "telefoonnummer"
+                  : "phone number"
+                : field === "at"
+                  ? locale === "nl"
+                    ? "ophalingstijd"
+                    : "pick-up time"
+                  : field === "passengers"
+                    ? locale === "nl"
+                      ? "aantal passagiers"
+                      : "passenger count"
+                    : field === "from"
+                      ? locale === "nl"
+                        ? "ophaalpunt"
+                        : "pick-up"
+                      : field === "to"
+                        ? locale === "nl"
+                          ? "afzetpunt"
+                          : "drop-off"
+                        : locale === "nl"
+                          ? "bagage"
+                          : "luggage";
+
+        const confirmUpdate = async (draftNow: Draft, field: ChangeField) => {
+          const value =
+            field === "email"
+              ? draftNow.email
+              : field === "name"
+                ? draftNow.name
+                : field === "phone"
+                  ? draftNow.phone
+                  : field === "at"
+                    ? draftNow.at
+                    : field === "passengers"
+                      ? String(draftNow.passengers)
+                      : field === "from"
+                        ? draftNow.from
+                        : field === "to"
+                          ? draftNow.to
+                          : [draftNow.bags != null ? `${draftNow.bags} large` : null, draftNow.small != null ? `${draftNow.small} small` : null]
+                              .filter(Boolean)
+                              .join(", ");
+          const held = journeyDraft(draftNow) ? await cardFor(draftNow) : null;
+          const confirm =
+            locale === "nl"
+              ? `Ik heb uw ${labelOf(field)} bijgewerkt naar ${value}.`
+              : `I have updated your ${labelOf(field)} to ${value}.`;
+          return finish(
+            {
+              reply: held?.ready ? `${confirm} ${held.reply}` : confirm,
+              handoff: false,
+              draft: draftNow,
+              ...(held?.card ?? {}),
+            },
+            { ready: held?.ready ?? false },
+            draftNow,
+          );
+        };
+
+        const askAgain = (field: ChangeField, invalid = false) => {
+          const prompts: Record<ChangeField, { en: string; nl: string; invalidEn: string; invalidNl: string }> = {
+            email: {
+              en: "What is the new email address?",
+              nl: "Wat is het nieuwe e-mailadres?",
+              invalidEn: "That does not look like a valid email address. Please share a full email, for example name@company.com.",
+              invalidNl: "Dat lijkt geen geldig e-mailadres. Deel een volledig adres, bijvoorbeeld naam@bedrijf.nl.",
+            },
+            name: {
+              en: "What is the new full name?",
+              nl: "Wat is de nieuwe volledige naam?",
+              invalidEn: "Please share a full name with first and last name.",
+              invalidNl: "Deel alstublieft een volledige voor- en achternaam.",
+            },
+            phone: {
+              en: "What is the new mobile number, with country code?",
+              nl: "Wat is het nieuwe mobiele nummer, met landcode?",
+              invalidEn: "Please share a valid mobile number with country code, for example +31 6 12345678.",
+              invalidNl: "Deel een geldig mobiel nummer met landcode, bijvoorbeeld +31 6 12345678.",
+            },
+            passengers: {
+              en: "How many passengers should I set?",
+              nl: "Hoeveel passagiers moet ik instellen?",
+              invalidEn: "Please tell me how many passengers to set.",
+              invalidNl: "Zeg hoeveel passagiers ik moet instellen.",
+            },
+            bags: {
+              en: "How many large bags and small bags should I set?",
+              nl: "Hoeveel grote koffers en kleine tassen moet ik instellen?",
+              invalidEn: "Please tell me how many large bags and small bags to set.",
+              invalidNl: "Zeg hoeveel grote koffers en kleine tassen ik moet instellen.",
+            },
+            from: {
+              en: "Please choose the new pick-up point below.",
+              nl: "Kies hieronder het nieuwe ophaalpunt.",
+              invalidEn: "Please choose the new pick-up point below.",
+              invalidNl: "Kies hieronder het nieuwe ophaalpunt.",
+            },
+            to: {
+              en: "Please choose the new drop-off point below.",
+              nl: "Kies hieronder het nieuwe afzetpunt.",
+              invalidEn: "Please choose the new drop-off point below.",
+              invalidNl: "Kies hieronder het nieuwe afzetpunt.",
+            },
+            at: {
+              en: "Please choose the new pick-up date and time below.",
+              nl: "Kies hieronder de nieuwe ophaaldatum en -tijd.",
+              invalidEn: "Please choose the new pick-up date and time below.",
+              invalidNl: "Kies hieronder de nieuwe ophaaldatum en -tijd.",
+            },
+          };
+          const ask = prompts[field];
+          const reply = invalid
+            ? locale === "nl"
+              ? ask.invalidNl
+              : ask.invalidEn
+            : locale === "nl"
+              ? ask.nl
+              : ask.en;
+          return finish(
+            {
+              reply,
+              handoff: false,
+              draft: before,
+              ...(field === "from" || field === "to" ? { locationPicker: { field } } : {}),
+              ...(field === "at" ? { picker: "at" as const } : {}),
+              ...(field === "passengers" || field === "bags" ? { guestsPicker: partyValues(before) } : {}),
+            },
+            {},
+            before,
+          );
+        };
+
+        let updated = false;
+        if (changeField === "email") {
+          if (bits.email && EMAIL_RE.test(bits.email)) {
+            incoming = { ...incoming, email: bits.email };
+            updated = true;
+          } else if (bits.email || message.includes("@")) {
+            return askAgain("email", true);
+          }
+        } else if (changeField === "name") {
+          const cleaned = bits.name || cleanCandidateName(message);
+          if (cleaned) {
+            incoming = { ...incoming, name: cleaned };
+            updated = true;
+          } else if (pendingChangeField(previousAssistant) === "name" && !/\b(name|naam)\b/i.test(message)) {
+            return askAgain("name", true);
+          }
+        } else if (changeField === "phone") {
+          if (bits.phone) {
+            incoming = { ...incoming, phone: bits.phone };
+            updated = true;
+          } else if (/\d{6,}/.test(message) && !/\b(phone|mobile|telefoon|nummer)\b/i.test(message)) {
+            return askAgain("phone", true);
+          }
+        } else if (changeField === "passengers" && bits.passengers !== undefined) {
+          incoming = { ...incoming, passengers: bits.passengers };
+          updated = true;
+        } else if (changeField === "bags" && (bits.bags !== undefined || bits.small !== undefined)) {
+          incoming = {
+            ...incoming,
+            ...(bits.bags !== undefined ? { bags: bits.bags } : {}),
+            ...(bits.small !== undefined ? { small: bits.small } : {}),
+          };
+          updated = true;
+        } else if (changeField === "at" && clock) {
+          incoming = { ...incoming, at: clock };
+          updated = true;
+        }
+
+        if (updated) return confirmUpdate(incoming, changeField);
+
+        if (changeField === "from" || changeField === "to" || changeField === "at") {
+          return askAgain(changeField);
+        }
+
+        if (changeField === "email" || changeField === "name" || changeField === "phone" || changeField === "passengers" || changeField === "bags") {
+          return askAgain(changeField);
+        }
+      }
+    }
+
     if (confirmationPhrase(message) && journeyDraft(incoming)) {
       const heldCard = await cardFor(incoming);
       return finish({ reply: heldCard.reply, handoff: false, ...heldCard.card }, { ready: heldCard.ready }, incoming);
@@ -3173,6 +3409,7 @@ export async function POST(req: Request) {
           lastAssistant: "",
           recName: null,
           addOnLine: addOnPriceLine(dict.addOns, locale),
+          hasCars: carsForDraft(incoming, unavailable, { liveKeys }).length > 0,
         });
         if (nextTurn) nextText = nextTurn.text;
       } catch {
@@ -3191,70 +3428,6 @@ export async function POST(req: Request) {
         { ready: heldCard.ready, extras: false },
         incoming,
       );
-    }
-
-    if (!hasContact) {
-      const needName = !incoming.name;
-      const needEmail = !incoming.email;
-      const contactAttempts = conversationHistory.filter((t) => t.role === "user").length + 1;
-      const offerWhatsapp = contactAttempts >= 3;
-
-      let askLine: string;
-      if (INCOMPLETE_OR_NON_NAME_PHRASE.test(message) || (needName && !cleanCandidateName(message))) {
-        askLine =
-          locale === "nl"
-            ? needEmail
-              ? "Kunt u uw volledige voor- en achternaam en e-mailadres invullen?"
-              : "Kunt u uw volledige voor- en achternaam invullen?"
-            : needEmail
-              ? "Please share your full name (first and last name) and email address."
-              : "Could you please provide your full name (first and last name)?";
-      } else if (needName && needEmail) {
-        if (GREETING.test(message)) {
-          askLine =
-            locale === "nl"
-              ? "Welkom bij Ecram Execs. Mag ik eerst uw volledige naam en e-mailadres ontvangen zodat ik u verder kan helpen?"
-              : "Welcome to Ecram Execs. May I have your full name and email address first so I can assist you?";
-        } else if (contactAttempts === 2) {
-          askLine =
-            locale === "nl"
-              ? "Voordat we verdergaan, ontvang ik graag uw volledige naam en e-mailadres."
-              : "Before we proceed, may I have your full name and email address?";
-        } else {
-          askLine = section.askContact;
-        }
-      } else if (needName) {
-        askLine =
-          locale === "nl"
-            ? "Dank u. Mag ik ook uw volledige voor- en achternaam?"
-            : "Thank you. May I also have your full name (first and last name)?";
-      } else {
-        askLine =
-          locale === "nl"
-            ? "Dank u. Mag ik ook uw e-mailadres?"
-            : "Thank you. May I also have your email address?";
-      }
-
-      const withHandoffHint = offerWhatsapp
-        ? locale === "nl"
-          ? `${askLine} U kunt ook direct via WhatsApp met ons team verbinden.`
-          : `${askLine} You can also connect directly with our team on WhatsApp.`
-        : askLine;
-
-      return finish(
-        { reply: withHandoffHint, handoff: offerWhatsapp, draft: incoming },
-        { fallback: !apiKey, handoff: offerWhatsapp },
-        incoming,
-      );
-    }
-
-    if (contactJustCompleted && !journeyDraft(incoming)) {
-      const first = firstNameOf(incoming);
-      const greeting =
-        locale === "nl"
-          ? `Hallo ${first}, dank u. Ik heb uw naam en e-mailadres (${String(incoming.email)}) genoteerd. Waarmee kan ik u helpen?`
-          : `Hi ${first}, thank you. I have noted your name and email (${String(incoming.email)}). What can I help you with?`;
-      return finish({ reply: greeting, handoff: false, draft: incoming }, {}, incoming);
     }
 
     // A mistyped booking ("bookn a ride") must not fall through to the how-to-book FAQ.
@@ -3283,6 +3456,7 @@ export async function POST(req: Request) {
             lastAssistant: previousAssistant,
             recName: null,
             addOnLine: "",
+            hasCars: carsForDraft(incoming, unavailable, { liveKeys }).length > 0,
           });
           if (turn?.text) text = turn.text;
         } catch {
@@ -3318,29 +3492,26 @@ export async function POST(req: Request) {
 
       if (wantsCars) {
         const keys = carsForDraft(incoming, unavailable, { liveKeys });
-        const rec = singleRecommendedCar(incoming, unavailable, dict, liveOffers);
+        const rec = keys.length > 0 ? singleRecommendedCar(incoming, unavailable, dict, liveOffers) : null;
         return finish(
           {
-            reply:
-              locale === "nl"
-                ? rec
-                  ? `Hier zijn onze auto's — voor uw gezelschap en bagage bevelen wij ${rec.name} aan.`
-                  : "Hier zijn onze auto's — kies er een in de lijst."
-                : rec
-                  ? `Here are our vehicles — for your party and luggage, we recommend ${rec.name}.`
-                  : "Here are our vehicles — choose one from the list below.",
-            handoff: false,
+            reply: carsBrowseReply(locale, rec?.name ?? null, keys),
+            handoff: keys.length === 0,
             draft: incoming,
             ready: false,
             ...(keys.length > 0 ? { cars: keys } : {}),
             ...(rec ? { recommendedCar: rec } : {}),
           },
-          { fallback: true, ready: false, cars: keys.length > 0 },
+          { fallback: true, ready: false, cars: keys.length > 0, ...(keys.length === 0 ? { handoff: true } : {}) },
           incoming,
         );
       }
 
-      const match = bestMatch(message, faqs);
+      // Never answer a detail-edit with a generic FAQ (e.g. "email" → contact FAQ).
+      const editing =
+        readChangeIntent(message, { lastAssistant: previousAssistant, allowBareField: true }) ||
+        pendingChangeField(previousAssistant);
+      const match = editing ? null : bestMatch(message, faqs);
       if (match?.answer) {
         return finish({ reply: match.answer, handoff: false }, { fallback: true });
       }
@@ -3353,6 +3524,7 @@ export async function POST(req: Request) {
       return finish({ reply: section.fallbackScope, handoff: false }, { fallback: true });
     }
 
+    const openLiveKeys = carsForDraft({}, unavailable, { liveKeys });
     const faqKnowledgeBase = faqs.map(([q, a]) => `Q: ${q}\nA: ${a}`).join("\n\n");
     const soon = await comingSoon().catch(() => ({}));
     const notYet = Object.entries(soon).map(([key, when]) => `${vehicleByKey(key)?.name ?? key} (expected ${when})`);
@@ -3362,17 +3534,18 @@ export async function POST(req: Request) {
 You are the AI Concierge for Ecram Execs, an ultra-luxury electric executive chauffeur service in the Netherlands.
 
 Our Fleet:
-100% electric luxury obsidian black vehicles (${
-  liveOffers.length > 0
-    ? liveOffers
+${
+  openLiveKeys.length > 0
+    ? `100% electric luxury obsidian black vehicles currently available (${liveOffers
+        .filter((offer) => openLiveKeys.includes(offer.key))
         .map((offer) => {
           const seats = offer.seats != null ? `${offer.seats} seats` : "";
           const rate = offer.rates?.weekday != null ? `${formatCents(offer.rates.weekday, locale)}/h weekday` : "";
           return [offer.name, seats, rate].filter(Boolean).join(", ");
         })
-        .join("; ")
-    : fleetNames()
-}). Only these vehicles are currently bookable. Use their names when recommending a car.
+        .join("; ")}). Recommend only a vehicle from this list.`
+    : "No vehicles are currently available for booking. Tell the visitor that, and direct them to the reservations team on WhatsApp or by phone. Do not recommend any car, including Range Rover EV, and do not say to choose a car or let us choose the best fit."
+}
 
 ${
   notYet.length > 0
@@ -3402,9 +3575,9 @@ BOOKING FLOW (mirrors the booking flow steps: journey -> car -> extras -> detail
 - Each turn merges new details into the booking draft. Never clear or replace a field the visitor already gave unless they explicitly ask to change it. Ask only for fields that are still missing.
 - Do not ask how many passengers, large suitcases, or small bags in words. A guests and luggage card collects them. Once those counts are saved, do not ask again.
 - After the guests and luggage card is saved and no vehicle is chosen yet, call show_cars so the recommended vehicle and available alternatives are displayed.
-- Once name and email are confirmed the visitor is greeted and asked what you can help with; answer their question, and only start the booking flow when they want to book.
-- Always ask for full name and email address first if not yet recorded.
-- Follow the same step order: journey (one-way or hourly, pick-up, drop-off/hours, date/time via show_date_picker, guests and bags on the card) -> car (call show_cars so the single recommended vehicle is shown) -> extras -> details (occasion: business or private, who is travelling, name, email, phone) -> review.
+- Do not ask for a name or email up front. Record them only when the visitor provides them or asks to change them.
+- Follow the same step order: journey (one-way or hourly, pick-up, drop-off/hours, date/time via show_date_picker, guests and bags on the card) -> car (call show_cars only when at least one vehicle is available) -> extras -> details (occasion: business or private, who is travelling, phone) -> review.
+- If no vehicle is available, say so and direct the visitor to the reservations team. Never name a car, never say you recommend one, and never say "let us choose the best fit".
 - STRICT NAME RULE: Only record "name" using update_booking if the user provides a real human full name (minimum 2 words, e.g. "John Smith"). NEVER record single words, pronouns, chat filler, or laughter (e.g. "hahahh", "lol", "im here", "book", "her", "me", "yes").
 - Return journeys are not supported; if asked for a return journey, explain that each ride is booked separately.
 - Call show_location_picker when the visitor is choosing or clarifying a location (use field="from" for pick-up and field="to" for drop-off). Call show_date_picker when asking for pick-up date/time. Call show_cars once guests and luggage are saved and no vehicle is chosen yet.
@@ -3446,24 +3619,17 @@ ${faqKnowledgeBase}
 
     if (asksCars && !journeyDraft(draft)) {
       const keys = carsForDraft(draft, unavailable, { liveKeys });
-      const rec = singleRecommendedCar(draft, unavailable, dict, liveOffers);
+      const rec = keys.length > 0 ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
       return finish(
         {
-          reply:
-            locale === "nl"
-              ? rec
-                ? `Hier zijn onze auto's — voor uw gezelschap en bagage bevelen wij ${rec.name} aan.`
-                : "Hier zijn onze auto's — kies er een in de lijst."
-              : rec
-                ? `Here are our vehicles — for your party and luggage, we recommend ${rec.name}.`
-                : "Here are our vehicles — choose one from the list below.",
-          handoff: false,
+          reply: carsBrowseReply(locale, rec?.name ?? null, keys),
+          handoff: keys.length === 0,
           draft,
           ready: false,
           ...(keys.length > 0 ? { cars: keys } : {}),
           ...(rec ? { recommendedCar: rec } : {}),
         },
-        { cars: keys.length > 0 },
+        { cars: keys.length > 0, ...(keys.length === 0 ? { handoff: true } : {}) },
         draft,
       );
     }
@@ -3539,14 +3705,16 @@ ${faqKnowledgeBase}
     const runFlow = (modelReply: string | null): { turn: FlowTurn; reply: string } | null => {
       try {
         const bookingActive = journeyDraft(draft) || START_BOOKING.test(message);
-        if (!bookingActive || !hasLeadContact(draft)) return null;
-        const rec = singleRecommendedCar(draft, unavailable, dict, liveOffers);
+        if (!bookingActive) return null;
+        const openCars = carsForDraft(draft, unavailable, { liveKeys });
+        const rec = openCars.length > 0 ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
         const turn = flowTurn(draft, {
           locale,
           minHours,
           lastAssistant: lastAssistantText,
           recName: rec?.name ?? null,
           addOnLine: addOnPriceLine(dict.addOns, locale),
+          hasCars: openCars.length > 0,
         });
         if (!turn) return null;
         const first = firstNameOf(draft);
@@ -3604,7 +3772,10 @@ ${faqKnowledgeBase}
       if (asksCars && (!cars || cars.length === 0)) {
         cars = carsForDraft(draft, unavailable, { liveKeys });
       }
-      const match = bestMatch(message, faqs);
+      const editing =
+        readChangeIntent(message, { lastAssistant: previousAssistant, allowBareField: true }) ||
+        pendingChangeField(previousAssistant);
+      const match = editing ? null : bestMatch(message, faqs);
       const flowOut = runFlow(match?.answer ?? null);
       alignWidgets(flowOut);
       const inferredPicker = flowOut ? flowOut.turn.locationPicker : inferLocationPicker(draft, message, match?.answer ?? "", locationPicker);
@@ -3741,7 +3912,7 @@ ${faqKnowledgeBase}
           const excluded: string[] = [];
           const browsing = draft.passengers == null && draft.bags == null;
           cars = browsing ? await fleetBrowseKeys(draft, liveKeys) : carsForDraft(draft, unavailable, { liveKeys });
-          const rec = singleRecommendedCar(draft, unavailable, dict, liveOffers);
+          const rec = cars.length > 0 ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
           for (const vehicle of FLEET) {
             if (!(browsing ? false : unavailable.has(vehicle.key))) continue;
             if (cars.includes(vehicle.key)) continue;

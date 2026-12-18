@@ -340,8 +340,9 @@ export function assess(
   if (!draft.at) missing.push("at");
   if (draft.passengers === undefined) missing.push("passengers");
   if (draft.bags === undefined) missing.push("bags");
-  if (!draft.name) missing.push("name");
-  if (!draft.email) missing.push("email");
+  if (!draft.name?.trim()) missing.push("name");
+  const emailOk = typeof draft.email === "string" && /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(draft.email.trim());
+  if (!emailOk) missing.push("email");
   if (!draft.phone) missing.push("phone");
   if (!draft.purpose) missing.push("purpose");
   if (draft.passengerPhone && !draft.passengerName) missing.push("passengerName");

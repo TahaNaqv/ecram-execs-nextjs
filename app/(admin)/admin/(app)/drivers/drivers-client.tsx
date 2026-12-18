@@ -141,6 +141,8 @@ export function DriversClient({
   const [addOpen, setAddOpen] = useState(false);
   const [linkFor, setLinkFor] = useState<string | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
+  const [shiftError, setShiftError] = useState<string | null>(null);
+  const [breakError, setBreakError] = useState<string | null>(null);
   const editing = rows.find((row) => row.id === editId) ?? null;
   const heading = new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
 
@@ -319,11 +321,37 @@ export function DriversClient({
       ) : null}
 
       {editing ? (
-        <Dialog title={editing.name} closeLabel={t.close} onClose={() => setEditId(null)}>
+        <Dialog title={editing.name} closeLabel={t.close} onClose={() => { setShiftError(null); setBreakError(null); setEditId(null); }}>
           <div className="flex flex-col gap-5">
             <Link href={`/admin/drivers/${editing.id}`} className={`${btn.base} ${btn.secondary} ${btn.md} w-fit`}>{p.openProfile}</Link>
             {editing.shift ? (
-              <ActionForm action={adjustDriverShift} success="Shift updated!" inline="Saved!" className="grid gap-3 border-t border-zinc-100 pt-4 sm:grid-cols-2">
+              <ActionForm
+                action={async (formData) => {
+                  const startDate = String(formData.get("startDate") ?? "");
+                  const startTime = String(formData.get("startTime") ?? "");
+                  const endDate = String(formData.get("endDate") ?? "").trim();
+                  const endTime = String(formData.get("endTime") ?? "").trim();
+                  if ((endDate && !endTime) || (!endDate && endTime)) {
+                    const message = "Enter both the shift end date and the end time.";
+                    setShiftError(message);
+                    return { error: message };
+                  }
+                  if (endDate && endTime) {
+                    const startMs = Date.parse(`${startDate}T${startTime}`);
+                    const endMs = Date.parse(`${endDate}T${endTime}`);
+                    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs <= startMs) {
+                      const message = "Shift end date and time must be after the start date and time.";
+                      setShiftError(message);
+                      return { error: message };
+                    }
+                  }
+                  setShiftError(null);
+                  return adjustDriverShift(formData);
+                }}
+                success="Shift updated!"
+                inline="Saved!"
+                className="grid gap-3 border-t border-zinc-100 pt-4 sm:grid-cols-2"
+              >
                 <input type="hidden" name="shiftId" value={editing.shift.id} />
                 <label className="flex flex-col gap-1.5">
                   <span className={fieldLabel}>{t.startLabel}</span>
@@ -343,10 +371,30 @@ export function DriversClient({
                     <option value="auto_closed">{t.statusAuto}</option>
                   </select>
                 </label>
+                {shiftError ? (
+                  <p role="alert" className="sm:col-span-2 m-0 text-sm text-red-700">
+                    {shiftError}
+                  </p>
+                ) : null}
                 <button className={`${btn.base} ${btn.secondary} ${btn.md} w-fit`}>{t.saveShift}</button>
               </ActionForm>
             ) : null}
-            <ActionForm action={saveDriverBreak} success="Break saved!" inline="Saved!" className="grid gap-3 border-t border-zinc-100 pt-4 sm:grid-cols-2">
+            <ActionForm
+              action={async (formData) => {
+                const start = String(formData.get("start") ?? "");
+                const end = String(formData.get("end") ?? "");
+                if (start && end && end <= start) {
+                  const message = "Break end time must be after the start time.";
+                  setBreakError(message);
+                  return { error: message };
+                }
+                setBreakError(null);
+                return saveDriverBreak(formData);
+              }}
+              success="Break saved!"
+              inline="Saved!"
+              className="grid gap-3 border-t border-zinc-100 pt-4 sm:grid-cols-2"
+            >
               <input type="hidden" name="driverId" value={editing.id} />
               <input type="hidden" name="date" value={date} />
               <label className="flex flex-col gap-1.5">
@@ -357,6 +405,11 @@ export function DriversClient({
                 <span className={fieldLabel}>{t.endLabel}</span>
                 <input type="time" name="end" required className={`${field} h-10`} />
               </label>
+              {breakError ? (
+                <p role="alert" className="sm:col-span-2 m-0 text-sm text-red-700">
+                  {breakError}
+                </p>
+              ) : null}
               <button className={`${btn.base} ${btn.secondary} ${btn.md} w-fit`}>{t.saveBreak}</button>
             </ActionForm>
             {editing.breaks.length > 0 ? (
