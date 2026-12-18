@@ -280,79 +280,19 @@ export function mergeServiceMode(draft: Draft, message: string): Draft["mode"] |
   return draft.mode;
 }
 
-const DETAIL_CHANGE =
-  /\b(change|chang(?:ing|ed)|update|updating|edit|editing|correct|replace|replacing|new|another|instead|different|wijzig(?:en|ing)?|verander(?:en|ing)?|aanpassen|corrigeer(?:en)?|nieuw|andere)\b/i;
+export {
+  hasExplicitEditCue,
+  pendingChangeField,
+  readChangeIntent,
+  type ChangeField,
+  type ChangeIntentOptions,
+} from "./change-intent";
 
-const WANT_CHANGE = /\b(i want to|i('d| would) like to|can i|could i|please|ik wil|mag ik)\b/i;
-
-/** Assistant just asked which field to edit, or prompted for a new value of one field. */
-const ASKED_WHAT_TO_CHANGE =
-  /\b(what would you like to change|what should i change|wat wilt u (graag )?wijzigen|wat moet ik (nog )?wijzigen|tell me (here )?if you would like to change)\b/i;
-
-export type ChangeField = "email" | "name" | "phone" | "from" | "to" | "at" | "passengers" | "bags";
-
-/** Which field the previous assistant turn is waiting for a replacement value for. */
-export function pendingChangeField(lastAssistant: string): ChangeField | "any" | null {
-  const text = lastAssistant.trim();
-  if (!text) return null;
-  if (/\b(new e-?mail|e-?mail address|e-mailadres|nieuw(?:e)? e-?mail)\b/i.test(text)) return "email";
-  if (/\b(new (?:full )?name|nieuwe (?:volledige )?naam)\b/i.test(text)) return "name";
-  if (/\b(new mobile|mobile number|mobiele nummer|nieuw(?:e)? (?:mobiele )?nummer)\b/i.test(text)) return "phone";
-  if (/\b(how many passengers|hoeveel passagiers)\b/i.test(text)) return "passengers";
-  if (/\b(how many (?:large )?bags|bags should i set|hoeveel (?:grote )?koffers|kleine tassen moet ik)\b/i.test(text)) return "bags";
-  if (ASKED_WHAT_TO_CHANGE.test(text)) return "any";
-  return null;
-}
-
-/** Map a message to a concrete draft field, without matching bare "to"/"from" inside "want to" / "from me". */
-function fieldFromMessage(text: string): ChangeField | null {
-  const plain = text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, " ");
-  if (/\b(e-?mails?|mailadres(?:sen)?)\b/i.test(plain)) return "email";
-  if (/\b(phones?|mobiles?|mobiel(?:e)?|telefoon(?:nummer)?)\b/i.test(plain) && !/\b(flight|vlucht)\b/i.test(plain)) return "phone";
-  if (/\b(names?|naam)\b/i.test(plain) && !/\b(company|bedrijf|passenger|passagier)\b/i.test(plain)) return "name";
-  if (/\b(pick[\s-]?ups?|collections?|ophalen|ophalpunt|pick[\s-]?up point)\b/i.test(plain)) return "from";
-  if (/\b(drop[\s-]?offs?|destinations?|afzetten|afzetpunt|bestemming)\b/i.test(plain)) return "to";
-  if (/\b(dates?|times?|when|datum|tijd|wanneer|pick[\s-]?up (?:date|time)|ophalingstijd)\b/i.test(plain)) return "at";
-  if (/\b(passengers?|guests?|passagiers?|gasten)\b/i.test(plain)) return "passengers";
-  if (/\b(bags?|luggage|suitcases?|koffers?|bagage)\b/i.test(plain)) return "bags";
-  return null;
-}
-
-const BARE_FIELD =
-  /^(?:(?:my|the|het|mijn|de)\s+)?(?:e-?mail(?:\s+address)?|mailadres|(?:full\s+)?name|naam|phone|mobile(?:\s+number)?|telefoon(?:nummer)?|mobiel(?:e)?(?:\s+nummer)?|pick[\s-]?up|drop[\s-]?off|destination|bestemming|date|time|datum|tijd|passengers?|guests?|passagiers?|bags?|luggage|suitcases?|koffers?|bagage)\s*[.?!]?\s*$/i;
-
-export type ChangeIntentOptions = {
-  /** Previous assistant message — used for follow-ups after "What is the new email?" / "Change something". */
-  lastAssistant?: string;
-  /** When true, a bare field name like "email" counts as a change request (e.g. after the summary card). */
-  allowBareField?: boolean;
-};
-
-/** Which contact or trip field the visitor asked to change, or null when this is not a change request. */
-export function readChangeIntent(message: string, options: ChangeIntentOptions | string = {}): ChangeField | null {
-  const opts: ChangeIntentOptions = typeof options === "string" ? { lastAssistant: options } : options;
-  const text = message.trim();
-  if (!text) return null;
-
-  const lastAssistant = opts.lastAssistant ?? "";
-  const pending = pendingChangeField(lastAssistant);
-  const named = fieldFromMessage(text);
-  const wantsChange = DETAIL_CHANGE.test(text) || WANT_CHANGE.test(text);
-
-  // After "What is the new email?" a value-only reply continues that edit.
-  if (pending && pending !== "any") {
-    if (named && named !== pending) return named;
-    return pending;
-  }
-
-  // After "What would you like to change?" accept "email" / "my name" without a change verb.
-  if (pending === "any" && named) return named;
-
-  if (named && (wantsChange || (opts.allowBareField && BARE_FIELD.test(text)))) return named;
-
-  if (!wantsChange) return null;
-  return named;
-}
+import {
+  hasExplicitEditCue,
+  pendingChangeField,
+  readChangeIntent,
+} from "./change-intent";
 
 export function absorbParty(draft: Draft, message: string, lastAssistant = ""): Draft {
   const bits = readPartyDetails(message);
@@ -360,7 +300,7 @@ export function absorbParty(draft: Draft, message: string, lastAssistant = ""): 
   const pendingUpdate = pendingChangeField(lastAssistant);
   const askedToUpdate = pendingUpdate != null && pendingUpdate !== "any";
   const rewriting =
-    DETAIL_CHANGE.test(message) || Boolean(readChangeIntent(message, { lastAssistant, allowBareField: true })) || askedToUpdate;
+    hasExplicitEditCue(message) || Boolean(readChangeIntent(message, { lastAssistant, allowBareField: true })) || askedToUpdate;
   if (bits.passengers !== undefined) next.passengers = bits.passengers;
   if (bits.bags !== undefined) next.bags = bits.bags;
   if (bits.small !== undefined) next.small = bits.small;

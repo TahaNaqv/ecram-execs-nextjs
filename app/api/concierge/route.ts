@@ -1848,6 +1848,7 @@ import {
 import {
   absorbBusinessDetails,
   absorbParty,
+  hasExplicitEditCue,
   mergeServiceMode,
   pendingChangeField,
   readChangeIntent,
@@ -1867,6 +1868,7 @@ import { faqsFrom } from "@/lib/concierge/faqs";
 import { bookingRules, leadMinutesFrom, minHoursFrom } from "@/lib/admin/booking-rules";
 import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { hourlyDurations } from "@/lib/quotes/constants";
+import { applyContactTurn, isValidEmail } from "@/lib/concierge/contact";
 import { bookingByChat, siteGuide } from "@/lib/concierge/guide";
 import { bookableFleet, comingSoon, liveRateOverrides } from "@/lib/fleet/catalog";
 import { fuzzyBookingIntent } from "@/lib/concierge/intent";
@@ -1904,12 +1906,7 @@ const journeyDraft = (draft: Draft) =>
 const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
 
 const hasLeadContact = (draft: Draft) =>
-  Boolean(
-    typeof draft.name === "string" &&
-      draft.name.trim() &&
-      typeof draft.email === "string" &&
-      EMAIL_RE.test(draft.email.trim()),
-  );
+  Boolean(typeof draft.name === "string" && draft.name.trim() && isValidEmail(draft.email));
 
 const NON_NAME_WORDS = new Set([
   "yes", "yeah", "yep", "yup", "no", "nope", "nah", "ok", "okay", "sure",
@@ -2820,7 +2817,7 @@ function visitorTurn(history: Turn[], message: string, draft: Draft) {
   }
 
   parts.push(
-    "Do not ask for a name or email unless the visitor is giving one or explicitly asks to change one. If they ask to change a stored detail, record the new value with update_booking.",
+    "Full name and a valid email are required before booking help. Once both are recorded, do not ask again. If the visitor asks to change a name or email, overwrite that field with update_booking and confirm it without clearing the rest of the draft.",
   );
 
   if (parts.length === 0) return message;
@@ -2988,7 +2985,8 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json().catch(() => null);
-    const message = typeof body?.message === "string" ? body.message.trim() : "";
+    const visitorSaid = typeof body?.message === "string" ? body.message.trim() : "";
+    let message = visitorSaid;
 
     if (!message || message.length > MAX_MESSAGE) {
       return NextResponse.json({ error: "Message is required (at most 500 characters)" }, { status: 400 });
@@ -3075,11 +3073,16 @@ export async function POST(req: Request) {
       confirmationPhrase(message) ||
       /\b(book|booking|boek|boeking|reserve|reservation|reserveer|reservering|i would like to book|ik wil (graag )?boeken)\b/i.test(message);
 
+    let contactPreface: string | null = null;
     const finish = (
       payload: { reply: string; handoff: boolean } & Record<string, unknown>,
       meta: ConciergeMessageMeta = {},
       draftNow: Draft = incoming,
     ) => {
+      if (contactPreface) {
+        payload = { ...payload, reply: `${contactPreface} ${payload.reply}`.replace(/[ \t]+/g, " ").trim() };
+        contactPreface = null;
+      }
       if (session) {
         try {
           after(() =>
@@ -3087,7 +3090,7 @@ export async function POST(req: Request) {
               session,
               locale,
               ipHash,
-              visitor: message,
+              visitor: visitorSaid,
               reply: payload.reply,
               meta: { ...meta, handoff: payload.handoff },
               draft: draftNow,
@@ -3194,11 +3197,110 @@ export async function POST(req: Request) {
       return finish({ reply: whatsappReply, handoff: true, draft: incoming }, { handoff: true }, incoming);
     }
 
-    // Conversational edits: "I want to change my email", bare "email" after Change something, or a follow-up value.
+    // Name and email come first. "Updated" is only for a value that was already stored.
+    // The first time both are saved, the original request (for example "I would like to book a ride.") continues.
+    // Party parsing writes this message's name and email onto `incoming` first; the check below uses the
+    // contact from the draft and earlier turns, so that write is not treated as a previous value.
     {
-      const allowBareField = hasLeadContact(incoming) || journeyDraft(incoming) || pendingChangeField(previousAssistant) != null;
+      const priorContact = recoverContact(
+        {
+          ...(typeof startDraft.name === "string" && startDraft.name.trim() ? { name: startDraft.name.trim() } : {}),
+          ...(typeof startDraft.email === "string" && startDraft.email.trim() ? { email: startDraft.email.trim() } : {}),
+        },
+        conversationHistory,
+      );
+      const contactDraft: Draft = { ...incoming };
+      if (typeof priorContact.name === "string" && priorContact.name.trim()) contactDraft.name = priorContact.name.trim();
+      else delete contactDraft.name;
+      if (typeof priorContact.email === "string" && priorContact.email.trim()) contactDraft.email = priorContact.email.trim();
+      else delete contactDraft.email;
+      const contactTurn = applyContactTurn({
+        draft: contactDraft,
+        message,
+        lastAssistant: previousAssistant,
+        locale: locale === "nl" ? "nl" : "en",
+        priorMessages: conversationHistory.filter((turn) => turn.role === "user").map((turn) => turn.content),
+      });
+      incoming = { ...incoming, ...contactTurn.draft };
+      if (!contactTurn.draft.name) delete incoming.name;
+      if (!contactTurn.draft.email) delete incoming.email;
+      for (const key of Object.keys(incoming)) {
+        if (incoming[key as keyof Draft] === undefined) delete incoming[key as keyof Draft];
+      }
+      if (contactTurn.resume && contactTurn.reply) {
+        const bookingStart =
+          /\b(book|booking|boek|boeking|boeken|reserve|reservation|reserveer|reservering|ride|rit|transfer|chauffeur)\b/i.test(
+            contactTurn.resume,
+          );
+        if (bookingStart && !journeyDraft(incoming)) {
+          let next =
+            locale === "nl"
+              ? "Wilt u een enkele reis, of een chauffeur per uur?"
+              : "Would you like a one-way transfer, or a chauffeur by the hour?";
+          try {
+            const turn = flowTurn(incoming, {
+              locale,
+              minHours,
+              lastAssistant: "",
+              recName: null,
+              addOnLine: "",
+              hasCars: carsForDraft(incoming, unavailable, { liveKeys }).length > 0,
+            });
+            if (turn?.text) next = turn.text;
+          } catch {
+            // the plain service-type question above still starts the booking
+          }
+          return finish(
+            { reply: `${contactTurn.reply} ${next}`, handoff: false, draft: incoming, step: "journey", steps: FLOW_STEPS },
+            {},
+            incoming,
+          );
+        }
+        message = contactTurn.resume;
+        contactPreface = contactTurn.reply;
+      } else if (contactTurn.stop && contactTurn.reply) {
+        const firstAsk = !contactTurn.complete && !contactTurn.invalidEmail && !contactTurn.updated && !incoming.name && !incoming.email;
+        return finish(
+          {
+            reply: firstAsk ? section.askContact : contactTurn.reply,
+            handoff: false,
+            ...(Object.keys(incoming).length > 0 ? { draft: incoming } : {}),
+          },
+          {},
+          incoming,
+        );
+      }
+    }
+
+    // Conversational edits only: explicit "change/update my …" (or a follow-up after "What is the new …?").
+    // Ordinary booking answers that contain a phone, email, or trip type continue through the booking flow.
+    {
+      const pendingEdit = pendingChangeField(previousAssistant);
+      const allowBareField = pendingEdit === "any";
       const changeField = readChangeIntent(message, { lastAssistant: previousAssistant, allowBareField });
-      if (changeField) {
+      const contactField = changeField === "email" || changeField === "name" || changeField === "phone";
+      const priorValue =
+        changeField === "email"
+          ? typeof startDraft.email === "string" && startDraft.email.trim()
+            ? startDraft.email.trim()
+            : ""
+          : changeField === "name"
+            ? typeof startDraft.name === "string" && startDraft.name.trim()
+              ? startDraft.name.trim()
+              : ""
+            : changeField === "phone"
+              ? typeof startDraft.phone === "string" && startDraft.phone.trim()
+                ? startDraft.phone.trim()
+                : ""
+              : "";
+      const hadContactValue = priorValue.length > 0;
+      const explicitEdit = hasExplicitEditCue(message) || (pendingEdit != null && pendingEdit !== "any");
+      // "Updated" only when the visitor asked to edit AND that contact field already had a value.
+      const treatAsContactUpdate = contactField
+        ? explicitEdit && hadContactValue
+        : Boolean(changeField) && (explicitEdit || allowBareField || pendingEdit != null);
+
+      if (changeField && treatAsContactUpdate) {
         const before = { ...incoming };
         const bits = readPartyDetails(message);
         const clock = changeField === "at" ? readWallClock(message) : undefined;
@@ -3259,9 +3361,28 @@ export async function POST(req: Request) {
             locale === "nl"
               ? `Ik heb uw ${labelOf(field)} bijgewerkt naar ${value}.`
               : `I have updated your ${labelOf(field)} to ${value}.`;
+          let next = "";
+          if (held?.ready) {
+            next = held.reply;
+          } else if (journeyDraft(draftNow)) {
+            try {
+              const turn = flowTurn(draftNow, {
+                locale,
+                minHours,
+                lastAssistant: "",
+                recName: null,
+                addOnLine: addOnPriceLine(dict.addOns, locale),
+                hasCars: carsForDraft(draftNow, unavailable, { liveKeys }).length > 0,
+              });
+              if (turn?.text) next = turn.text;
+            } catch {
+              // confirmation alone is still useful
+            }
+            if (!next) next = held?.reply ?? "";
+          }
           return finish(
             {
-              reply: held?.ready ? `${confirm} ${held.reply}` : confirm,
+              reply: next ? `${confirm} ${next}` : confirm,
               handoff: false,
               draft: draftNow,
               ...(held?.card ?? {}),
@@ -3575,7 +3696,7 @@ BOOKING FLOW (mirrors the booking flow steps: journey -> car -> extras -> detail
 - Each turn merges new details into the booking draft. Never clear or replace a field the visitor already gave unless they explicitly ask to change it. Ask only for fields that are still missing.
 - Do not ask how many passengers, large suitcases, or small bags in words. A guests and luggage card collects them. Once those counts are saved, do not ask again.
 - After the guests and luggage card is saved and no vehicle is chosen yet, call show_cars so the recommended vehicle and available alternatives are displayed.
-- Do not ask for a name or email up front. Record them only when the visitor provides them or asks to change them.
+- Ask for the visitor's full name and email address before any booking, fleet, quote, or add-on help. Once both are recorded, do not ask again. If they ask to change a name or email, overwrite that field, confirm the new value, and do not restart the chat or open the car or add-on steps for that message.
 - Follow the same step order: journey (one-way or hourly, pick-up, drop-off/hours, date/time via show_date_picker, guests and bags on the card) -> car (call show_cars only when at least one vehicle is available) -> extras -> details (occasion: business or private, who is travelling, phone) -> review.
 - If no vehicle is available, say so and direct the visitor to the reservations team. Never name a car, never say you recommend one, and never say "let us choose the best fit".
 - STRICT NAME RULE: Only record "name" using update_booking if the user provides a real human full name (minimum 2 words, e.g. "John Smith"). NEVER record single words, pronouns, chat filler, or laughter (e.g. "hahahh", "lol", "im here", "book", "her", "me", "yes").
@@ -3645,7 +3766,7 @@ ${faqKnowledgeBase}
       const effectiveCars = luggageReady
         ? cars && cars.length > 0
           ? cars
-          : (currentStep === "car" || asksCars) && !draft.vehicle
+          : asksCars && !draft.vehicle
             ? carsForDraft(draft, unavailable, { liveKeys })
             : undefined
         : undefined;
@@ -3706,6 +3827,7 @@ ${faqKnowledgeBase}
       try {
         const bookingActive = journeyDraft(draft) || START_BOOKING.test(message);
         if (!bookingActive) return null;
+        if (SIDE_QUESTION.test(message) && !asksCars && !asksAddOns && !PICKER_MESSAGE.test(message)) return null;
         const openCars = carsForDraft(draft, unavailable, { liveKeys });
         const rec = openCars.length > 0 ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
         const turn = flowTurn(draft, {

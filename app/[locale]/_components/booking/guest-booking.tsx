@@ -227,9 +227,13 @@ export function GuestBookingView({
     ? `/api/mollie/receipt?id=${encodeURIComponent(payment.latestPaymentId)}&ref=${encodeURIComponent(reference)}&k=${encodeURIComponent(linkKey)}`
     : `/api/mollie/receipt?ref=${encodeURIComponent(reference)}&k=${encodeURIComponent(linkKey)}`;
   const showMoneybirdPay = Boolean(invoice?.pay && !payment && invoice.href);
+  const paidReceipt = Boolean(paying && payment && settled && (payment.state === "paid" || payment.paidLabel));
+  // After a paid receipt, sit the booking card closer: the standalone invoice link is gone, so the old section gap is empty.
+  const tightBelowReceipt =
+    paidReceipt && !reviewing && chargesToAccept.length === 0 && !(status === "contacted" || messages.length > 0);
 
   return (
-    <div className="flex w-full flex-col gap-8">
+    <div className={`flex w-full flex-col ${tightBelowReceipt ? "gap-4" : "gap-8"}`}>
       <div role="status" aria-live="polite" className="flex flex-col gap-8">
         <div className="flex flex-col gap-5">
           <div className="flex flex-wrap items-center gap-3">
@@ -302,18 +306,14 @@ export function GuestBookingView({
             )}
           </div>
         )}
-        {(displayStatus === "confirmed" || displayStatus === "completed") && (Boolean(payment) || Boolean(invoice?.href)) && (
+        {showMoneybirdPay && (displayStatus === "confirmed" || displayStatus === "completed") && (
           <a
-            href={showMoneybirdPay ? invoice!.href! : mollieReceiptHref}
+            href={invoice!.href!}
             target="_blank"
             rel="noopener noreferrer"
-            className={
-              payment
-                ? "self-start text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
-                : "self-start rounded-full bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase no-underline hover:bg-ink-800"
-            }
+            className="self-start rounded-full bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase no-underline hover:bg-ink-800"
           >
-            {showMoneybirdPay ? t.invoicePay : t.invoiceView}
+            {t.invoicePay}
           </a>
         )}
       </div>

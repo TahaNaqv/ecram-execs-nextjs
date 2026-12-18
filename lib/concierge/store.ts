@@ -4,6 +4,7 @@ import { db, schema } from "@/lib/db";
 import type { ConciergeMessageMeta } from "@/lib/db/schema";
 import type { Locale } from "@/lib/i18n/config";
 import { CHAT_BOOKING_STATUSES, RETENTION } from "@/lib/retention";
+import { contactFromDraft, nextContactStamp, type ConciergeContact } from "./contact";
 import { needsFollowUp } from "./details";
 import { plain } from "./plain";
 
@@ -55,7 +56,25 @@ export type Turn = {
   draft: Record<string, unknown>;
 };
 
+function pgErrorBits(error: unknown): { code: string | null; message: string } {
+  if (error && typeof error === "object") {
+    const row = error as { code?: unknown; message?: unknown; cause?: unknown };
+    const nested = row.cause && typeof row.cause === "object" ? (row.cause as { code?: unknown; message?: unknown }) : null;
+    const code = typeof row.code === "string" ? row.code : typeof nested?.code === "string" ? nested.code : null;
+    const message =
+      typeof row.message === "string"
+        ? row.message
+        : typeof nested?.message === "string"
+          ? nested.message
+          : String(error);
+    return { code, message };
+  }
+  return { code: null, message: String(error) };
+}
+
 export async function recordTurn(turn: Turn): Promise<void> {
+  // The HTTP reply and draft are already built in memory. A failed write is logged with the
+  // session id and Postgres code; it must never clear name/email from `turn.draft`.
   try {
     const c = schema.conciergeConversations;
     const draft = Object.keys(turn.draft).length > 0 ? turn.draft : null;
@@ -68,7 +87,9 @@ export async function recordTurn(turn: Turn): Promise<void> {
           select (select count(*)::int from concierge_conversations where ip_hash = ${turn.ipHash} and started_at > now() - interval '1 day') as mine,
                  (select count(*)::int from concierge_conversations) as "all"`);
         if (!counts || counts.mine >= MAX_NEW_PER_ADDRESS_PER_DAY || counts.all >= MAX_CHATS) {
-          console.warn("[concierge] a new chat was not saved: the limit on saved chats was reached");
+          console.warn("[concierge] a new chat was not saved: the limit on saved chats was reached", {
+            sessionId: turn.session,
+          });
           return null;
         }
       }
@@ -77,9 +98,29 @@ export async function recordTurn(turn: Turn): Promise<void> {
       // (`xmax = 0` is true only for a row this statement inserted, which is how a new chat is told from a new turn.)
       const lead = visitorLead(turn.draft, turn.visitor);
       const follow = needsFollowUp(turn.visitor, turn.draft, Boolean(turn.meta.handoff));
+      const nextName = lead.visitorName ?? null;
+      const nextEmail = lead.visitorEmail ?? null;
+      const hasLead = Boolean(nextName || nextEmail);
+      // Stamp only when a non-empty name or email differs from what is already stored.
+      const contactStamp = sql`case
+        when (${nextName}::text is not null and ${nextName} is distinct from ${c.visitorName})
+          or (${nextEmail}::text is not null and ${nextEmail} is distinct from ${c.visitorEmail})
+        then now()
+        else ${c.contactUpdatedAt}
+      end`;
       const [chat] = await tx
         .insert(c)
-        .values({ sessionId: turn.session, locale: turn.locale, ipHash: turn.ipHash, messageCount: 2, draft, followUp: follow, ...lead })
+        .values({
+          sessionId: turn.session,
+          locale: turn.locale,
+          ipHash: turn.ipHash,
+          messageCount: 2,
+          draft,
+          followUp: follow,
+          visitorName: nextName,
+          visitorEmail: nextEmail,
+          ...(hasLead ? { contactUpdatedAt: sql`now()` } : {}),
+        })
         .onConflictDoUpdate({
           target: c.sessionId,
           set: {
@@ -87,8 +128,9 @@ export async function recordTurn(turn: Turn): Promise<void> {
             messageCount: sql`least(${c.messageCount} + 2, ${MAX_MESSAGES + 2})`,
             draft,
             locale: turn.locale,
-            ...(lead.visitorName ? { visitorName: lead.visitorName } : {}),
-            ...(lead.visitorEmail ? { visitorEmail: lead.visitorEmail } : {}),
+            ...(nextName ? { visitorName: nextName } : {}),
+            ...(nextEmail ? { visitorEmail: nextEmail } : {}),
+            ...(hasLead ? { contactUpdatedAt: contactStamp } : {}),
             ...(follow ? { followUp: true } : {}),
           },
         })
@@ -120,7 +162,12 @@ export async function recordTurn(turn: Turn): Promise<void> {
         )`);
     }
   } catch (error) {
-    console.error("[concierge] could not save the chat", error);
+    const { code, message } = pgErrorBits(error);
+    console.error("[concierge] could not save the chat", {
+      sessionId: turn.session,
+      code,
+      message,
+    });
   }
 }
 
@@ -128,11 +175,99 @@ export async function recordTurn(turn: Turn): Promise<void> {
  * Joins a chat to the booking request the visitor sent from it. Only a chat that has none yet, so a made-up id cannot take
  * over another's. The request now holds what the visitor gave, so the chat's copy of the draft (name, email, phone) goes.
  */
+export type SavedContact = ConciergeContact & { sessionId: string };
+
+/** Create or update the name and email on a chat. The same values do not move `contactUpdatedAt`. */
+export async function saveConciergeContact(input: {
+  sessionId: string;
+  locale: Locale;
+  name?: string;
+  email?: string;
+}): Promise<SavedContact> {
+  const c = schema.conciergeConversations;
+  const [existing] = await db
+    .select({
+      visitorName: c.visitorName,
+      visitorEmail: c.visitorEmail,
+      contactUpdatedAt: c.contactUpdatedAt,
+      locale: c.locale,
+    })
+    .from(c)
+    .where(eq(c.sessionId, input.sessionId))
+    .limit(1);
+
+  const name = input.name === undefined ? (existing?.visitorName ?? null) : input.name;
+  const email = input.email === undefined ? (existing?.visitorEmail ?? null) : input.email;
+  const now = new Date();
+  const stamp = nextContactStamp(
+    {
+      name: existing?.visitorName ?? null,
+      email: existing?.visitorEmail ?? null,
+      at: existing?.contactUpdatedAt ? existing.contactUpdatedAt.toISOString() : null,
+    },
+    { name, email },
+    now.toISOString(),
+  );
+  const contactUpdatedAt = stamp ? new Date(stamp) : null;
+
+  const draftPatch = { ...(name ? { name } : {}), ...(email ? { email } : {}) };
+  await db
+    .insert(c)
+    .values({
+      sessionId: input.sessionId,
+      locale: input.locale,
+      visitorName: name,
+      visitorEmail: email,
+      contactUpdatedAt,
+      draft: Object.keys(draftPatch).length > 0 ? draftPatch : null,
+    })
+    .onConflictDoUpdate({
+      target: c.sessionId,
+      set: {
+        locale: input.locale,
+        visitorName: name,
+        visitorEmail: email,
+        contactUpdatedAt,
+        lastMessageAt: sql`now()`,
+        ...(Object.keys(draftPatch).length > 0
+          ? { draft: sql`coalesce(${c.draft}, '{}'::jsonb) || ${JSON.stringify(draftPatch)}::jsonb` }
+          : {}),
+      },
+    });
+
+  return {
+    sessionId: input.sessionId,
+    ...contactFromDraft({ name: name ?? undefined, email: email ?? undefined }, stamp),
+  };
+}
+
+export async function readConciergeContact(sessionId: string): Promise<SavedContact | null> {
+  const c = schema.conciergeConversations;
+  const [row] = await db
+    .select({
+      visitorName: c.visitorName,
+      visitorEmail: c.visitorEmail,
+      contactUpdatedAt: c.contactUpdatedAt,
+    })
+    .from(c)
+    .where(eq(c.sessionId, sessionId))
+    .limit(1);
+  if (!row) return null;
+  return {
+    sessionId,
+    ...contactFromDraft(
+      { name: row.visitorName ?? undefined, email: row.visitorEmail ?? undefined },
+      row.contactUpdatedAt ? row.contactUpdatedAt.toISOString() : null,
+    ),
+  };
+}
+
 export async function linkChatToRequest(session: string, requestId: string): Promise<void> {
   try {
     const c = schema.conciergeConversations;
     await db.execute(sql`update ${c} set request_id = ${requestId}, draft = null where session_id = ${session} and request_id is null`);
   } catch (error) {
-    console.error("[concierge] could not link the chat to its request", error);
+    const { code, message } = pgErrorBits(error);
+    console.error("[concierge] could not link the chat to its request", { sessionId: session, code, message });
   }
 }

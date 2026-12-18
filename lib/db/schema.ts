@@ -995,6 +995,8 @@ export const conciergeConversations = pgTable(
     requestId: uuid("request_id").references(() => quoteRequests.id, { onDelete: "cascade" }),
     visitorName: text("visitor_name"),
     visitorEmail: text("visitor_email"),
+    /** Set when the stored name or email actually changes. Repeated writes of the same values leave this alone. */
+    contactUpdatedAt: timestamp("contact_updated_at", { withTimezone: true }),
     followUp: boolean("follow_up").notNull().default(false),
     /** web or whatsapp */
     channel: text("channel").notNull().default("web"),
