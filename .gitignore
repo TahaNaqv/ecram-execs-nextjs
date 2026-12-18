@@ -17,6 +17,11 @@
 /.next/
 # the folders scripts/deploy.sh builds into and keeps the previous build in
 /.next-*/
+# per-folder deploy settings (staging) and the deploy scripts' own records
+/.deploy.env
+/.deployed-commit
+/.autodeploy-attempted
+/.autodeploy.lock
 /out/
 
 # production

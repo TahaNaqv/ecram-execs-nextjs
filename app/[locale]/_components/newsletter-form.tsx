@@ -24,7 +24,9 @@ export function NewsletterForm({ locale, copy }: { locale: Locale; copy: Copy })
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (status === "pending") return;
-    const data = new FormData(event.currentTarget);
+    // Keep the form now: React clears event.currentTarget once the handler has yielded at the first await.
+    const form = event.currentTarget;
+    const data = new FormData(form);
     setStatus("pending");
     try {
       const response = await fetch("/api/newsletter/subscribe", {
@@ -41,7 +43,7 @@ export function NewsletterForm({ locale, copy }: { locale: Locale; copy: Copy })
       const payload = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
       if (response.ok && payload?.ok) {
         setStatus("done");
-        event.currentTarget.reset();
+        form.reset();
         return;
       }
       setStatus(payload?.error === "unavailable" || response.status === 503 ? "unavailable" : "error");
