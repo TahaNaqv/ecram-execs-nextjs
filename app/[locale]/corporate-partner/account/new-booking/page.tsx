@@ -5,7 +5,7 @@ import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates
 import { mollieConfigured } from "@/lib/mollie/config";
 import { getBooking, latestPhone } from "@/lib/corporate/bookings";
 import { requirePartner } from "@/lib/corporate/portal";
-import { bookableFleet, liveRateOverrides } from "@/lib/fleet/catalog";
+import { bookableFleet, liveRateOverrides, trailerOffer } from "@/lib/fleet/catalog";
 import { normalizeCloseProtectionTier } from "@/lib/pricing/close-protection";
 import { fleetPicks, normalizeVehicleKey, VEHICLE_CHOICES, type VehicleChoice } from "@/lib/fleet/vehicles";
 import { stopsWithWaits } from "@/lib/quotes/stops";
@@ -50,13 +50,14 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
   const { repeat } = await searchParams;
   const { locale, contact } = await requirePartner("/corporate-partner/account/new-booking");
   const d = await getDict();
-  const [phone, earlier, vehicles, rules, rateOverrides, closeProtectionRates] = await Promise.all([
+  const [phone, earlier, vehicles, rules, rateOverrides, closeProtectionRates, trailer] = await Promise.all([
     latestPhone(),
     typeof repeat === "string" ? getBooking(repeat) : null,
     bookableFleet(),
     bookingRules(),
     liveRateOverrides(),
     closeProtectionRateOverrides(),
+    trailerOffer(),
   ]);
   const leadMinutes = leadMinutesFrom(rules);
   const leadError = leadTooSoonMessage(rules, d.forms);
@@ -106,6 +107,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         fleetDict={d.fleetSection}
         vehicleAdvise={d.quoteForm.vehicleAdvise}
         vehicles={vehicles}
+        trailerBookable={trailer.available}
         rateOverrides={rateOverrides}
         closeProtectionRates={closeProtectionRates}
         booker={{ name: contact.name, email: contact.email, companyName: contact.companyName }}

@@ -10,7 +10,7 @@ import {
   type CloseProtectionTierKey,
 } from "./close-protection";
 import { cleanExtras } from "./extras";
-import { bookableFleet, customRates, liveRateOverrides } from "@/lib/fleet/catalog";
+import { customRates, liveRateOverrides, pricingFleet } from "@/lib/fleet/catalog";
 import { priceBooking, type Price, type Segment } from "./rates";
 
 const clean = (s: string) => s.trim().replace(/\s+/g, " ");
@@ -51,7 +51,7 @@ export async function priceForRequest(b: Priced, segment: Segment): Promise<Pric
       customRates(),
       liveRateOverrides(),
       closeProtectionRateOverrides().catch(() => ({})),
-      bookableFleet().catch(() => undefined),
+      pricingFleet().catch(() => []),
       bookingRules().catch(() => null),
     ]);
     // Each stop's wait, as the form sent them with the stops (blank stops are dropped with their waits).

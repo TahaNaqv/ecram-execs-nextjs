@@ -4,9 +4,9 @@ import { connection } from "next/server";
 import { PUBLIC_LOCALES } from "@/lib/i18n/config";
 import { currentLocale, getDict, type Dictionary } from "@/lib/i18n/get-dictionary";
 import { localizedPath, unprefixedPath } from "@/lib/i18n/pathnames";
-import { bookableFleet, comingSoon } from "@/lib/fleet/catalog";
+import { bookableFleet, comingSoon, trailerOffer } from "@/lib/fleet/catalog";
 import { publicFleetRows } from "@/lib/fleet/public-card";
-import { displayVehicleName, MAX_GALLERY_IMAGES, UPCOMING, vehicleByKey, type Amenity } from "@/lib/fleet/vehicles";
+import { displayVehicleName, MAX_GALLERY_IMAGES, vehicleByKey, type Amenity } from "@/lib/fleet/vehicles";
 import { TRAILER_GALLERY, TRAILER_KEY } from "@/lib/pricing/extras";
 import { SiteFooter, SiteHeader } from "../_components/sections";
 import { LiveFleetList, type FleetCardData, type FleetRow } from "./live-fleet-list";
@@ -41,10 +41,9 @@ async function FleetList() {
   await connection();
   const d = await getDict();
   const locale = await currentLocale();
-  const [offers, soon] = await Promise.all([bookableFleet(), comingSoon()]);
-  const offerKeys = new Set(offers.map((offer) => offer.key));
+  const [offers, soon, trailer] = await Promise.all([bookableFleet(), comingSoon(), trailerOffer()]);
 
-  // The cars that can be booked, in the booking form's order, then the ones announced for later (lib/fleet/vehicles.ts UPCOMING)
+  // The same registered cars the booking form and the concierge read, plus the luggage trailer.
   const cards: FleetCardData[] = [
     ...offers.map((offer) => {
       const vehicle = vehicleByKey(offer.key);
@@ -55,28 +54,24 @@ async function FleetList() {
         rows: specRows(offer, vehicle, d, locale),
         // As the team set it on the vehicles page (lib/fleet/catalog.ts comingSoon), the same as the booking form
         expected: offer.expected ?? undefined,
+        soon: Boolean(offer.soon),
       };
     }),
     // The luggage trailer (the client, 26 Nov 2026): booked with a car, shown beside them. No price here, as for the cars
     {
       key: TRAILER_KEY,
-      name: d.addOns.trailer,
+      name: trailer.name || d.addOns.trailer,
       images: TRAILER_GALLERY,
       note: d.fleetPage.trailerWith,
+      soon: trailer.soon,
+      expected: trailer.expected ?? undefined,
+      unavailable: !trailer.available && !trailer.soon,
       rows: [
         [d.fleetPage.trailerCapacity, d.fleetPage.trailerCapacityValue],
         [d.fleetPage.trailerPayload, d.fleetPage.trailerPayloadValue],
         [d.fleetPage.trailerSecurity, d.fleetPage.trailerSecurityValue],
       ],
     },
-    ...UPCOMING.filter((car) => !offerKeys.has(car.key)).map((car) => ({
-      key: car.key,
-      name: car.name,
-      images: car.images,
-      rows: [],
-      pending: true,
-      expected: soon[car.key] ?? undefined,
-    })),
   ];
 
   return (

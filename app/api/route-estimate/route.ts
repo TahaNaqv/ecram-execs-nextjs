@@ -1,5 +1,5 @@
 import { bookingRules, DEFAULT_BOOKING_RULES, minHoursFrom } from "@/lib/admin/booking-rules";
-import { bookableFleet, customRates, liveRateOverrides } from "@/lib/fleet/catalog";
+import { customRates, liveRateOverrides, pricingFleet } from "@/lib/fleet/catalog";
 import { cachedDriveEstimate } from "@/lib/fleet/estimate";
 import { carsToPrice, customKmFromOffered } from "@/lib/pricing/booking";
 import { cleanExtras } from "@/lib/pricing/extras";
@@ -57,7 +57,7 @@ export async function GET(request: Request) {
     }
 
     const [offered, rates, rateOverrides, rules] = await Promise.all([
-      bookableFleet().catch(() => undefined),
+      pricingFleet().catch(() => []),
       customRates(),
       liveRateOverrides(),
       bookingRules().catch(() => null),

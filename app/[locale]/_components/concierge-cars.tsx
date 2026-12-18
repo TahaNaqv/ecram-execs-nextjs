@@ -69,14 +69,21 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
  * each car its seats, a button to choose it and one for its photos and answers (the dialog the booking flow uses). The last
  * slide is "no preference". Choosing is the visitor's own act; the chat turns it into their message and into the booking draft.
  */
-export function CarCarousel({ keys, offers = [], selected, onChoose, copy, fleetDict, locale, at, hours, recommendedKey, recommendedLabel }: {
+export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose, onCount, onConfirm, confirmLabel, fewerLabel, moreLabel, copy, fleetDict, locale, at, hours, recommendedKey, recommendedLabel }: {
   /** The cars on offer (the server leaves out the ones the team has switched off) */
   keys: string[];
   /** Live fleet cards from Admin Fleet, including cars that are not in the printed list. */
   offers?: readonly CarOffer[];
   /** The car chosen so far: a fleet key, or "advise" for no preference */
   selected: string | undefined;
+  /** Quantity of each chosen car, matching the website booking form. */
+  counts?: Record<string, number>;
   onChoose: (choice: string, name: string | null) => void;
+  onCount?: (key: string, count: number) => void;
+  onConfirm?: () => void;
+  confirmLabel?: string;
+  fewerLabel?: string;
+  moreLabel?: string;
   copy: CarsCopy;
   fleetDict: FleetDictionary;
   locale: Locale;
@@ -147,7 +154,8 @@ export function CarCarousel({ keys, offers = [], selected, onChoose, copy, fleet
         className="m-0 flex w-full list-none snap-x snap-mandatory gap-3 overflow-x-auto p-0 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {cars.map((car, i) => {
-          const isChosen = selected === car.key;
+          const count = counts[car.key] ?? 0;
+          const isChosen = count > 0 || selected === car.key;
           const recommended = Boolean(recommendedKey) && recommendedKey === car.key;
           const seats = car.seats;
           const rate = rateText(car.key);
@@ -194,14 +202,37 @@ export function CarCarousel({ keys, offers = [], selected, onChoose, copy, fleet
                 {car.printed?.specs?.highlights?.[locale] && (
                   <span className="text-[12px] leading-5 text-ink-300">{car.printed.specs.highlights[locale].join(" · ")}</span>
                 )}
-                <button
-                  type="button"
-                  aria-pressed={isChosen}
-                  onClick={() => onChoose(car.key, car.name)}
-                  className={`cursor-pointer rounded-xl px-3.5 py-2 text-[13px] font-semibold transition-opacity ${isChosen ? "border border-white bg-transparent text-white" : "border-0 bg-white text-ink-950 hover:opacity-90"}`}
-                >
-                  {isChosen ? `✓ ${copy.chosen}` : copy.choose}
-                </button>
+                {isChosen && onCount ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      aria-label={`${fewerLabel ?? "Fewer"} ${car.name}`}
+                      onClick={() => onCount(car.key, Math.max(0, count - 1))}
+                      className="grid size-9 cursor-pointer place-items-center rounded-full border border-white/40 bg-transparent text-white"
+                    >
+                      −
+                    </button>
+                    <output className="text-sm font-semibold text-white tabular-nums">{count}</output>
+                    <button
+                      type="button"
+                      aria-label={`${moreLabel ?? "More"} ${car.name}`}
+                      disabled={count >= 5}
+                      onClick={() => onCount(car.key, count + 1)}
+                      className="grid size-9 cursor-pointer place-items-center rounded-full border border-white/40 bg-transparent text-white disabled:opacity-40"
+                    >
+                      +
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    aria-pressed={isChosen}
+                    onClick={() => (onCount ? onCount(car.key, 1) : onChoose(car.key, car.name))}
+                    className={`cursor-pointer rounded-xl px-3.5 py-2 text-[13px] font-semibold transition-opacity ${isChosen ? "border border-white bg-transparent text-white" : "border-0 bg-white text-ink-950 hover:opacity-90"}`}
+                  >
+                    {isChosen ? `✓ ${copy.chosen}` : copy.choose}
+                  </button>
+                )}
               </div>
             </li>
           );
@@ -241,6 +272,16 @@ export function CarCarousel({ keys, offers = [], selected, onChoose, copy, fleet
           <Chevron direction="right" />
         </button>
       </div>
+
+      {onConfirm && Object.values(counts).some((count) => count > 0) ? (
+        <button
+          type="button"
+          onClick={onConfirm}
+          className="mt-3 w-full cursor-pointer rounded-xl border-0 bg-white px-3.5 py-2 text-[13px] font-semibold text-ink-950"
+        >
+          {confirmLabel ?? copy.chosen}
+        </button>
+      ) : null}
 
       <VehicleDetails vehicle={details} onClose={() => setDetails(null)} fleetDict={fleetDict} locale={locale} closeLabel={copy.close} />
     </section>

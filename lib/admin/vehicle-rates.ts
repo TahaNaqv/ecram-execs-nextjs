@@ -33,6 +33,7 @@ export function publishFleetRevalidation(fromServerAction = false) {
   revalidatePath("/admin");
   revalidatePath("/api/vehicles/rates");
   revalidatePath("/api/vehicles/unavailable");
+  revalidatePath("/api/concierge");
   revalidateTag(FLEET_CACHE_TAG, "max");
   if (fromServerAction) updateTag(FLEET_CACHE_TAG);
   for (const locale of LOCALES) {

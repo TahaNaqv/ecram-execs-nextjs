@@ -30,7 +30,7 @@ export async function quoteDraft(draft: Draft, booking: Dictionary["booking"], n
   const hourly = draft.mode === "hourly";
   if (hourly && !draft.hours) return null;
   if (!hourly && !draft.to) return null;
-  if (draft.vehicle && draft.vehicle !== "advise") {
+  if ((!draft.vehicles || draft.vehicles.length <= 1) && draft.vehicle && draft.vehicle !== "advise") {
     const fit = capacityProblem(draft.vehicle, draft.passengers ?? 1, draft.bags ?? null);
     if (fit.passengers || fit.luggage) return null;
   }
@@ -47,6 +47,7 @@ export async function quoteDraft(draft: Draft, booking: Dictionary["booking"], n
         passengers: draft.passengers ?? 1,
         luggage: draft.bags ?? 0,
         vehicle: draft.vehicle && draft.vehicle !== "advise" ? draft.vehicle : "advise",
+        vehicles: draft.vehicles,
         extras: draft.extras ?? [],
         closeProtectionTier: draft.closeProtection && draft.closeProtection !== "none" ? draft.closeProtection : null,
       },

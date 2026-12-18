@@ -11,6 +11,7 @@ type RatesResponse = {
   rateOverrides?: RateOverrides;
   closeProtectionRates?: CloseProtectionRateOverrides;
   unavailable?: string[];
+  trailer?: { available?: boolean };
 };
 
 const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
@@ -23,12 +24,14 @@ export function useLiveFleetRates(
   initialVehicles: OfferedVehicle[],
   initialRateOverrides: RateOverrides | undefined,
   initialCloseProtectionRates?: CloseProtectionRateOverrides,
+  initialTrailerBookable = true,
 ) {
   const [live, setLive] = useState<{
     vehicles?: OfferedVehicle[];
     rateOverrides?: RateOverrides;
     closeProtectionRates?: CloseProtectionRateOverrides;
     unavailable: ReadonlySet<string>;
+    trailerBookable?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -51,9 +54,11 @@ export function useLiveFleetRates(
             ? soonMap
               ? data.vehicles.map((vehicle) => {
                   const normalized = normalizeVehicleKey(vehicle.key);
-                  const expected =
-                    soonMap[vehicle.key] ?? (normalized ? soonMap[normalized] : undefined) ?? null;
-                  return { ...vehicle, expected };
+                  const soon = vehicle.key in soonMap || Boolean(normalized && normalized in soonMap);
+                  const expected = soon
+                    ? (soonMap[vehicle.key] ?? (normalized ? soonMap[normalized] : undefined) ?? "")
+                    : null;
+                  return { ...vehicle, soon, expected: expected || null };
                 })
               : data.vehicles
             : undefined;
@@ -65,6 +70,7 @@ export function useLiveFleetRates(
                 ? data.closeProtectionRates
                 : prev?.closeProtectionRates,
             unavailable: Array.isArray(data.unavailable) ? new Set(data.unavailable) : (prev?.unavailable ?? EMPTY_UNAVAILABLE),
+            trailerBookable: typeof data.trailer?.available === "boolean" ? data.trailer.available : prev?.trailerBookable,
           }));
         })
         .catch(() => {});
@@ -91,5 +97,6 @@ export function useLiveFleetRates(
     rateOverrides: live?.rateOverrides ?? initialRateOverrides,
     closeProtectionRates: live?.closeProtectionRates ?? initialCloseProtectionRates,
     unavailable: live?.unavailable ?? EMPTY_UNAVAILABLE,
+    trailerBookable: live?.trailerBookable ?? initialTrailerBookable,
   };
 }

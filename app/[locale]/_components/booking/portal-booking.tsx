@@ -47,6 +47,7 @@ export function PortalBooking({
   fleetDict,
   vehicleAdvise,
   vehicles,
+  trailerBookable,
   rateOverrides,
   closeProtectionRates,
   booker,
@@ -73,6 +74,7 @@ export function PortalBooking({
   fleetDict: FleetDictionary;
   vehicleAdvise: string;
   vehicles: OfferedVehicle[];
+  trailerBookable?: boolean;
   rateOverrides?: RateOverrides;
   closeProtectionRates?: CloseProtectionRateOverrides;
   booker: { name: string; email: string; companyName?: string | null };
@@ -95,7 +97,8 @@ export function PortalBooking({
     rateOverrides: liveOverrides,
     closeProtectionRates: liveCloseProtectionRates,
     unavailable,
-  } = useLiveFleetRates(vehicles, rateOverrides, closeProtectionRates);
+    trailerBookable: liveTrailerBookable,
+  } = useLiveFleetRates(vehicles, rateOverrides, closeProtectionRates, trailerBookable ?? true);
   const [state, action, pending] = useActionState<PortalState, FormData>(createBooking, { status: "idle" });
   const locked = state.status === "locked";
   // A sent booking opens its page once. The tab keeps that result, so a later visit must not follow it again.
@@ -177,7 +180,8 @@ export function PortalBooking({
         messages={messages}
         fleetDict={fleetDict}
         vehicleAdvise={vehicleAdvise}
-        vehicles={liveVehicles.filter((v) => Boolean(v.expected) || !unavailable.has(normalizeVehicleKey(v.key) ?? v.key))}
+        vehicles={liveVehicles.filter((v) => v.soon || v.expected != null || !unavailable.has(normalizeVehicleKey(v.key) ?? v.key))}
+        trailerBookable={liveTrailerBookable}
         rateOverrides={liveOverrides}
         closeProtectionRates={liveCloseProtectionRates}
         initialTrip={initialTrip}

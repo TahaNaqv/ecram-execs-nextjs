@@ -11,7 +11,8 @@ import {
 } from "@/app/[locale]/_components/booking/trip";
 import { db } from "@/lib/db";
 import { vehicles } from "@/lib/db/schema";
-import { FLEET, VEHICLE_CHOICES, normalizeVehicleKey, suggestVehicle, switchedOffKeys, bagCapacity } from "@/lib/fleet/vehicles";
+import { FLEET, VEHICLE_CHOICES, fleetPicks, normalizeVehicleKey, switchedOffKeys, bagCapacity, type FleetPick } from "@/lib/fleet/vehicles";
+import { draftVehiclePicks, recommendBookableVehicle } from "@/lib/fleet/bookable";
 import { comingSoon } from "@/lib/fleet/catalog";
 import type { Locale } from "@/lib/i18n/config";
 import { cleanPhoneInput } from "@/lib/phone";
@@ -46,6 +47,8 @@ export type Draft = {
   small?: number;
   flight?: string;
   vehicle?: string;
+  /** Cars chosen for this booking, each with a quantity. The same shape the website booking form stores. */
+  vehicles?: FleetPick[];
   who?: "me" | "other";
   purpose?: "business" | "private";
   company?: string;
@@ -113,6 +116,10 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
     if ((VEHICLE_CHOICES as readonly string[]).includes(key)) return key;
     if (/^[a-z0-9][a-z0-9_-]{0,80}$/i.test(key)) return key;
     return undefined;
+  },
+  vehicles: (v) => {
+    const picks = fleetPicks(v);
+    return picks.length > 0 ? picks : undefined;
   },
   who: oneOf(["me", "other"] as const),
   purpose: oneOf(["business", "private"] as const),
@@ -232,8 +239,14 @@ export function tripOf(draft: Draft): Trip {
   const protection = draft.closeProtection && draft.closeProtection !== "none" ? draft.closeProtection : null;
   trip.closeProtectionTier = protection;
   trip.closeProtection = Boolean(protection);
-  const chosen = trip.vehicle !== "advise" ? normalizeVehicleKey(trip.vehicle) : undefined;
-  if (chosen) trip.cars = [{ key: chosen, count: 1 }];
+  const picks = draftVehiclePicks(draft);
+  if (picks.length > 0) {
+    trip.cars = picks;
+    trip.vehicle = picks[0].key;
+  } else {
+    const chosen = trip.vehicle !== "advise" ? normalizeVehicleKey(trip.vehicle) : undefined;
+    if (chosen) trip.cars = [{ key: chosen, count: 1 }];
+  }
   return normalizeTrip(trip);
 }
 
@@ -331,6 +344,7 @@ export function assess(
   names?: ExtraNames,
   leadMinutes?: number,
   minHours = MIN_HOURS,
+  bookable?: readonly { key: string; name?: string; seats?: number | null; bags?: number | null }[],
 ): Assessment {
   const mode = draft.mode ?? "oneway";
   const missing: DraftKey[] = [];
@@ -346,7 +360,7 @@ export function assess(
   if (!draft.phone) missing.push("phone");
   if (!draft.purpose) missing.push("purpose");
   if (draft.passengerPhone && !draft.passengerName) missing.push("passengerName");
-  if (!draft.vehicle) missing.push("vehicle");
+  if (!draft.vehicle && draftVehiclePicks(draft).length === 0) missing.push("vehicle");
   if (missing.length === 0 && draft.extras === undefined) missing.push("extras");
   // A business trip cannot be confirmed until the company and its 8-digit KVK / CoC are stored.
   // An unset occasion is not treated as business here.
@@ -397,8 +411,20 @@ export function assess(
     }
   }
   if (phone && !phone.country && !errors.phone) errors.phone = messages.phoneCountryInvalid;
-  if (draft.vehicle && unavailable.has(draft.vehicle)) errors.vehicle = "That car is not available at the moment: offer another, or no preference.";
-  if (draft.vehicle && draft.vehicle !== "advise" && !errors.vehicle) {
+  const chosenKeys = draftVehiclePicks(draft).map((pick) => pick.key);
+  const bookableKeys = bookable
+    ? new Set(bookable.flatMap((offer) => [offer.key, normalizeVehicleKey(offer.key) ?? offer.key]))
+    : null;
+  if (
+    chosenKeys.some((key) => {
+      const normalized = normalizeVehicleKey(key) ?? key;
+      if (unavailable.has(key) || unavailable.has(normalized)) return true;
+      return Boolean(bookableKeys && !bookableKeys.has(key) && !bookableKeys.has(normalized));
+    })
+  ) {
+    errors.vehicle = "That car is not available at the moment: offer another, or no preference.";
+  }
+  if (draft.vehicle && draft.vehicle !== "advise" && !errors.vehicle && chosenKeys.length <= 1) {
     const fit = capacityProblem(draft.vehicle, draft.passengers ?? 1, draft.bags ?? null);
     if (fit.passengers || fit.luggage) {
       errors.vehicle = fit.passengers && fit.luggage ? messages.vehicleBoth : fit.passengers ? messages.vehiclePassengers : messages.vehicleLuggage;
@@ -409,19 +435,41 @@ export function assess(
   if (!ready) return { missing, errors, ready: false };
 
   const need = { pax: draft.passengers ?? 1, bags: draft.bags ?? 0 };
-  const suggested = draft.vehicle === "advise" ? suggestVehicle(FLEET.filter((v) => !unavailable.has(v.key)), need) : undefined;
-  const suggestionFits = Boolean(suggested && bagCapacity(suggested) >= need.bags && (suggested.specs?.passengers ?? 0) >= need.pax);
-  const car = draft.vehicle && draft.vehicle !== "advise"
-    ? (FLEET.find((v) => v.key === draft.vehicle)?.name ?? null)
-    : suggestionFits && suggested
-      ? suggested.name
-      : null;
+  const advicePool = bookable ?? [];
+  const suggestedKey = draft.vehicle === "advise" ? recommendBookableVehicle(advicePool, need)?.key : undefined;
+  const suggestedOffer = suggestedKey ? advicePool.find((offer) => offer.key === suggestedKey) : undefined;
+  const suggestedPrinted = suggestedKey ? FLEET.find((v) => v.key === suggestedKey) : undefined;
+  const suggestionFits = Boolean(
+    suggestedOffer &&
+      (suggestedOffer.bags ?? (suggestedPrinted ? bagCapacity(suggestedPrinted) : 0)) >= need.bags &&
+      (suggestedOffer.seats ?? suggestedPrinted?.specs?.passengers ?? 0) >= need.pax,
+  );
+  const chosenPicks = draftVehiclePicks(draft);
+  const nameOf = (key: string) =>
+    bookable?.find((offer) => offer.key === key || normalizeVehicleKey(offer.key) === key)?.name
+    ?? FLEET.find((v) => v.key === key)?.name
+    ?? key;
+  const car = chosenPicks.length > 0
+    ? chosenPicks.map((pick) => `${pick.count > 1 ? `${pick.count} × ` : ""}${nameOf(pick.key)}`).join(", ")
+    : draft.vehicle && draft.vehicle !== "advise"
+      ? nameOf(draft.vehicle)
+      : suggestionFits && suggestedOffer
+        ? (suggestedOffer.name ?? suggestedPrinted?.name ?? suggestedOffer.key)
+        : null;
 
-  if (suggestionFits && suggested) {
-    const encoded = JSON.stringify([{ key: suggested.key, count: 1 }]);
+  if (chosenPicks.length > 0) {
+    const encoded = JSON.stringify(chosenPicks);
     const vehicleAt = form.findIndex(([key]) => key === "vehicle");
-    if (vehicleAt >= 0) form[vehicleAt] = ["vehicle", suggested.key];
-    else form.push(["vehicle", suggested.key]);
+    if (vehicleAt >= 0) form[vehicleAt] = ["vehicle", chosenPicks[0].key];
+    else form.push(["vehicle", chosenPicks[0].key]);
+    const listAt = form.findIndex(([key]) => key === "vehicles");
+    if (listAt >= 0) form[listAt] = ["vehicles", encoded];
+    else form.push(["vehicles", encoded]);
+  } else if (suggestionFits && suggestedOffer) {
+    const encoded = JSON.stringify([{ key: suggestedOffer.key, count: 1 }]);
+    const vehicleAt = form.findIndex(([key]) => key === "vehicle");
+    if (vehicleAt >= 0) form[vehicleAt] = ["vehicle", suggestedOffer.key];
+    else form.push(["vehicle", suggestedOffer.key]);
     const listAt = form.findIndex(([key]) => key === "vehicles");
     if (listAt >= 0) form[listAt] = ["vehicles", encoded];
     else form.push(["vehicles", encoded]);

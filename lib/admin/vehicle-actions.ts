@@ -2,7 +2,7 @@
 
 import { db } from "@/lib/db";
 import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
-import { quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
+import { appSettings, quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { heldKeys } from "@/lib/fleet/held";
 import { displayVehicleName, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
@@ -311,7 +311,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     rateWeekday,
     rateSaturday,
     rateSunday,
-    listed: existingId ? hasAnyOverrideOrSpec : modelKey != null || rateWeekday != null,
+    listed: true,
     updatedAt: new Date(),
     images,
   };
@@ -646,8 +646,25 @@ export async function deleteVehicle(formData: FormData) {
   }
 
   try {
+    const [row] = await db.select({ id: vehicles.id, modelKey: vehicles.modelKey, name: vehicles.name }).from(vehicles).where(eq(vehicles.id, id)).limit(1);
+    if (row && isTrailerVehicle(row)) {
+      console.error("❌ Delete vehicle failed: the luggage trailer stays on the fleet");
+      return;
+    }
     await db.delete(vehicles).where(eq(vehicles.id, id));
     await removeFleetImages(id);
+    if (row) {
+      const [setting] = await db.select({ key: appSettings.key, value: appSettings.value }).from(appSettings).where(eq(appSettings.key, "coming_soon")).limit(1);
+      if (setting?.value && typeof setting.value === "object" && !Array.isArray(setting.value)) {
+        const next = { ...(setting.value as Record<string, string>) };
+        delete next[row.id];
+        if (row.modelKey) {
+          const [still] = await db.select({ id: vehicles.id }).from(vehicles).where(eq(vehicles.modelKey, row.modelKey)).limit(1);
+          if (!still) delete next[row.modelKey];
+        }
+        await db.update(appSettings).set({ value: next, updatedAt: new Date() }).where(eq(appSettings.key, "coming_soon"));
+      }
+    }
     console.log(`🗑 Successfully deleted vehicle: ${id}`);
   } catch (error) {
     console.error("❌ Error deleting vehicle:", error);

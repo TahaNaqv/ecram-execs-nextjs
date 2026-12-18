@@ -8,7 +8,9 @@ import { db, schema } from "@/lib/db";
 import type { QuoteRequest } from "@/lib/db/schema";
 import { confirmToClient, emailPartnerBooking, notifyNewQuote, notifyTeamPartnerActivity } from "@/lib/email";
 import { clashingReference, lockFleet } from "@/lib/fleet/availability";
-import { unknownFleetKeys } from "@/lib/fleet/catalog";
+import { keysOutsideBookable } from "@/lib/fleet/bookable";
+import { bookableVehicleKeys, trailerOffer, unknownFleetKeys } from "@/lib/fleet/catalog";
+import { hasTrailer } from "@/lib/pricing/extras";
 import { allocationFor } from "@/lib/fleet/vehicles";
 import { routeHold } from "@/lib/fleet/route";
 import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
@@ -53,7 +55,8 @@ const FIELDS = [
 
 /** A new booking request from inside the portal: the partner's own details, the usual trip fields. */
 export async function createBooking(_prev: PortalState, formData: FormData): Promise<PortalState> {
-  const { forms: f, corporatePartner: c } = await dictionaryFromForm(formData);
+  const dict = await dictionaryFromForm(formData);
+  const { forms: f, corporatePartner: c } = dict;
   const locale = formLocale(formData);
   const values = Object.fromEntries(FIELDS.map((k) => [k, String(formData.get(k) ?? "")]));
   const fail = (message: string, fieldErrors: Partial<Record<QuoteField, string>> = {}, stops: string[] = []) =>
@@ -83,7 +86,13 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   });
   if (parsed.success) {
     const chosen = [parsed.data.vehicle, ...(parsed.data.vehicles ?? []).map((car) => car.key)].filter((key): key is string => Boolean(key));
+    const open = await bookableVehicleKeys();
     if ((await unknownFleetKeys(chosen)).length > 0) return failWithStops(f.checkHighlighted);
+    if (keysOutsideBookable(chosen, open).length > 0) return failWithStops(f.checkHighlighted);
+    if (open.length === 0) return failWithStops(f.checkHighlighted);
+    if (hasTrailer(parsed.data.extras) && !(await trailerOffer()).available) {
+      return failWithStops(f.checkHighlighted, { extras: dict.booking.trailerComingSoon });
+    }
   }
   if (!parsed.success) {
     const fieldErrors: Partial<Record<QuoteField, string>> = {};

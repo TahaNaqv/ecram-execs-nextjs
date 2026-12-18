@@ -1,13 +1,19 @@
 import "server-only";
-import { desc, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
 import { galleryImages } from "@/lib/fleet/gallery-images";
-import { bagCapacity, displayVehicleName, FLEET, isTrailerVehicle, normalizeVehicleKey, UPCOMING, VEHICLE_KEYS, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import { canonicalVehicleKey, readCanonicalVehicles, type CanonicalVehicleRow } from "@/lib/fleet/repository";
+import { bagCapacity, displayVehicleName, FLEET, isTrailerVehicle, normalizeVehicleKey, offerIsSoon, vehicleByKey, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import {
+  cleanComingSoon as cleanComingSoonValue,
+  fleetSoonModels,
+  MAX_EXPECTED_LENGTH as SOON_MAX,
+  TRAILER_SOON_KEY,
+  type ComingSoon as ComingSoonMap,
+  type SoonModel,
+} from "@/lib/fleet/coming-soon";
+import { TRAILER_GALLERY } from "@/lib/pricing/extras";
 import { extraKmRate, hourlyRate, kmPerHour, RATE_OVERRIDES_KEY, type DayKind, type RateOverrides } from "@/lib/pricing/rates";
-
-/** Printed website models the admin can mark coming soon (bookable fleet + announced upcoming). */
-export const CATALOG_SOON_KEYS = [...VEHICLE_KEYS, ...UPCOMING.map((car) => car.key)] as const;
 
 /** Retained tag identifier for invalidation compatibility. */
 export const FLEET_CACHE_TAG = "fleet";
@@ -16,30 +22,7 @@ export type { OfferedVehicle };
 
 export type CustomRates = Record<string, Partial<Record<DayKind, number>>>;
 
-type CatalogRow = {
-  id: string;
-  modelKey: string | null;
-  name: string;
-  status: string;
-  images: string[] | null;
-  seats: number | null;
-  luggage: number | null;
-  rateWeekday: number | null;
-  rateSaturday: number | null;
-  rateSunday: number | null;
-  includedKmPerHour: number | null;
-  corporateRatePerKm: number | null;
-  publicRatePerKm: number | null;
-  evRangeKm: number | null;
-  electricRange: string | null;
-  minBookingHours: number | null;
-  maxBookingHours: number | null;
-  luxuryFeatures: string | null;
-  luggageDescription: string | null;
-  amenities: string[];
-  listed: boolean;
-  updatedAt: Date;
-};
+type CatalogRow = CanonicalVehicleRow;
 
 function ratesOf(row: Pick<CatalogRow, "rateWeekday" | "rateSaturday" | "rateSunday">): OfferedVehicle["rates"] {
   if (row.rateWeekday == null && row.rateSaturday == null && row.rateSunday == null) return null;
@@ -51,101 +34,17 @@ function ratesOf(row: Pick<CatalogRow, "rateWeekday" | "rateSaturday" | "rateSun
   };
 }
 
-const vehicleCatalogColumns = {
-  id: schema.vehicles.id,
-  modelKey: schema.vehicles.modelKey,
-  name: schema.vehicles.name,
-  status: schema.vehicles.status,
-  images: schema.vehicles.images,
-  seats: schema.vehicles.seats,
-  luggage: schema.vehicles.luggage,
-  rateWeekday: schema.vehicles.rateWeekday,
-  rateSaturday: schema.vehicles.rateSaturday,
-  rateSunday: schema.vehicles.rateSunday,
-  evRangeKm: schema.vehicles.evRangeKm,
-  listed: schema.vehicles.listed,
-  updatedAt: schema.vehicles.updatedAt,
-};
-
-const blankModal = {
-  electricRange: null as string | null,
-  minBookingHours: null as number | null,
-  maxBookingHours: null as number | null,
-  luxuryFeatures: null as string | null,
-  luggageDescription: null as string | null,
-};
-
-const modalColumns = {
-  electricRange: sql<string | null>`"electric_range"`,
-  minBookingHours: sql<number | null>`"min_booking_hours"`,
-  maxBookingHours: sql<number | null>`"max_booking_hours"`,
-  luxuryFeatures: sql<string | null>`"luxury_features"`,
-  luggageDescription: sql<string | null>`"luggage_description"`,
-};
-
-function amenityList(value: unknown): string[] {
-  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
-  if (typeof value === "string") {
-    try {
-      return amenityList(JSON.parse(value));
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
-
 /** Live uncached query so edits made in Fleet Overview reflect immediately in user booking & pricing flows. */
 async function readAllVehicleCatalogRows(): Promise<CatalogRow[]> {
-  const amenities = sql<string[]>`"amenities"`;
-  try {
-    return await db
-      .select({
-        ...vehicleCatalogColumns,
-        includedKmPerHour: schema.vehicles.includedKmPerHour,
-        corporateRatePerKm: schema.vehicles.corporateRatePerKm,
-        publicRatePerKm: schema.vehicles.publicRatePerKm,
-        ...modalColumns,
-        amenities,
-      })
-      .from(schema.vehicles)
-      .orderBy(desc(schema.vehicles.updatedAt))
-      .then((rows) => rows.map((row) => ({ ...row, amenities: amenityList(row.amenities) })));
-  } catch (error) {
-    if (!isMissingColumnError(error)) throw error;
-    try {
-      const rows = await db
-        .select({ ...vehicleCatalogColumns, ...modalColumns, amenities })
-        .from(schema.vehicles)
-        .orderBy(desc(schema.vehicles.updatedAt));
-      return rows.map((row) => ({
-        ...row,
-        includedKmPerHour: null,
-        corporateRatePerKm: null,
-        publicRatePerKm: null,
-        amenities: amenityList(row.amenities),
-      }));
-    } catch (inner) {
-      if (!isMissingColumnError(inner)) throw inner;
-      const rows = await db.select(vehicleCatalogColumns).from(schema.vehicles).orderBy(desc(schema.vehicles.updatedAt));
-      return rows.map((row) => ({
-        ...row,
-        ...blankModal,
-        includedKmPerHour: null,
-        corporateRatePerKm: null,
-        publicRatePerKm: null,
-        amenities: [] as string[],
-      }));
-    }
-  }
+  return readCanonicalVehicles();
 }
 
-async function listedRows(): Promise<CatalogRow[]> {
+/** Every registered vehicle, including rows that were previously hidden by the listed flag. */
+async function registeredRows(): Promise<CatalogRow[]> {
   try {
-    const rows = await readAllVehicleCatalogRows();
-    return rows.filter((row) => row.listed || Boolean(vehicleModel(row)));
+    return await readAllVehicleCatalogRows();
   } catch (error) {
-    console.error("[fleet] listed vehicles could not be read", error);
+    console.error("[fleet] vehicles could not be read", error);
     return [];
   }
 }
@@ -171,7 +70,7 @@ export async function liveRateOverrides(): Promise<RateOverrides> {
     const sorted = [...rows].sort((a, b) => Number(b.status === "available") - Number(a.status === "available"));
     const seen = new Set<string>();
     for (const row of sorted) {
-      if (!row.listed && !vehicleModel(row)) continue;
+      if (!row.id) continue;
       const key = vehicleModel(row) ?? row.id;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -204,46 +103,55 @@ export async function liveRateOverrides(): Promise<RateOverrides> {
  * them greyed out and the server refuses them. The team switches a model between "coming soon" and bookable on the
  * vehicles page (app_settings "coming_soon"). Persisted settings are the source of truth for fleet and upcoming models.
  */
-export type ComingSoon = Record<string, string>;
+export type ComingSoon = ComingSoonMap;
 export const COMING_SOON_KEY = "coming_soon";
-export const MAX_EXPECTED_LENGTH = 40;
+export const MAX_EXPECTED_LENGTH = SOON_MAX;
+export { fleetSoonModels, TRAILER_SOON_KEY };
+export type { SoonModel };
 
-/** Until the team first saves the switch, printed `expected` values apply (fleet + announced upcoming). */
-export const PRINTED_COMING_SOON: ComingSoon = Object.fromEntries([
-  ...FLEET.flatMap((vehicle) => (vehicle.expected ? [[vehicle.key, vehicle.expected] as const] : [])),
-  ...UPCOMING.map((vehicle) => [vehicle.key, vehicle.expected] as const),
-]);
+/** Coming soon is only what the team saved. Printed and upcoming models are not added. */
+export const PRINTED_COMING_SOON: ComingSoon = {};
 
-/** Printed models (fleet + upcoming), each with a short wording; anything else stored is ignored. */
+/** Stored coming-soon map. Keys are model keys, vehicle ids, or "trailer". An empty value still means coming soon. */
 export function cleanComingSoon(value: unknown): ComingSoon {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const clean: ComingSoon = {};
-  const allowed = new Set<string>(CATALOG_SOON_KEYS);
-  for (const [key, expected] of Object.entries(value as Record<string, unknown>)) {
-    if (!allowed.has(key) || typeof expected !== "string") continue;
-    const text = expected.trim().replace(/\s+/g, " ").slice(0, MAX_EXPECTED_LENGTH);
-    if (text) clean[key] = text;
-  }
-  return clean;
+  return cleanComingSoonValue(value);
 }
 
-/** Models shown on the Coming Soon admin card: bookable printed fleet plus announced upcoming cars. */
-export function catalogSoonModels(soon: ComingSoon): { key: string; name: string; expected: string | null; bookable: boolean }[] {
-  return [
-    ...FLEET.map((vehicle) => ({ key: vehicle.key, name: vehicle.name, expected: soon[vehicle.key] ?? null, bookable: !(vehicle.key in soon) })),
-    ...UPCOMING.map((vehicle) => ({
-      key: vehicle.key,
-      name: vehicle.name,
-      expected: soon[vehicle.key] ?? null,
-      bookable: !(vehicle.key in soon),
-    })),
-  ];
+/** Models shown on the Coming Soon admin card: registered vehicles only, including the luggage trailer. */
+export function catalogSoonModels(
+  soon: ComingSoon,
+  rows: { id: string; name: string; modelKey?: string | null }[] = [],
+): SoonModel[] {
+  return fleetSoonModels(rows, soon);
+}
+
+/** The luggage trailer is a fleet row so its coming-soon and availability survive reloads. */
+export async function ensureTrailerVehicle(): Promise<void> {
+  await db
+    .insert(schema.vehicles)
+    .values({
+      id: TRAILER_SOON_KEY,
+      name: "Luggage trailer",
+      modelKey: TRAILER_SOON_KEY,
+      status: "available",
+      listed: true,
+      images: [...TRAILER_GALLERY],
+      seats: 0,
+      luggage: 15,
+    })
+    .onConflictDoNothing({ target: schema.vehicles.id });
 }
 
 async function readComingSoon(): Promise<ComingSoon> {
   const [row] = await db.select({ value: schema.appSettings.value }).from(schema.appSettings).where(eq(schema.appSettings.key, COMING_SOON_KEY)).limit(1);
-  // Once saved, the admin's setting is the source of truth; until then the printed default holds
-  return row ? cleanComingSoon(row.value) : PRINTED_COMING_SOON;
+  return row ? cleanComingSoon(row.value) : {};
+}
+
+function soonWindow(soon: ComingSoon, ...keys: (string | null | undefined)[]): { soon: boolean; expected: string | null } {
+  for (const key of keys) {
+    if (key && key in soon) return { soon: true, expected: soon[key] || null };
+  }
+  return { soon: false, expected: null };
 }
 
 /** The models not bookable yet. Driven by app_settings (fleet + announced upcoming). */
@@ -252,8 +160,7 @@ export async function comingSoon(): Promise<ComingSoon> {
     return await readComingSoon();
   } catch (error) {
     console.error("[fleet] coming-soon models could not be read", error);
-    // On a read failure the printed default holds: an error never opens a car for booking
-    return PRINTED_COMING_SOON;
+    throw error;
   }
 }
 
@@ -274,32 +181,14 @@ export function unitIsAvailable(
   return !soon.has(model);
 }
 
-/** The printed fleet merged with live database edits (names, seats, luggage, images, and rates), plus custom vehicles. */
+/** Cars from the vehicle register. Printed catalogue fills a field only when the saved row left it empty. */
 export async function bookableFleet(): Promise<OfferedVehicle[]> {
-  const [soon, rows, overrides] = await Promise.all([comingSoon(), listedRows(), liveRateOverrides()]);
-  const offers: OfferedVehicle[] = FLEET.map((vehicle) => ({
-    key: vehicle.key,
-    name: vehicle.name,
-    images: vehicle.images,
-    seats: vehicle.specs?.passengers ?? null,
-    bags: bagCapacity(vehicle),
-    rates: {
-      weekday: hourlyRate(vehicle.key, "public", "weekday", overrides)!,
-      saturday: hourlyRate(vehicle.key, "public", "saturday", overrides)!,
-      sunday: hourlyRate(vehicle.key, "public", "sunday", overrides)!,
-    },
-    corporateRates: {
-      weekday: hourlyRate(vehicle.key, "corporate", "weekday", overrides)!,
-      saturday: hourlyRate(vehicle.key, "corporate", "saturday", overrides)!,
-      sunday: hourlyRate(vehicle.key, "corporate", "sunday", overrides)!,
-    },
-    includedKmPerHour: kmPerHour(vehicle.key, overrides),
-    corporateRatePerKm: extraKmRate("corporate", vehicle.key, overrides),
-    publicRatePerKm: extraKmRate("public", vehicle.key, overrides),
-    expected: soon[vehicle.key] ?? null,
-  }));
-
-  const sortedRows = [...rows].sort((a, b) => Number(b.status === "available") - Number(a.status === "available"));
+  await ensureTrailerVehicle().catch((error) => console.error("[fleet] trailer row could not be ensured", error));
+  const [soon, rows, overrides] = await Promise.all([comingSoon(), registeredRows(), liveRateOverrides()]);
+  const offers: OfferedVehicle[] = [];
+  const sortedRows = [...rows]
+    .filter((row) => !isTrailerVehicle(row))
+    .sort((a, b) => Number(b.status === "available") - Number(a.status === "available"));
   const appliedModels = new Set<string>();
 
   for (const row of sortedRows) {
@@ -307,50 +196,44 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
     if (known) {
       if (appliedModels.has(known)) continue;
       appliedModels.add(known);
-
-      const offer = offers.find((item) => item.key === known);
-      if (!offer) continue;
-
-      if (row.name.trim()) offer.name = displayVehicleName(row.name.trim());
-      if (row.seats != null) offer.seats = row.seats;
-      if (row.luggage != null) offer.bags = row.luggage;
-
+      const printed = vehicleByKey(known) ?? FLEET.find((vehicle) => vehicle.key === known);
       const photos = galleryImages(row.images);
-      if (photos.length > 0) offer.images = photos;
-      if (row.evRangeKm != null && row.evRangeKm > 0) offer.rangeKm = row.evRangeKm;
-
-      offer.rates = {
-        weekday: row.rateWeekday ?? hourlyRate(known, "public", "weekday", overrides)!,
-        saturday: row.rateSaturday ?? hourlyRate(known, "public", "saturday", overrides)!,
-        sunday: row.rateSunday ?? hourlyRate(known, "public", "sunday", overrides)!,
-      };
-      offer.corporateRates = {
-        weekday: hourlyRate(known, "corporate", "weekday", overrides)!,
-        saturday: hourlyRate(known, "corporate", "saturday", overrides)!,
-        sunday: hourlyRate(known, "corporate", "sunday", overrides)!,
-      };
-      offer.includedKmPerHour = row.includedKmPerHour ?? kmPerHour(known, overrides);
-      offer.corporateRatePerKm = row.corporateRatePerKm ?? extraKmRate("corporate", known, overrides);
-      offer.publicRatePerKm = row.publicRatePerKm ?? extraKmRate("public", known, overrides);
-      offer.electricRange = row.electricRange;
-      offer.minBookingHours = row.minBookingHours;
-      offer.maxBookingHours = row.maxBookingHours;
-      offer.luxuryFeatures = row.luxuryFeatures;
-      offer.luggageDescription = row.luggageDescription;
-      if (row.amenities.length > 0) offer.amenities = row.amenities;
+      const flag = soonWindow(soon, known, row.id);
+      offers.push({
+        key: known,
+        name: displayVehicleName(row.name.trim() || printed?.name || known),
+        images: photos.length > 0 ? photos : (printed?.images ?? []),
+        seats: row.seats ?? printed?.specs?.passengers ?? null,
+        bags: row.luggage ?? (printed ? bagCapacity(printed) : null),
+        rangeKm: row.evRangeKm ?? printed?.specs?.rangeKm ?? null,
+        rates: {
+          weekday: row.rateWeekday ?? hourlyRate(known, "public", "weekday", overrides)!,
+          saturday: row.rateSaturday ?? hourlyRate(known, "public", "saturday", overrides)!,
+          sunday: row.rateSunday ?? hourlyRate(known, "public", "sunday", overrides)!,
+        },
+        corporateRates: {
+          weekday: hourlyRate(known, "corporate", "weekday", overrides)!,
+          saturday: hourlyRate(known, "corporate", "saturday", overrides)!,
+          sunday: hourlyRate(known, "corporate", "sunday", overrides)!,
+        },
+        includedKmPerHour: row.includedKmPerHour ?? kmPerHour(known, overrides),
+        corporateRatePerKm: row.corporateRatePerKm ?? extraKmRate("corporate", known, overrides),
+        publicRatePerKm: row.publicRatePerKm ?? extraKmRate("public", known, overrides),
+        electricRange: row.electricRange,
+        minBookingHours: row.minBookingHours,
+        maxBookingHours: row.maxBookingHours,
+        luxuryFeatures: row.luxuryFeatures,
+        luggageDescription: row.luggageDescription,
+        amenities: row.amenities,
+        soon: flag.soon,
+        expected: flag.expected,
+      });
       continue;
     }
 
-    if (!row.listed || row.status !== "available") continue;
     const rates = ratesOf(row);
     const corpOv = overrides[row.id]?.corporate;
-    const trailer = isTrailerVehicle(row);
-    const upcomingKey =
-      row.modelKey && UPCOMING.some((u) => u.key === row.modelKey)
-        ? row.modelKey
-        : UPCOMING.some((u) => u.key === row.id)
-          ? row.id
-          : null;
+    const flag = soonWindow(soon, row.modelKey, row.id);
     offers.push({
       key: row.id,
       name: displayVehicleName(row.name),
@@ -373,13 +256,50 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
               sunday: corpOv.sunday ?? corpOv.weekday,
             }
           : null,
-      includedKmPerHour: trailer ? null : (row.includedKmPerHour ?? overrides[row.id]?.includedKmPerHour ?? 40),
+      includedKmPerHour: row.includedKmPerHour ?? overrides[row.id]?.includedKmPerHour ?? 40,
       corporateRatePerKm: row.corporateRatePerKm ?? overrides[row.id]?.corporateRatePerKm ?? extraKmRate("corporate", row.id, overrides),
       publicRatePerKm: row.publicRatePerKm ?? overrides[row.id]?.publicRatePerKm ?? extraKmRate("public", row.id, overrides),
-      expected: upcomingKey ? (soon[upcomingKey] ?? null) : null,
+      soon: flag.soon,
+      expected: flag.expected,
     });
   }
+
+  offers.sort((a, b) => a.name.localeCompare(b.name));
   return offers;
+}
+
+/** Live offers a visitor may be priced or booked for: listed, switched on, and not coming soon. */
+export async function pricingFleet(): Promise<OfferedVehicle[]> {
+  const [offers, keys] = await Promise.all([bookableFleet(), bookableVehicleKeys()]);
+  const allowed = new Set(keys);
+  return offers.filter((offer) => allowed.has(offer.key) || allowed.has(normalizeVehicleKey(offer.key) ?? offer.key));
+}
+
+/** Listed, switched-on cars that are not coming soon. Trailers are excluded. */
+export async function bookableVehicleKeys(): Promise<string[]> {
+  const [offers, rows] = await Promise.all([bookableFleet(), readAllVehicleCatalogRows()]);
+  const open = new Set(
+    rows
+      .filter((row) => row.status === "available" && !isTrailerVehicle(row))
+      .map((row) => vehicleModel(row) ?? canonicalVehicleKey(row)),
+  );
+  return offers
+    .filter((offer) => !offer.soon && offer.expected == null && (open.has(offer.key) || open.has(normalizeVehicleKey(offer.key) ?? offer.key)))
+    .map((offer) => offer.key);
+}
+
+/** Trailer availability for the fleet page and the booking extras step. */
+export async function trailerOffer(): Promise<{ name: string; soon: boolean; expected: string | null; available: boolean }> {
+  await ensureTrailerVehicle().catch(() => undefined);
+  const [soon, rows] = await Promise.all([comingSoon(), readAllVehicleCatalogRows()]);
+  const row = rows.find((item) => isTrailerVehicle(item));
+  const flag = soonWindow(soon, TRAILER_SOON_KEY, row?.id, row?.modelKey);
+  return {
+    name: row?.name?.trim() || "Luggage trailer",
+    soon: flag.soon,
+    expected: flag.expected,
+    available: (row?.status ?? "available") === "available" && !flag.soon,
+  };
 }
 
 export type AssignmentVehicle = {
@@ -410,7 +330,7 @@ export async function fleetForAssignment(): Promise<AssignmentVehicle[]> {
       key,
       name: offer.name,
       seats: offer.seats ?? null,
-      available: !offer.expected && !soonKeys.has(key) && !switchedOff,
+      available: !offerIsSoon(offer) && !soonKeys.has(key) && !switchedOff,
     });
   }
 
@@ -432,7 +352,7 @@ export async function fleetForAssignment(): Promise<AssignmentVehicle[]> {
 /** Hourly rates for listed cars that are not on the printed card. */
 export async function customRates(): Promise<CustomRates> {
   const rates: CustomRates = {};
-  for (const row of await listedRows()) {
+  for (const row of await registeredRows()) {
     const priced = ratesOf(row);
     if (vehicleModel(row) || !priced) continue;
     rates[row.id] = priced;
@@ -440,12 +360,25 @@ export async function customRates(): Promise<CustomRates> {
   return rates;
 }
 
-/** Keys in a booking that cannot be booked: a custom key that is not a listed, available vehicle, or a model coming soon. */
+/** Keys in a booking that cannot be booked: missing from the listed register, switched off, or coming soon. */
 export async function unknownFleetKeys(keys: string[]): Promise<string[]> {
-  const soon = await comingSoon();
-  const notYet = keys.filter((key) => key && soon[normalizeVehicleKey(key) ?? key]);
-  const custom = keys.filter((key) => key && key !== "advise" && !normalizeVehicleKey(key));
-  if (custom.length === 0) return notYet;
-  const known = new Set((await listedRows()).filter((row) => row.status === "available").map((row) => row.id));
-  return [...notYet, ...custom.filter((key) => !known.has(key))];
+  const [soon, rows] = await Promise.all([comingSoon(), registeredRows()]);
+  const open = rows.filter((row) => row.status === "available" && !isTrailerVehicle(row));
+  const models = new Set(open.map((row) => vehicleModel(row)).filter((key) => Boolean(key)));
+  const ids = new Set(open.map((row) => row.id));
+  const unknown: string[] = [];
+  for (const key of keys) {
+    if (!key || key === "advise") continue;
+    const normalized = normalizeVehicleKey(key) ?? key;
+    if (normalized in soon || key in soon) {
+      unknown.push(key);
+      continue;
+    }
+    if (normalizeVehicleKey(key)) {
+      if (!models.has(normalizeVehicleKey(key)!)) unknown.push(key);
+      continue;
+    }
+    if (!ids.has(key)) unknown.push(key);
+  }
+  return unknown;
 }

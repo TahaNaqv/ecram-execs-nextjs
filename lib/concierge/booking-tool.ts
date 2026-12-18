@@ -61,7 +61,20 @@ export const BOOKING_TOOL = {
       bags: whole(`Number of large bags or suitcases (0 to ${MAX_BAGS}). Checked against the chosen car's boot.`),
       small: whole(`Number of small bags, hand luggage or backpacks (0 to ${MAX_SMALL_BAGS}). These ride in the cabin and are not checked against the boot.`),
       flight: text('Flight number for an airport pick-up, for example "KL 1002"'),
-      vehicle: { type: ["string", "null"], enum: [...VEHICLE_CHOICES, null], description: 'Car chosen, or "advise" when the visitor has no preference' },
+      vehicle: { type: ["string", "null"], description: 'Car chosen, a live fleet key, or "advise" when the visitor has no preference' },
+      vehicles: {
+        type: ["array", "null"],
+        description: "Every car chosen, with its quantity. Replaces the previous list. The same shape as the website booking form.",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["key", "count"],
+          properties: {
+            key: { type: "string" },
+            count: { type: "integer", minimum: 1, maximum: 5 },
+          },
+        },
+      },
       who: { type: ["string", "null"], enum: ["me", "other", null], description: '"me" if the visitor is travelling, or "other" if booking for someone else' },
       purpose: { type: ["string", "null"], enum: ["business", "private", null], description: 'Occasion of the ride: "business" or "private"' },
       company: text("Company or organization name when purpose is business"),

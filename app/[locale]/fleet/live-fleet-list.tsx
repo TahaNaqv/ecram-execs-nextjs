@@ -18,6 +18,7 @@ export type FleetCardData = {
   rows: FleetRow[];
   pending?: boolean;
   expected?: string;
+  soon?: boolean;
   unavailable?: boolean;
   note?: string;
   alt?: string;
@@ -31,16 +32,18 @@ type RatesPayload = {
 
 function Availability({
   expected,
+  soon: markedSoon,
   unavailable,
   comingSoonLabel,
   t,
 }: {
   expected?: string;
+  soon?: boolean;
   unavailable?: boolean;
   comingSoonLabel: string;
   t: Dictionary["fleetPage"];
 }) {
-  const soon = Boolean(expected);
+  const soon = Boolean(markedSoon) || expected != null;
   const off = !soon && unavailable;
   return (
     <span
@@ -49,7 +52,7 @@ function Availability({
       }`}
     >
       <span aria-hidden="true" className={`size-2 rounded-full ${soon || off ? "bg-red-400" : "bg-emerald-400"}`} />
-      {soon ? `${comingSoonLabel} · ${interpolate(t.expected, { when: expected! })}` : off ? t.unavailableNow : t.availableNow}
+      {soon ? (expected ? `${comingSoonLabel} · ${interpolate(t.expected, { when: expected })}` : comingSoonLabel) : off ? t.unavailableNow : t.availableNow}
     </span>
   );
 }
@@ -68,7 +71,7 @@ function VehicleCard({
   comingSoonLabel: string;
 }) {
   const headingId = `vehicle-${index}`;
-  const isSoon = Boolean(card.expected);
+  const isSoon = Boolean(card.soon) || card.expected != null;
   return (
     <article
       aria-labelledby={headingId}
@@ -132,7 +135,7 @@ function VehicleCard({
         <div className="mt-1 flex flex-col gap-1.5 pt-1">
           <span className="font-display text-[11px] tracking-[0.28em] text-ink-450 uppercase">{fleetPage.availabilityLabel}</span>
           <div>
-            <Availability expected={card.expected} unavailable={card.unavailable} comingSoonLabel={comingSoonLabel} t={fleetPage} />
+            <Availability expected={card.expected} soon={card.soon} unavailable={card.unavailable} comingSoonLabel={comingSoonLabel} t={fleetPage} />
           </div>
         </div>
       </div>
@@ -222,16 +225,26 @@ export function LiveFleetList({
     if (normalized) liveByKey.set(normalized, offer);
   }
 
-  const cards = initialCards.map((card) => {
-    if (card.key === TRAILER_KEY) return card;
+  const cards = initialCards.flatMap((card) => {
+    if (live && card.key !== TRAILER_KEY && !card.pending) {
+      const normalized = normalizeVehicleKey(card.key);
+      const present = liveByKey.has(card.key) || Boolean(normalized && liveByKey.has(normalized));
+      if (!present) return [];
+    }
+    const trailer = card.key === TRAILER_KEY;
     const normalized = normalizeVehicleKey(card.key);
-    const liveOffer = liveByKey.get(card.key) ?? (normalized ? liveByKey.get(normalized) : undefined);
+    const liveOffer = trailer ? undefined : (liveByKey.get(card.key) ?? (normalized ? liveByKey.get(normalized) : undefined));
+    const liveSoon =
+      card.key in soonMap || Boolean(normalized && normalized in soonMap) || Boolean(liveOffer?.soon) || Boolean(card.pending && card.soon);
     const liveExpected =
-      soonMap[card.key] ??
-      (normalized ? soonMap[normalized] : undefined) ??
-      (live ? (liveOffer?.expected ?? undefined) : card.expected);
+      (card.key in soonMap ? soonMap[card.key] : undefined) ??
+      (normalized && normalized in soonMap ? soonMap[normalized] : undefined) ??
+      (card.pending ? card.expected : live ? (liveOffer?.expected ?? undefined) : card.expected);
     const printed = vehicleByKey(card.key);
     const off = unavailable.has(card.key) || (normalized ? unavailable.has(normalized) : false);
+    if (trailer) {
+      return { ...card, soon: liveSoon || card.soon, expected: liveExpected || undefined };
+    }
     return {
       ...card,
       name: liveOffer?.name || card.name,
@@ -239,6 +252,7 @@ export function LiveFleetList({
       rows: liveOffer
         ? publicFleetRows(liveOffer, printed, fleetPage, locale === "nl" ? "nl" : "en", (amenity) => fleetSection[AMENITY_KEY[amenity]])
         : card.rows,
+      soon: liveSoon,
       expected: liveExpected || undefined,
       unavailable: off,
     };

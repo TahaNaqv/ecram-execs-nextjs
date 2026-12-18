@@ -15,7 +15,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "check:i18n": "node scripts/check-translations.mts && node scripts/check-literals.mts",
     "test:e2e": "playwright test",
-    "test:unit": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/concierge-contact.test.ts tests/concierge-change-intent.test.ts",
+    "test:unit": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env.local --test --test-concurrency=1 tests/concierge-contact.test.ts tests/concierge-change-intent.test.ts tests/fleet-coming-soon.test.ts tests/fleet-persistence.test.ts tests/concierge-fleet.test.ts tests/concierge-fleet-server.test.ts tests/fleet-canonical.test.ts",
     "db:seed-demo": "node --env-file-if-exists=.env.local scripts/seed-demo.mts",
     "db:reset-dev": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env.local scripts/reset-dev-data.mts",
     "db:clear-test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env.local scripts/clear-test-data.mts",

@@ -5,7 +5,8 @@ import { Suspense } from "react";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
-import { FLEET, vehicleModel } from "@/lib/fleet/vehicles";
+import { isTrailerVehicle } from "@/lib/fleet/vehicles";
+import { readRegisteredVehicles } from "@/lib/fleet/repository";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { bookingRules } from "@/lib/admin/booking-rules";
 import { LIFECYCLE_STATUSES } from "@/lib/quotes/constants";
@@ -39,29 +40,26 @@ async function Form() {
       .where(isNotNull(schema.corporateContacts.passwordSetAt))
       .orderBy(asc(schema.corporateContacts.name))
       .limit(500),
-    db.select().from(schema.vehicles).catch(() => []),
+    readRegisteredVehicles().catch(() => []),
     bookingRules().catch(() => null),
     comingSoonKeys().catch(() => new Set<string>()),
   ]);
   const t = d.admin.newBooking;
-  // The vehicles in the table (so the team sees which are switched off / coming soon), limited to the ones a booking can be saved with:
-  // a vehicle added by name in the fleet page has an id the booking rules do not know.
-  // One option per model, even when several cars of it are registered; a model is unavailable only when all its cars are
+  // Same register the fleet page reads. One option per model, and a car typed in by hand under its own id.
   const byModel = new Map<string, { name: string; available: boolean }>();
   for (const v of dbVehicles ?? []) {
-    const key = vehicleModel(v);
-    if (!key) continue;
+    if (isTrailerVehicle(v)) continue;
+    const key = v.modelKey?.trim() || v.id;
     const have = byModel.get(key);
     byModel.set(key, {
-      name: FLEET.find((f) => f.key === key)?.name ?? v.name,
+      name: have?.name || v.name,
       available: (have?.available ?? false) || unitIsAvailable(v, soon),
     });
   }
-  const known = [...byModel].map(([key, model]) => ({
+  const vehicleOptions = [...byModel].map(([key, model]) => ({
     value: key,
     label: soon.has(key) || !model.available ? `${model.name} (${t.unavailable})` : model.name,
   }));
-  const vehicleOptions = known.length > 0 ? known : FLEET.filter((v) => !soon.has(v.key)).map((v) => ({ value: v.key, label: v.name }));
 
   return (
     <Card className="mt-6 p-5 sm:p-6">

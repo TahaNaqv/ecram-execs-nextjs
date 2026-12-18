@@ -3,10 +3,11 @@
 import Image from "next/image";
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import type { Summary } from "@/lib/concierge/booking";
+import { bookableVehicles, clearVehicleSelection, conciergeCarStep } from "@/lib/fleet/bookable";
+import { normalizeVehicleKey, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { submitQuote } from "@/lib/quotes/actions";
 import { markBookingSent } from "./booking/sent";
-import { capacityProblem } from "./booking/trip";
 import type { FleetDictionary } from "./booking/vehicle-details";
 import type { DateTimeCopy } from "@/components/date-time-field";
 import { CarCarousel, type CarOffer } from "./concierge-cars";
@@ -134,6 +135,10 @@ type Copy = {
   carSlide: string;
   carMessage: string;
   carAnyMessage: string;
+  carContinue?: string;
+  carFewer?: string;
+  carMore?: string;
+  comingSoonFleet?: string;
   newChat: string;
   storedNote: string;
   pickerPickup: string;
@@ -312,6 +317,8 @@ export function ConciergeChat({
   const [sending, setSending] = useState(false);
   const [revising, setRevising] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  /** Null until the live fleet has been read. The car picker stays hidden until then. */
+  const [bookableKeys, setBookableKeys] = useState<string[] | null>(null);
   const paused = useRef(false);
   const log = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -359,6 +366,50 @@ export function ConciergeChat({
       }
     }
     setLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/vehicles/rates", { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { vehicles?: OfferedVehicle[]; unavailable?: string[] } | null) => {
+        if (!active || !data) return;
+        const unavailable = new Set(Array.isArray(data.unavailable) ? data.unavailable : []);
+        const open = bookableVehicles(Array.isArray(data.vehicles) ? data.vehicles : [], unavailable);
+        const keys = open.map((offer) => offer.key);
+        setBookableKeys(keys);
+        if (keys.length > 0) return;
+        setDraft((current) => clearVehicleSelection(current));
+        setReady(null);
+        setQuote(null);
+        setMessages((current) => current.map((message) => (
+          message.cars ? { ...message, cars: undefined, fleet: undefined, recommendedKey: undefined } : message
+        )));
+        try {
+          const url = new URL(window.location.href);
+          for (const key of ["vehicle", "vehicles", "vehicleId", "vehicleIds", "carId"]) url.searchParams.delete(key);
+          window.history.replaceState(window.history.state, "", url);
+          const raw = sessionStorage.getItem(CHAT_KEY);
+          if (raw) {
+            const saved = JSON.parse(raw) as { draft?: Record<string, unknown>; messages?: Message[] };
+            if (saved.draft) saved.draft = clearVehicleSelection(saved.draft);
+            if (Array.isArray(saved.messages)) {
+              saved.messages = saved.messages.map((message) => (
+                message.cars ? { ...message, cars: undefined, fleet: undefined, recommendedKey: undefined } : message
+              ));
+            }
+            sessionStorage.setItem(CHAT_KEY, JSON.stringify(saved));
+          }
+        } catch {
+          // the in-memory draft is already cleared
+        }
+      })
+      .catch(() => {
+        // The next concierge reply still carries the live car list.
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -412,16 +463,54 @@ export function ConciergeChat({
         }),
       });
 
-      if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      if (!res.ok && res.status !== 422) {
         throw new Error("Concierge request failed");
       }
-
-      const data = await res.json();
+      if (!data || typeof data !== "object") {
+        throw new Error("Concierge request failed");
+      }
       const updatedDraft =
         data.draft && typeof data.draft === "object"
           ? (data.draft as Record<string, unknown>)
           : activeDraft;
       if (data.draft && typeof data.draft === "object") setDraft(updatedDraft);
+      if (Array.isArray(data.cars) && data.cars.length > 0) {
+        setBookableKeys(data.cars.filter((key: unknown): key is string => typeof key === "string"));
+      }
+      if (res.status === 422) {
+        setDraft((current) => clearVehicleSelection(current));
+        setReady(null);
+        setQuote(null);
+      }
+      if (data.fleetClosed === true || (res.status === 422 && !(Array.isArray(data.cars) && data.cars.length > 0))) {
+        setBookableKeys([]);
+        setDraft((current) => clearVehicleSelection(current));
+        setReady(null);
+        setQuote(null);
+        setMessages((current) => current.map((message) => (
+          message.cars ? { ...message, cars: undefined, fleet: undefined, recommendedKey: undefined } : message
+        )));
+        try {
+          const url = new URL(window.location.href);
+          for (const key of ["vehicle", "vehicles", "vehicleId", "vehicleIds", "carId"]) url.searchParams.delete(key);
+          window.history.replaceState(window.history.state, "", url);
+          const raw = sessionStorage.getItem(CHAT_KEY);
+          if (raw) {
+            const saved = JSON.parse(raw) as { draft?: Record<string, unknown> };
+            if (saved.draft) {
+              delete saved.draft.vehicle;
+              delete saved.draft.vehicles;
+              delete saved.draft.vehicleId;
+              delete saved.draft.vehicleIds;
+              delete saved.draft.carId;
+              sessionStorage.setItem(CHAT_KEY, JSON.stringify(saved));
+            }
+          }
+        } catch {
+          // the in-memory draft is already cleared
+        }
+      }
 
       if (typeof data.ready === "boolean") {
         const finished = data.ready && data.summary && Array.isArray(data.form);
@@ -644,17 +733,65 @@ export function ConciergeChat({
     sendMessage(`Close protection: ${formatCloseProtectionOptionText(tier, names, rates)}`, next);
   }
 
+  function carCountsOf(source: Record<string, unknown>): Record<string, number> {
+    const counts: Record<string, number> = {};
+    if (Array.isArray(source.vehicles)) {
+      for (const item of source.vehicles) {
+        if (!item || typeof item !== "object") continue;
+        const key = typeof (item as { key?: unknown }).key === "string" ? (item as { key: string }).key : "";
+        const count = Number((item as { count?: unknown }).count);
+        if (key && Number.isInteger(count) && count > 0) counts[key] = count;
+      }
+    } else if (typeof source.vehicle === "string" && source.vehicle !== "advise") {
+      counts[source.vehicle] = 1;
+    }
+    return counts;
+  }
+
   function chooseCar(choice: string, name: string | null) {
-    const pax = typeof draft.passengers === "number" ? draft.passengers : 1;
-    const bags = typeof draft.bags === "number" ? draft.bags : null;
-    const fit = capacityProblem(choice, pax, bags);
-    if (choice !== "advise" && (fit.luggage || fit.passengers)) {
-      setMessages((prev) => [...prev, { from: "agent", text: copy.unfitCar || "This car cannot take that luggage. Please choose another." }]);
+    if (!conciergeCarStep((bookableKeys ?? []).map((item) => ({ key: item })), draft).chooseCar) return;
+    if (choice === "advise") {
+      const next: Record<string, unknown> = { ...draft, vehicle: "advise" };
+      delete next.vehicles;
+      setDraft(next);
+      sendMessage(copy.carAnyMessage, next);
       return;
     }
-    const next = { ...draft, vehicle: choice };
+    setCarCount(choice, 1, name);
+  }
+
+  function setCarCount(key: string, count: number, _name?: string | null) {
+    const step = conciergeCarStep((bookableKeys ?? []).map((item) => ({ key: item })), draft);
+    if (!step.chooseCar) return;
+    const allowed = new Set((bookableKeys ?? []).flatMap((item) => [item, normalizeVehicleKey(item) ?? item]));
+    if (!allowed.has(key) && !allowed.has(normalizeVehicleKey(key) ?? key)) return;
+    const counts = carCountsOf(draft);
+    if (count <= 0) delete counts[key];
+    else counts[key] = Math.min(5, count);
+    const vehicles = Object.entries(counts).map(([car, n]) => ({ key: car, count: n }));
+    const next: Record<string, unknown> = { ...draft, vehicles, vehicle: vehicles[0]?.key };
+    if (vehicles.length === 0) {
+      delete next.vehicle;
+      delete next.vehicles;
+    }
     setDraft(next);
-    sendMessage(name ? interpolate(copy.carMessage, { car: name }) : copy.carAnyMessage, next);
+  }
+
+  function confirmCars() {
+    const step = conciergeCarStep((bookableKeys ?? []).map((item) => ({ key: item })), draft);
+    if (!step.chooseCar) return;
+    const counts = carCountsOf(draft);
+    const vehicles = Object.entries(counts).map(([key, count]) => ({ key, count }));
+    if (vehicles.length === 0) return;
+    const allowed = new Set((bookableKeys ?? []).flatMap((item) => [item, normalizeVehicleKey(item) ?? item]));
+    if (vehicles.some((pick) => !allowed.has(pick.key) && !allowed.has(normalizeVehicleKey(pick.key) ?? pick.key))) return;
+    const next = { ...draft, vehicles, vehicle: vehicles[0].key };
+    setDraft(next);
+    const names = messages.flatMap((message) => message.fleet ?? []);
+    const line = vehicles
+      .map((pick) => `${pick.count} × ${names.find((car) => car.key === pick.key)?.name ?? pick.key}`)
+      .join(", ");
+    sendMessage(locale === "nl" ? `Ik wil graag ${line}.` : `I would like ${line}.`, next);
   }
 
   async function sendBooking() {
@@ -773,13 +910,19 @@ export function ConciergeChat({
                 )}
               </div>
 
-              {m.cars && i === lastCars && !guestsOpen && (
+              {m.cars && i === lastCars && !guestsOpen && bookableKeys !== null && bookableKeys.length > 0 && (
                 <div className="w-full min-w-0 max-w-full self-stretch">
                   <CarCarousel
-                    keys={m.cars}
+                    keys={m.cars.filter((key) => bookableKeys.includes(key) || bookableKeys.includes(normalizeVehicleKey(key) ?? key))}
                     offers={m.fleet}
                     selected={typeof draft.vehicle === "string" ? draft.vehicle : undefined}
+                    counts={carCountsOf(draft)}
                     onChoose={chooseCar}
+                    onCount={setCarCount}
+                    onConfirm={confirmCars}
+                    confirmLabel={copy.carContinue}
+                    fewerLabel={copy.carFewer}
+                    moreLabel={copy.carMore}
                     fleetDict={fleetDict}
                     locale={locale as Locale}
                     at={typeof draft.at === "string" ? draft.at : undefined}

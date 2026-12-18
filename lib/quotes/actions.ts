@@ -6,7 +6,9 @@ import { db, schema } from "@/lib/db";
 import type { QuoteRequest } from "@/lib/db/schema";
 import { linkChatToRequest, SESSION_ID } from "@/lib/concierge/store";
 import { confirmToClient, notifyNewQuote } from "@/lib/email";
-import { unknownFleetKeys } from "@/lib/fleet/catalog";
+import { keysOutsideBookable } from "@/lib/fleet/bookable";
+import { bookableVehicleKeys, trailerOffer, unknownFleetKeys } from "@/lib/fleet/catalog";
+import { hasTrailer } from "@/lib/pricing/extras";
 import { allocationFor } from "@/lib/fleet/vehicles";
 import { browserMapKey, routeMapLinks, type RouteMapLinks } from "@/lib/fleet/map";
 import { visitor } from "@/lib/request-meta";
@@ -68,7 +70,8 @@ const RATE_LIMIT = { max: 5, windowMinutes: 15 };
 
 export async function submitQuote(prev: QuoteFormState, formData: FormData): Promise<QuoteFormState> {
   // The visitor's language came in with the form; every message below is theirs to read.
-  const { forms: t } = await dictionaryFromForm(formData);
+  const dict = await dictionaryFromForm(formData);
+  const t = dict.forms;
   const values = Object.fromEntries(FIELDS.map((f) => [f, String(formData.get(f) ?? "")]));
   if (values.hearAbout === "other") {
     const detail = String(formData.get("hearAboutOther") ?? "").trim();
@@ -111,7 +114,13 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
   });
   if (parsed.success) {
     const chosen = [parsed.data.vehicle, ...(parsed.data.vehicles ?? []).map((car) => car.key)].filter((key): key is string => Boolean(key));
+    const open = await bookableVehicleKeys();
     if ((await unknownFleetKeys(chosen)).length > 0) return fail(t.checkHighlighted);
+    if (keysOutsideBookable(chosen, open).length > 0) return fail(t.checkHighlighted);
+    if (open.length === 0) return fail(t.checkHighlighted);
+    if (hasTrailer(parsed.data.extras) && !(await trailerOffer()).available) {
+      return fail(t.checkHighlighted, { extras: dict.booking.trailerComingSoon });
+    }
   }
 
   if (!parsed.success) {

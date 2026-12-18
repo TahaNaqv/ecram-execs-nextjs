@@ -15,7 +15,7 @@ const bookableBadge =
   "inline-flex cursor-pointer items-center rounded-full border border-emerald-300 bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-200/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500";
 
 function soonMapFromModels(models: ComingSoonModel[]) {
-  return Object.fromEntries(models.map((model) => [model.key, Boolean(model.expected)]));
+  return Object.fromEntries(models.map((model) => [model.key, model.bookable === false || model.expected != null]));
 }
 
 function expectedMapFromModels(models: ComingSoonModel[]) {
@@ -94,7 +94,6 @@ export function ComingSoonCard({
                     name={`expected:${model.key}`}
                     value={expected[model.key] ?? ""}
                     onChange={(event) => setExpected({ ...expected, [model.key]: event.target.value })}
-                    required
                     maxLength={max}
                     placeholder={copy.soonPlaceholder}
                     aria-label={`${copy.soonExpected}: ${model.name}`}

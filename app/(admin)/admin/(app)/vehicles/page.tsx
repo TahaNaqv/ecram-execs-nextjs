@@ -10,7 +10,7 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { FleetBaseCard } from "./base-card";
 import { VehiclesComingSoonSync } from "./vehicles-coming-soon-sync";
 import { KmRateCard } from "./km-rate-card";
-import { catalogSoonModels, comingSoon, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
+import { catalogSoonModels, comingSoon, ensureTrailerVehicle, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { admin } = await adminDictionary();
@@ -34,6 +34,7 @@ async function VehiclesContent() {
     description:
       "Manage luxury electric vehicle inventory, ILT compliance telemetry, and automated driver credential blocks.",
   };
+  await ensureTrailerVehicle();
   const [vehicles, base, usage, services, soon, kmRows] = await Promise.all([
     getAllVehicles(),
     fleetBaseSetting(),
@@ -63,7 +64,7 @@ async function VehiclesContent() {
 
       <VehiclesComingSoonSync
         initialSoon={soon}
-        initialModels={catalogSoonModels(soon)}
+        initialModels={catalogSoonModels(soon, vehicles)}
         maxExpectedLength={MAX_EXPECTED_LENGTH}
         vehicles={vehicles}
         services={services}

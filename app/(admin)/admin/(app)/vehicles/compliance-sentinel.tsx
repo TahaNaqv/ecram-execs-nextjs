@@ -668,7 +668,10 @@ function ShowcaseStage({
               {comingSoonExpected ? `${copy.soonToggle} · ${comingSoonExpected}` : copy.soonToggle}
             </span>
           ) : (
-            <AvailabilitySwitch on={vehicle.status === "available"} onClick={onToggle} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
+            <>
+              <span className="px-2 text-[11px] font-semibold text-emerald-800">{copy.soonBookable}</span>
+              <AvailabilitySwitch on={vehicle.status === "available"} onClick={onToggle} onLabel={copy.setUnavailable} offLabel={copy.setAvailable} />
+            </>
           )}
         </span>
       </div>
@@ -1110,11 +1113,13 @@ export function FleetComplianceSentinel({
                             <div className="min-w-0">
                               <p className="m-0 truncate font-medium text-zinc-950">{veh.name}</p>
                               {veh.licensePlate ? <p className="m-0 mt-0.5 font-mono text-[11px] text-zinc-500">{veh.licensePlate}</p> : null}
-                              {comingSoon ? (
-                                <p className="m-0 mt-0.5 text-[11px] font-medium text-amber-700">
-                                  {expectedWhen ? `${copy.soonToggle} · ${expectedWhen}` : copy.soonToggle}
-                                </p>
-                              ) : null}
+                              <p className={`m-0 mt-0.5 text-[11px] font-medium ${comingSoon ? "text-amber-700" : "text-emerald-700"}`}>
+                                {comingSoon
+                                  ? expectedWhen
+                                    ? `${copy.soonToggle} · ${expectedWhen}`
+                                    : copy.soonToggle
+                                  : copy.soonBookable}
+                              </p>
                             </div>
                           </div>
                         </td>
@@ -1146,14 +1151,16 @@ export function FleetComplianceSentinel({
                                 >
                                   {copy.editTitle}
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDelete(veh.id, veh.name)}
-                                  className="text-zinc-400 hover:text-rose-600 p-1 rounded transition cursor-pointer"
-                                  title={copy.deleteVehicle}
-                                >
-                                  <TrashIcon size={15} />
-                                </button>
+                                {isTrailerVehicle(veh) ? null : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(veh.id, veh.name)}
+                                    className="text-zinc-400 hover:text-rose-600 p-1 rounded transition cursor-pointer"
+                                    title={copy.deleteVehicle}
+                                  >
+                                    <TrashIcon size={15} />
+                                  </button>
+                                )}
                               </>
                             )}
                           </div>
@@ -1208,14 +1215,16 @@ export function FleetComplianceSentinel({
                               >
                                 {copy.editTitle}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(veh.id, veh.name)}
-                                className="text-zinc-400 hover:text-rose-600 p-1 rounded transition cursor-pointer"
-                                title={copy.deleteVehicle}
-                              >
-                                <TrashIcon size={15} />
-                              </button>
+                              {isTrailerVehicle(veh) ? null : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(veh.id, veh.name)}
+                                  className="text-zinc-400 hover:text-rose-600 p-1 rounded transition cursor-pointer"
+                                  title={copy.deleteVehicle}
+                                >
+                                  <TrashIcon size={15} />
+                                </button>
+                              )}
                             </>
                           )}
                         </div>

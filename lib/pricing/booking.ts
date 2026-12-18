@@ -1,3 +1,4 @@
+import { bookableVehicles, recommendBookableVehicle } from "../fleet/bookable.ts";
 import { FLEET, fitConvoy, fleetPicks, normalizeVehicleKey, suggestVehicle, type OfferedVehicle } from "../fleet/vehicles.ts";
 import type { CustomKmRates } from "./rates.ts";
 
@@ -25,25 +26,48 @@ export function customKmFromOffered(offered?: readonly OfferedVehicle[]): Custom
 export function carsToPrice(
   b: { vehicles?: unknown; vehicle?: string | null; passengers?: number | null; luggage?: number | null },
   offered?: readonly OfferedVehicle[],
+  unavailable: ReadonlySet<string> = new Set(),
 ): {
   cars: { key: string; count: number }[];
   suggested: boolean;
 } {
+  const poolOffers = offered ? bookableVehicles(offered, unavailable) : null;
+  const allowed = poolOffers
+    ? new Set(poolOffers.flatMap((offer) => [offer.key, normalizeVehicleKey(offer.key) ?? offer.key]))
+    : null;
+  const known = (key: string) => !allowed || allowed.has(key) || allowed.has(normalizeVehicleKey(key) ?? key);
+
   const picks = fleetPicks(b.vehicles);
-  if (picks.length > 0) return { cars: picks, suggested: false };
-  const one = normalizeVehicleKey(b.vehicle);
-  if (one) return { cars: [{ key: one, count: 1 }], suggested: false };
+  if (picks.length > 0) {
+    if (picks.some((pick) => !known(pick.key))) return { cars: [], suggested: false };
+    return { cars: picks, suggested: false };
+  }
+  const raw = typeof b.vehicle === "string" ? b.vehicle.trim() : "";
+  const one = raw && raw !== "advise" ? (normalizeVehicleKey(raw) ?? raw) : undefined;
+  if (one) {
+    if (!known(one)) return { cars: [], suggested: false };
+    return { cars: [{ key: one, count: 1 }], suggested: false };
+  }
   const pax = Math.max(1, b.passengers ?? 1);
-  const fleetPool =
-    offered && offered.length > 0
-      ? FLEET.filter((v) => offered.some((o) => !o.expected && (normalizeVehicleKey(o.key) ?? o.key) === v.key)).map((v) => {
-          const live = offered.find((o) => (normalizeVehicleKey(o.key) ?? o.key) === v.key);
-          return live?.seats != null && v.specs
-            ? { ...v, name: live.name || v.name, specs: { ...v.specs, passengers: live.seats } }
-            : v;
-        })
-      : FLEET;
-  const pool = fleetPool.length > 0 ? fleetPool : FLEET;
+  // An offered list, including an empty one, is the fleet. Never fall back to the printed catalogue.
+  if (poolOffers) {
+    if (poolOffers.length === 0) return { cars: [], suggested: true };
+    const fleetPool = FLEET.filter((vehicle) =>
+      poolOffers.some((offer) => (normalizeVehicleKey(offer.key) ?? offer.key) === vehicle.key),
+    ).map((vehicle) => {
+      const live = poolOffers.find((offer) => (normalizeVehicleKey(offer.key) ?? offer.key) === vehicle.key);
+      return live?.seats != null && vehicle.specs
+        ? { ...vehicle, name: live.name || vehicle.name, specs: { ...vehicle.specs, passengers: live.seats } }
+        : vehicle;
+    });
+    const convoy = fleetPool.length > 0 ? fitConvoy(fleetPool, pax) : undefined;
+    if (convoy) return { cars: convoy, suggested: true };
+    const printed = fleetPool.length > 0 ? suggestVehicle(fleetPool, { pax, bags: b.luggage ?? 0 }) : undefined;
+    if (printed) return { cars: [{ key: printed.key, count: 1 }], suggested: true };
+    const suggested = recommendBookableVehicle(poolOffers, { pax, bags: b.luggage ?? 0 });
+    return { cars: suggested ? [{ key: suggested.key, count: 1 }] : [], suggested: true };
+  }
+  const pool = FLEET;
   const convoy = fitConvoy(pool, pax);
   if (convoy) return { cars: convoy, suggested: true };
   const car = suggestVehicle(pool, { pax, bags: b.luggage ?? 0 });

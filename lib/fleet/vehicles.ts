@@ -78,7 +78,14 @@ export type OfferedVehicle = {
   publicRatePerKm?: number | null;
   /** Shown but not bookable yet: when it is expected ("Q2 2027"), as the team set it (lib/fleet/catalog.ts comingSoon) */
   expected?: string | null;
+  /** True when the team marked this model coming soon. The quarter may still be empty. */
+  soon?: boolean;
 };
+
+/** Coming soon when the team set the flag, even if the quarter has not been entered yet. */
+export function offerIsSoon(offer: { soon?: boolean; expected?: string | null }): boolean {
+  return Boolean(offer.soon) || offer.expected != null;
+}
 
 export type FleetVehicle = {
   key: string;

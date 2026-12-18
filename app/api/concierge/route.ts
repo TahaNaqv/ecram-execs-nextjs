@@ -1042,7 +1042,7 @@
 
 //     let skippedExtrasStep = false;
 //     if (isExtrasSkip(message) && incoming.extras === undefined && journeyDraft(incoming)) {
-//       const peek = assess(incoming, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours);
+//       const peek = assess(incoming, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
 //       if (peek.missing.length === 1 && peek.missing[0] === "extras") {
 //         incoming = { ...incoming, extras: [] };
 //         skippedExtrasStep = true;
@@ -1098,7 +1098,7 @@
 //     const apiKey = process.env.ANTHROPIC_API_KEY;
 
 //     const cardFor = async (draft: Draft) => {
-//       const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours);
+//       const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
 //       const pricedQuote = assessed.ready
 //         ? await quoteDraft(draft, dict.booking, dict.addOns, locale).catch(() => null)
 //         : null;
@@ -1418,7 +1418,7 @@
 //     const state = (currentPicker = locationPicker) => {
 //       const bookingOpen = journeyDraft(draft);
 //       const hasBookingContext = bookingOpen || BOOKING_INTENT.test(message) || asksAddOns || asksCars;
-//       const assessed = bookingOpen ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours) : null;
+//       const assessed = bookingOpen ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers) : null;
 //       const currentStep = stepForDraft(draft, Boolean(assessed?.ready));
 //       const needsBookingExtras = Boolean(hasBookingContext && assessed && !assessed.ready && assessed.missing.includes("extras"));
 //       const showExtrasInfo = asksAddOns && !needsBookingExtras && draft.extras === undefined && !isExtrasSkip(message);
@@ -1467,7 +1467,7 @@
 //     };
 
 //     const priced = async (currentPicker = locationPicker) => {
-//       const assessed = journeyDraft(draft) ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours) : null;
+//       const assessed = journeyDraft(draft) ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers) : null;
 //       quote = assessed?.ready
 //         ? await quoteDraft(draft, dict.booking, dict.addOns, locale).catch(() => null)
 //         : null;
@@ -1565,7 +1565,7 @@
 //           ...shown,
 //           ...extrasPayload,
 //           ...(outCars && outCars.length > 0 ? { cars: outCars } : {}),
-//           ...(rec && outCars && outCars.length > 0 && !draft.vehicle ? { recommendedCar: rec } : {}),
+//           ...(rec && outCars && outCars.length > 0 && !draftHasCars(draft) ? { recommendedCar: rec } : {}),
 //         },
 //         {
 //           fallback: true,
@@ -1719,7 +1719,7 @@
 //           delete draft.name;
 //         }
 
-//         const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours);
+//         const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
 
 //         results.push({
 //           type: "tool_result" as const,
@@ -1804,7 +1804,7 @@
 
 //     const outCars = cars && cars.length > 0 ? cars : "cars" in shown && Array.isArray(shown.cars) ? shown.cars : undefined;
 //     const rec =
-//       outCars && outCars.length > 0 && !draft.vehicle ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
+//       outCars && outCars.length > 0 && !draftHasCars(draft) ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
 
 //     return finish(
 //       {
@@ -1870,7 +1870,16 @@ import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates
 import { hourlyDurations } from "@/lib/quotes/constants";
 import { applyContactTurn, isValidEmail } from "@/lib/concierge/contact";
 import { bookingByChat, siteGuide } from "@/lib/concierge/guide";
-import { bookableFleet, comingSoon, liveRateOverrides } from "@/lib/fleet/catalog";
+import { bookableFleet, liveRateOverrides } from "@/lib/fleet/catalog";
+import {
+  bookableVehicles,
+  clearVehicleSelection,
+  draftVehiclePicks,
+  parseVehicleRequest,
+  recommendBookableVehicle,
+  unbookableVehicleIds,
+  withVehiclePicks,
+} from "@/lib/fleet/bookable";
 import { fuzzyBookingIntent } from "@/lib/concierge/intent";
 import { bestMatch } from "@/lib/concierge/match";
 import { recordTurn, SESSION_ID } from "@/lib/concierge/store";
@@ -2205,8 +2214,8 @@ function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
   }
 
   const partyMissing = draft.passengers == null || draft.bags == null || draft.small == null;
-  const beforeCar = !draft.vehicle && partyMissing;
-  const luggageStillOpen = Boolean(draft.vehicle) && (draft.passengers == null || draft.bags == null);
+  const beforeCar = !draftHasCars(draft) && partyMissing;
+  const luggageStillOpen = draftHasCars(draft) && (draft.passengers == null || draft.bags == null);
   if (beforeCar || luggageStillOpen) {
     return {
       step: "journey",
@@ -2215,7 +2224,7 @@ function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
     };
   }
 
-  if (!draft.vehicle) {
+  if (!draftHasCars(draft)) {
     if (ctx.hasCars !== true) {
       return {
         step: "car",
@@ -2228,12 +2237,12 @@ function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
       cars: true,
       text: ctx.recName
         ? t(
-            `Here are our vehicles. For your party and luggage we recommend the ${ctx.recName}. Choose a car below, or let us choose the best fit.`,
-            `Hier zijn onze auto's. Voor uw gezelschap en bagage bevelen wij de ${ctx.recName} aan. Kies hieronder een auto, of laat ons de beste keuze maken.`,
+            `Here are our vehicles. For your party and luggage we recommend the ${ctx.recName}. Choose one or more cars below, or let us choose the best fit.`,
+            `Hier zijn onze auto's. Voor uw gezelschap en bagage bevelen wij de ${ctx.recName} aan. Kies hieronder een of meer auto's, of laat ons de beste keuze maken.`,
           )
         : t(
-            "Here are our vehicles. Choose a car below, or let us choose the best fit.",
-            "Hier zijn onze auto's. Kies hieronder een auto, of laat ons de beste keuze maken.",
+            "Here are our vehicles. Choose one or more cars below, or let us choose the best fit.",
+            "Hier zijn onze auto's. Kies hieronder een of meer auto's, of laat ons de beste keuze maken.",
           ),
     };
   }
@@ -2427,6 +2436,10 @@ function firstNameOf(draft: Draft): string {
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : "";
 }
 
+function draftHasCars(draft: Draft): boolean {
+  return draft.vehicle === "advise" || draftVehiclePicks(draft).length > 0;
+}
+
 function stepForDraft(draft: Draft, assessedReady: boolean): BookingStepName {
   if (assessedReady) return "review";
   if (!journeyDraft(draft)) return "journey";
@@ -2437,7 +2450,7 @@ function stepForDraft(draft: Draft, assessedReady: boolean): BookingStepName {
     draft.bags != null;
 
   if (!hasJourneyBasics) return "journey";
-  if (!draft.vehicle) return "car";
+  if (!draftHasCars(draft)) return "car";
   if (draft.extras === undefined) return "extras";
   if (!draft.purpose || !draft.name || !draft.email || !draft.phone) return "details";
   if (draft.purpose === "business") {
@@ -2457,43 +2470,22 @@ function singleRecommendedCarUnsafe(
   const bags = typeof draft.bags === "number" && draft.bags >= 0 ? draft.bags : 0;
   const small = typeof draft.small === "number" && draft.small >= 0 ? draft.small : 0;
 
-  const catalogue =
-    offers && offers.length > 0
-      ? offers
-      : FLEET.map((v) => ({
-          key: v.key,
-          name: v.name,
-          seats: v.specs?.passengers,
-          bags: bagCapacity(v),
-          images: v.images,
-        }));
-  const availableOffers = catalogue.filter((v) => {
-    const normalized = normalizeVehicleKey(v.key) ?? v.key;
-    return !unavailable.has(v.key) && !unavailable.has(normalized);
-  });
-  // Never recommend a hardcoded fallback when every car is unavailable.
+  const availableOffers = bookableVehicles(offers ?? [], unavailable);
   if (availableOffers.length === 0) return null;
 
-  const suggested = recommendBookingVehicle(
-    availableOffers.map((offer) => ({ key: offer.key, seats: offer.seats })),
-    {
-      pax,
-      bags,
-      small,
-      mode: draft.mode === "hourly" ? "hourly" : draft.mode === "oneway" ? "oneway" : undefined,
-      hours: typeof draft.hours === "number" && draft.hours > 0 ? draft.hours : undefined,
-    },
-  );
-  const key = suggested ? (normalizeVehicleKey(suggested.key) ?? suggested.key) : null;
+  const suggested = recommendBookableVehicle(availableOffers, { pax, bags });
+  const key = suggested?.key ?? null;
   if (!key) return null;
 
   const party = guestsText(dict.booking, pax);
   const luggage = luggageLine(dict.booking, bags, small);
+  const named = availableOffers.find((offer) => offer.key === key);
   return {
     key,
-    name: vehicleByKey(key)?.name ?? suggested?.name ?? key,
+    name: named?.name ?? vehicleByKey(key)?.name ?? key,
     badge: dict.booking.recommendedTitle,
     reason: interpolate(dict.booking.recommendedBasis, { party, bags: luggage }),
+    recommendedVehicleIds: suggested?.recommendedVehicleIds ?? [],
   };
 }
 
@@ -2630,7 +2622,7 @@ function carsForDraftUnsafe(
 ): string[] {
   const blocked = opts.browse ? (opts.switchedOff ?? unavailable) : unavailable;
   // An explicit live list — even an empty one — is the fleet. Do not fall back to the printed catalogue.
-  const source = opts.liveKeys ? opts.liveKeys : FLEET.map((vehicle) => vehicle.key);
+  const source = opts.liveKeys ?? [];
   // Every car still on offer is shown. Party size only chooses the recommended badge, as on the booking form.
   return source.filter((key) => {
     const normalized = normalizeVehicleKey(key) ?? key;
@@ -2647,7 +2639,7 @@ function carsForDraft(
     return carsForDraftUnsafe(draft, unavailable, opts);
   } catch (err) {
     console.error("carsForDraft failed:", err instanceof Error ? err.stack ?? err.message : err);
-    const source = opts.liveKeys ? opts.liveKeys : FLEET.map((v) => v.key);
+    const source = opts.liveKeys ?? [];
     return source.filter((key) => !unavailable.has(key) && !unavailable.has(normalizeVehicleKey(key) ?? key));
   }
 }
@@ -2662,16 +2654,7 @@ function singleRecommendedCar(
     return singleRecommendedCarUnsafe(draft, unavailable, dict, offers);
   } catch (err) {
     console.error("singleRecommendedCar failed:", err instanceof Error ? err.stack ?? err.message : err);
-    if (offers) return null;
-    try {
-      const pax = typeof draft.passengers === "number" && draft.passengers > 0 ? draft.passengers : 1;
-      const open = FLEET.filter((v) => !unavailable.has(v.key));
-      if (open.length === 0) return null;
-      const pick = open.find((v) => (v.specs?.passengers ?? 99) >= pax) ?? open[0];
-      return pick ? { key: pick.key, name: pick.name, badge: "Recommended", reason: "" } : null;
-    } catch {
-      return null;
-    }
+    return null;
   }
 }
 
@@ -2679,10 +2662,9 @@ const CAR_MENU_REPLY =
   /\b(recommend(?:ed)?|choose a car below|let us choose the best fit|kies hieronder een auto|bevelen wij|beste keuze|here are our vehicles|hier zijn onze auto)\b/i;
 
 function noVehiclesReply(locale: string): string {
-  const phone = siteConfig.contact.phone;
   return locale === "nl"
-    ? `Er zijn momenteel geen auto's beschikbaar voor een boeking. Neem contact op met ons reserveringsteam via WhatsApp of bel ${phone} voor hulp.`
-    : `No vehicles are currently available for booking. Please contact our reservations team on WhatsApp or call ${phone} for assistance.`;
+    ? "Alle voertuigen zijn momenteel Binnenkort beschikbaar."
+    : "All vehicles are currently Coming Soon.";
 }
 
 function carsBrowseReply(locale: string, recName: string | null, keys: string[]): string {
@@ -3001,16 +2983,14 @@ export async function POST(req: Request) {
       closeProtectionRateOverrides().catch(() => ({})),
       bookableFleet().catch(() => []),
     ]);
-    const liveOffers: LiveCar[] = liveFleet
-      .filter((offer) => offer.key && !offer.expected)
-      .map((offer) => ({
-        key: offer.key,
-        name: offer.name,
-        seats: offer.seats,
-        bags: offer.bags,
-        images: offer.images,
-        rates: offer.rates,
-      }));
+    const liveOffers: LiveCar[] = bookableVehicles(liveFleet, unavailable).map((offer) => ({
+      key: offer.key,
+      name: offer.name,
+      seats: offer.seats,
+      bags: offer.bags,
+      images: offer.images,
+      rates: offer.rates,
+    }));
     const liveKeys = liveOffers.map((offer) => offer.key);
 
     const leadMinutes = leadMinutesFrom(rules);
@@ -3042,6 +3022,7 @@ export async function POST(req: Request) {
     const wantsWhatsapp = /whatsapp|speak to a human|talk to human|call me|mens spreken|medewerker/i.test(message);
 
     const startDraft = cleanDraft(body?.draft);
+    const requestedBad = unbookableVehicleIds(startDraft, liveOffers);
     let withParty: Draft = startDraft;
     try {
       withParty = absorbParty(startDraft, message, previousAssistant);
@@ -3053,7 +3034,7 @@ export async function POST(req: Request) {
 
     let skippedExtrasStep = false;
     if (isExtrasSkip(message) && incoming.extras === undefined && journeyDraft(incoming)) {
-      const peek = assess(incoming, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours);
+      const peek = assess(incoming, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
       if (peek.missing.length === 1 && peek.missing[0] === "extras") {
         incoming = { ...incoming, extras: [] };
         skippedExtrasStep = true;
@@ -3066,6 +3047,29 @@ export async function POST(req: Request) {
     incoming = recoverContact(incoming, conversationHistory);
     incoming = recoverJourney(incoming, conversationHistory, minHours);
     incoming = recoverClock(incoming, conversationHistory);
+    const spokenCars = parseVehicleRequest(message, liveOffers);
+    const choosingCars = /\b(like|want|book|take|choose|need|reserve|prefer|wil|graag|kies|neem)\b/i.test(message) || spokenCars.picks.length > 1;
+    if (choosingCars && spokenCars.picks.length > 0 && spokenCars.unavailable.length === 0) {
+      incoming = withVehiclePicks(incoming, spokenCars.picks);
+    }
+    if (liveOffers.length === 0 || unbookableVehicleIds(incoming, liveOffers).length > 0) {
+      incoming = clearVehicleSelection(incoming) as Draft;
+    }
+    if (requestedBad.length > 0 || (choosingCars && spokenCars.unavailable.length > 0)) {
+      const cleared = clearVehicleSelection(incoming) as Draft;
+      return NextResponse.json(
+        {
+          error: "Vehicle is not bookable",
+          reply: liveOffers.length === 0 ? noVehiclesReply(locale) : "That vehicle is not available to book. Please choose a car that is on offer.",
+          draft: cleared,
+          cars: liveKeys.length > 0 ? liveKeys : undefined,
+          fleetClosed: liveOffers.length === 0,
+          recommendedVehicleIds: [],
+          handoff: liveOffers.length === 0,
+        },
+        { status: 422 },
+      );
+    }
     const keptServiceMode = incoming.mode;
 
     const wantsToBook =
@@ -3079,6 +3083,7 @@ export async function POST(req: Request) {
       meta: ConciergeMessageMeta = {},
       draftNow: Draft = incoming,
     ) => {
+      if (liveOffers.length === 0) draftNow = clearVehicleSelection(draftNow) as Draft;
       if (contactPreface) {
         payload = { ...payload, reply: `${contactPreface} ${payload.reply}`.replace(/[ \t]+/g, " ").trim() };
         contactPreface = null;
@@ -3101,6 +3106,20 @@ export async function POST(req: Request) {
         }
       }
 
+      if (liveOffers.length === 0) {
+        payload = {
+          ...payload,
+          draft: clearVehicleSelection((payload.draft && typeof payload.draft === "object" ? payload.draft : draftNow) as Record<string, unknown>),
+          fleetClosed: true,
+          recommendedVehicleIds: [],
+          reply: CAR_MENU_REPLY.test(String(payload.reply ?? "")) || payload.step === "car" ? noVehiclesReply(locale) : payload.reply,
+        };
+        delete payload.cars;
+        delete payload.recommendedCar;
+        delete payload.quote;
+        delete payload.form;
+        payload.ready = false;
+      }
       const offeredCars = Array.isArray(payload.cars)
         ? payload.cars.filter((key): key is string => typeof key === "string" && key.length > 0)
         : [];
@@ -3125,7 +3144,7 @@ export async function POST(req: Request) {
     const apiKey = process.env.ANTHROPIC_API_KEY;
 
     const cardFor = async (draft: Draft) => {
-      const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours);
+      const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
       const pricedQuote = assessed.ready
         ? await quoteDraft(draft, dict.booking, dict.addOns, locale).catch(() => null)
         : null;
@@ -3647,8 +3666,9 @@ export async function POST(req: Request) {
 
     const openLiveKeys = carsForDraft({}, unavailable, { liveKeys });
     const faqKnowledgeBase = faqs.map(([q, a]) => `Q: ${q}\nA: ${a}`).join("\n\n");
-    const soon = await comingSoon().catch(() => ({}));
-    const notYet = Object.entries(soon).map(([key, when]) => `${vehicleByKey(key)?.name ?? key} (expected ${when})`);
+    const notYet = liveFleet
+      .filter((offer) => offer.soon || offer.expected != null)
+      .map((offer) => `${offer.name} (expected ${offer.expected || "soon"})`);
     const liveRateCardText = await publicRateCard(locale, minHours, rateOverrides);
 
     const systemPrompt = `
@@ -3758,7 +3778,7 @@ ${faqKnowledgeBase}
     const state = (currentPicker = locationPicker) => {
       const bookingOpen = journeyDraft(draft);
       const hasBookingContext = bookingOpen || BOOKING_INTENT.test(message) || asksAddOns || asksCars;
-      const assessed = bookingOpen ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours) : null;
+      const assessed = bookingOpen ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers) : null;
       const currentStep = stepForDraft(draft, Boolean(assessed?.ready));
       const needsBookingExtras = Boolean(hasBookingContext && assessed && !assessed.ready && assessed.missing.includes("extras"));
       const showExtrasInfo = asksAddOns && !needsBookingExtras && draft.extras === undefined && !isExtrasSkip(message);
@@ -3766,7 +3786,7 @@ ${faqKnowledgeBase}
       const effectiveCars = luggageReady
         ? cars && cars.length > 0
           ? cars
-          : asksCars && !draft.vehicle
+          : asksCars && !draftHasCars(draft)
             ? carsForDraft(draft, unavailable, { liveKeys })
             : undefined
         : undefined;
@@ -3808,7 +3828,7 @@ ${faqKnowledgeBase}
     };
 
     const priced = async (currentPicker = locationPicker) => {
-      const assessed = journeyDraft(draft) ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours) : null;
+      const assessed = journeyDraft(draft) ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers) : null;
       quote = assessed?.ready
         ? await quoteDraft(draft, dict.booking, dict.addOns, locale).catch(() => null)
         : null;
@@ -3956,7 +3976,7 @@ ${faqKnowledgeBase}
           ...shown,
           ...extrasPayload,
           ...(outCars && outCars.length > 0 ? { cars: outCars } : {}),
-          ...(rec && outCars && outCars.length > 0 && !draft.vehicle ? { recommendedCar: rec } : {}),
+          ...(rec && outCars && outCars.length > 0 && !draftHasCars(draft) ? { recommendedCar: rec } : {}),
           ...protectionPayload(flowOut?.turn),
         },
         {
@@ -4111,7 +4131,7 @@ ${faqKnowledgeBase}
           delete draft.name;
         }
 
-        const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours);
+        const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
 
         results.push({
           type: "tool_result" as const,
@@ -4203,7 +4223,7 @@ ${faqKnowledgeBase}
 
     const outCars = cars && cars.length > 0 ? cars : "cars" in shown && Array.isArray(shown.cars) ? shown.cars : undefined;
     const rec =
-      outCars && outCars.length > 0 && !draft.vehicle ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
+      outCars && outCars.length > 0 && !draftHasCars(draft) ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
 
     return finish(
       {

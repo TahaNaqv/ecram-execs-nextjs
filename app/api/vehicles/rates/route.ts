@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { db } from "@/lib/db";
 import { vehicles } from "@/lib/db/schema";
-import { bookableFleet, comingSoon, liveRateOverrides } from "@/lib/fleet/catalog";
+import { bookableFleet, comingSoon, liveRateOverrides, trailerOffer } from "@/lib/fleet/catalog";
 import { switchedOffKeys } from "@/lib/fleet/vehicles";
 
 /**
@@ -12,12 +12,13 @@ import { switchedOffKeys } from "@/lib/fleet/vehicles";
  */
 export async function GET() {
   try {
-    const [fleet, soon, rateOverrides, closeProtectionRates, statusRows] = await Promise.all([
+    const [fleet, soon, rateOverrides, closeProtectionRates, statusRows, trailer] = await Promise.all([
       bookableFleet(),
       comingSoon(),
       liveRateOverrides(),
       closeProtectionRateOverrides(),
       db.select({ id: vehicles.id, modelKey: vehicles.modelKey, status: vehicles.status }).from(vehicles),
+      trailerOffer(),
     ]);
     return NextResponse.json(
       {
@@ -26,6 +27,7 @@ export async function GET() {
         rateOverrides,
         closeProtectionRates,
         unavailable: switchedOffKeys(statusRows),
+        trailer,
       },
       { headers: { "Cache-Control": "private, no-cache, no-store, must-revalidate" } },
     );

@@ -5,10 +5,9 @@ import { bookingEuros } from "@/lib/admin/queries";
 import { bookingTotalEuros, defaultExtraKmRate, defaultKmPerHour, RATE_OVERRIDES_KEY, type RateOverrides } from "@/lib/pricing/rates";
 import { requireAdmin } from "@/lib/auth/session";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
-import { displayVehicleName, FLEET, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
+import { readRegisteredVehicles } from "@/lib/fleet/repository";
+import { displayVehicleName, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
 import { db, schema } from "@/lib/db";
-import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
-
 const { vehicles: v, quoteRequests: q, drivers: d, requestEvents: ev, adminUsers, corporateContacts: c } = schema;
 
 // --- Dispatch ---
@@ -269,96 +268,8 @@ function asCalendarDate(value: string | Date | null): string | null {
 
 export const getAllVehicles = cache(async (): Promise<VehicleRow[]> => {
   await requireAdmin();
-  const readVehicles = async () => {
-    try {
-      return await db
-        .select({
-          id: v.id,
-          name: v.name,
-          vin: v.vin,
-          licensePlate: v.licensePlate,
-          color: v.color,
-          evRangeKm: v.evRangeKm,
-          batterySoC: v.batterySoC,
-          status: v.status,
-          apkExpiry: v.apkExpiry,
-          insuranceExpiry: v.insuranceExpiry,
-          iltPermitStatus: v.iltPermitStatus,
-          images: v.images,
-          seats: v.seats,
-          luggage: v.luggage,
-          rateWeekday: v.rateWeekday,
-          rateSaturday: v.rateSaturday,
-          rateSunday: v.rateSunday,
-          includedKmPerHour: v.includedKmPerHour,
-          corporateRatePerKm: v.corporateRatePerKm,
-          publicRatePerKm: v.publicRatePerKm,
-          electricRange: v.electricRange,
-          minBookingHours: v.minBookingHours,
-          maxBookingHours: v.maxBookingHours,
-          luxuryFeatures: v.luxuryFeatures,
-          luggageDescription: v.luggageDescription,
-          amenities: v.amenities,
-          modelKey: v.modelKey,
-          updatedAt: v.updatedAt,
-        })
-        .from(v)
-        .orderBy(asc(v.name));
-    } catch (error) {
-      if (!isMissingColumnError(error)) throw error;
-      const legacy = {
-        id: v.id,
-        name: v.name,
-        vin: v.vin,
-        licensePlate: v.licensePlate,
-        color: v.color,
-        evRangeKm: v.evRangeKm,
-        batterySoC: v.batterySoC,
-        status: v.status,
-        apkExpiry: v.apkExpiry,
-        insuranceExpiry: v.insuranceExpiry,
-        iltPermitStatus: v.iltPermitStatus,
-        images: v.images,
-        seats: v.seats,
-        luggage: v.luggage,
-        rateWeekday: v.rateWeekday,
-        rateSaturday: v.rateSaturday,
-        rateSunday: v.rateSunday,
-        modelKey: v.modelKey,
-        updatedAt: v.updatedAt,
-      };
-      const blankKm = { includedKmPerHour: null, corporateRatePerKm: null, publicRatePerKm: null };
-      const blankModal = {
-        electricRange: null as string | null,
-        minBookingHours: null as number | null,
-        maxBookingHours: null as number | null,
-        luxuryFeatures: null as string | null,
-        luggageDescription: null as string | null,
-      };
-      try {
-        const base = await db
-          .select({
-            ...legacy,
-            electricRange: v.electricRange,
-            minBookingHours: v.minBookingHours,
-            maxBookingHours: v.maxBookingHours,
-            luxuryFeatures: v.luxuryFeatures,
-            luggageDescription: v.luggageDescription,
-            amenities: v.amenities,
-          })
-          .from(v)
-          .orderBy(asc(v.name));
-        return base.map((row) => ({ ...row, ...blankKm, amenities: row.amenities ?? [] }));
-      } catch (inner) {
-        if (!isMissingColumnError(inner)) throw inner;
-        const base = await db.select(legacy).from(v).orderBy(asc(v.name));
-        return base.map((row) => ({ ...row, ...blankKm, ...blankModal, amenities: [] as string[] }));
-      }
-    }
-  };
-
   const [rows, settingRows] = await Promise.all([
-    readVehicles(),
+    readRegisteredVehicles(),
     db
       .select({ value: schema.appSettings.value })
       .from(schema.appSettings)
@@ -421,54 +332,25 @@ export async function getKmRateCardRows(): Promise<KmRateCardRow[]> {
     if (!firstUnitByKey.has(key)) firstUnitByKey.set(key, unit);
   }
 
-  const rows: KmRateCardRow[] = FLEET.map((car) => {
-    const unit = firstUnitByKey.get(car.key);
-    const ov = overrides[car.key];
-    return {
-      key: car.key,
-      name: unit?.name || car.name,
-      isTrailer: false,
-      includedKmPerHour: unit?.includedKmPerHour ?? ov?.includedKmPerHour ?? null,
-      corporateRatePerKm: unit?.corporateRatePerKm ?? ov?.corporateRatePerKm ?? null,
-      publicRatePerKm: unit?.publicRatePerKm ?? ov?.publicRatePerKm ?? null,
-      defaultIncludedKmPerHour: defaultKmPerHour(car.key),
-      defaultCorporateRatePerKm: defaultExtraKmRate("corporate", car.key),
-      defaultPublicRatePerKm: defaultExtraKmRate("public", car.key),
-    };
-  });
-
-  for (const unit of vehicleRows) {
-    if (normalizeVehicleKey(unit.modelKey ?? unit.id)) continue;
-    if (isTrailerVehicle(unit)) continue;
-    const ov = overrides[unit.id];
+  const rows: KmRateCardRow[] = [];
+  for (const [key, unit] of firstUnitByKey) {
+    const trailer = key === "trailer";
+    const ov = overrides[key] ?? (trailer && isTrailerKey("luggage_trailer") ? overrides.luggage_trailer : undefined);
+    const known = Boolean(normalizeVehicleKey(unit.modelKey ?? unit.id));
     rows.push({
-      key: unit.id,
+      key,
       name: unit.name,
-      isTrailer: false,
-      isCustom: true,
-      includedKmPerHour: unit.includedKmPerHour ?? ov?.includedKmPerHour ?? null,
+      isTrailer: trailer,
+      isCustom: !trailer && !known,
+      includedKmPerHour: trailer ? null : (unit.includedKmPerHour ?? ov?.includedKmPerHour ?? null),
       corporateRatePerKm: unit.corporateRatePerKm ?? ov?.corporateRatePerKm ?? null,
       publicRatePerKm: unit.publicRatePerKm ?? ov?.publicRatePerKm ?? null,
-      defaultIncludedKmPerHour: 40,
-      defaultCorporateRatePerKm: defaultExtraKmRate("corporate"),
-      defaultPublicRatePerKm: defaultExtraKmRate("public"),
+      defaultIncludedKmPerHour: trailer ? null : known ? defaultKmPerHour(key) : 40,
+      defaultCorporateRatePerKm: trailer ? null : defaultExtraKmRate("corporate", known ? key : undefined),
+      defaultPublicRatePerKm: trailer ? null : defaultExtraKmRate("public", known ? key : undefined),
     });
   }
-
-  const trailerUnit = firstUnitByKey.get("trailer");
-  const trailerOv = overrides.trailer ?? (isTrailerKey("luggage_trailer") ? overrides.luggage_trailer : undefined);
-  rows.push({
-    key: "trailer",
-    name: trailerUnit?.name || "Luggage Trailer",
-    isTrailer: true,
-    includedKmPerHour: null,
-    corporateRatePerKm: trailerUnit?.corporateRatePerKm ?? trailerOv?.corporateRatePerKm ?? null,
-    publicRatePerKm: trailerUnit?.publicRatePerKm ?? trailerOv?.publicRatePerKm ?? null,
-    defaultIncludedKmPerHour: null,
-    defaultCorporateRatePerKm: null,
-    defaultPublicRatePerKm: null,
-  });
-
+  rows.sort((a, b) => Number(a.isTrailer) - Number(b.isTrailer) || a.name.localeCompare(b.name));
   return rows;
 }
 

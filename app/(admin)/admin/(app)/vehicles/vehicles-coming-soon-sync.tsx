@@ -48,7 +48,7 @@ export function VehiclesComingSoonSync({
 
   const models: ComingSoonModel[] = initialModels.map((model) => ({
     ...model,
-    expected: soon[model.key] ?? null,
+    expected: model.key in soon ? soon[model.key] : null,
     bookable: !(model.key in soon),
   }));
 
