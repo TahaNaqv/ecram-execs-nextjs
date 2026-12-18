@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Summary } from "@/lib/concierge/booking";
 import { bookableVehicles, clearVehicleSelection, conciergeCarStep } from "@/lib/fleet/bookable";
 import { normalizeVehicleKey, type OfferedVehicle } from "@/lib/fleet/vehicles";
@@ -264,6 +264,69 @@ const forgetChat = () => {
   }
 };
 
+type SavedChat = {
+  messages: Message[];
+  draft?: Record<string, unknown>;
+  ready?: ReadyBooking;
+  quote?: ChatQuote;
+};
+
+let savedChatCache: { raw: string | null; value: SavedChat | null } | undefined;
+
+function subscribeChat() {
+  return () => {};
+}
+
+function readSavedChat(): SavedChat | null {
+  let raw: string | null = null;
+  try {
+    raw = sessionStorage.getItem(CHAT_KEY);
+  } catch {
+    raw = null;
+  }
+  if (savedChatCache && savedChatCache.raw === raw) return savedChatCache.value;
+  let value: SavedChat | null = null;
+  if (raw) {
+    try {
+      const saved = JSON.parse(raw) as { messages?: unknown; at?: unknown; draft?: unknown; ready?: { summary?: unknown; form?: unknown }; quote?: unknown };
+      if (saved && Array.isArray(saved.messages) && saved.messages.length > 0 && Date.now() - Number(saved.at) < KEEP_MS) {
+        const restored = saved.messages
+          .filter((m): m is Message => !!m && typeof m === "object" && ((m as Message).from === "guest" || (m as Message).from === "agent") && typeof (m as Message).text === "string")
+          .slice(-KEEP_MESSAGES);
+        if (restored.length > 0) {
+          value = {
+            messages: restored,
+            draft: saved.draft && typeof saved.draft === "object" ? (saved.draft as Record<string, unknown>) : undefined,
+            ready: saved.ready?.summary && Array.isArray(saved.ready.form) ? (saved.ready as ReadyBooking) : undefined,
+            quote: saved.ready?.summary && Array.isArray(saved.ready.form) && isQuote(saved.quote) ? saved.quote : undefined,
+          };
+        }
+      }
+    } catch {
+      try {
+        sessionStorage.removeItem(CHAT_KEY);
+      } catch {
+        /* ignore */
+      }
+      raw = null;
+    }
+  }
+  savedChatCache = { raw, value };
+  return value;
+}
+
+function serverSavedChat(): SavedChat | null {
+  return null;
+}
+
+function clientReady() {
+  return true;
+}
+
+function serverReady() {
+  return false;
+}
+
 const WHATSAPP_NUMBER = process.env.NEXT_PUBLIC_WHATSAPP_NUMBER || "31627133700";
 
 function WhatsAppIcon({ className = "size-4" }: { className?: string }) {
@@ -316,7 +379,18 @@ export function ConciergeChat({
   const [quote, setQuote] = useState<ChatQuote | null>(null);
   const [sending, setSending] = useState(false);
   const [revising, setRevising] = useState(false);
+  const client = useSyncExternalStore(subscribeChat, clientReady, serverReady);
+  const savedChat = useSyncExternalStore(subscribeChat, readSavedChat, serverSavedChat);
   const [loaded, setLoaded] = useState(false);
+  if (client && !loaded) {
+    setLoaded(true);
+    if (savedChat) {
+      setMessages(savedChat.messages);
+      if (savedChat.draft) setDraft(savedChat.draft);
+      if (savedChat.ready) setReady(savedChat.ready);
+      if (savedChat.quote) setQuote(savedChat.quote);
+    }
+  }
   /** Null until the live fleet has been read. The car picker stays hidden until then. */
   const [bookableKeys, setBookableKeys] = useState<string[] | null>(null);
   const paused = useRef(false);
@@ -330,43 +404,6 @@ export function ConciergeChat({
     { label: copy.chipFleet || "Executive Fleet", query: "Which luxury vehicles are in your electric fleet?" },
     { label: copy.chipCorporate || "Corporate Accounts", query: "How do corporate partner accounts work?" },
   ];
-
-  useEffect(() => {
-    try {
-      const raw = sessionStorage.getItem(CHAT_KEY);
-      if (!raw) {
-        setLoaded(true);
-        return;
-      }
-      let saved: { messages?: unknown; at?: unknown; draft?: unknown; ready?: { summary?: unknown; form?: unknown }; quote?: unknown } | null;
-      try {
-        saved = JSON.parse(raw);
-      } catch {
-        sessionStorage.removeItem(CHAT_KEY);
-        setLoaded(true);
-        return;
-      }
-      if (saved && Array.isArray(saved.messages) && saved.messages.length > 0 && Date.now() - Number(saved.at) < KEEP_MS) {
-        const restored = (saved.messages as unknown[])
-          .filter((m): m is Message => !!m && typeof m === "object" && ((m as Message).from === "guest" || (m as Message).from === "agent") && typeof (m as Message).text === "string")
-          .slice(-KEEP_MESSAGES);
-        if (restored.length > 0) {
-          // eslint-disable-next-line react-hooks/set-state-in-effect -- the browser's storage is an outside system, read once after the first draw
-          setMessages(restored);
-          if (saved.draft && typeof saved.draft === "object") setDraft(saved.draft as never);
-          if (saved.ready?.summary && Array.isArray(saved.ready.form)) setReady(saved.ready as never);
-          if (saved.ready?.summary && Array.isArray(saved.ready.form) && isQuote(saved.quote)) setQuote(saved.quote);
-        }
-      }
-    } catch {
-      try {
-        sessionStorage.removeItem(CHAT_KEY);
-      } catch {
-        /* ignore */
-      }
-    }
-    setLoaded(true);
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -748,7 +785,7 @@ export function ConciergeChat({
     return counts;
   }
 
-  function chooseCar(choice: string, name: string | null) {
+  function chooseCar(choice: string) {
     if (!conciergeCarStep((bookableKeys ?? []).map((item) => ({ key: item })), draft).chooseCar) return;
     if (choice === "advise") {
       const next: Record<string, unknown> = { ...draft, vehicle: "advise" };
@@ -757,10 +794,10 @@ export function ConciergeChat({
       sendMessage(copy.carAnyMessage, next);
       return;
     }
-    setCarCount(choice, 1, name);
+    setCarCount(choice, 1);
   }
 
-  function setCarCount(key: string, count: number, _name?: string | null) {
+  function setCarCount(key: string, count: number) {
     const step = conciergeCarStep((bookableKeys ?? []).map((item) => ({ key: item })), draft);
     if (!step.chooseCar) return;
     const allowed = new Set((bookableKeys ?? []).flatMap((item) => [item, normalizeVehicleKey(item) ?? item]));

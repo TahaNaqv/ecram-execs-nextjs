@@ -106,6 +106,7 @@ export function CorporateDirectoryHub({
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [partners, setPartners] = useState<CorporatePartnerRow[]>(initialPartners);
+  const [partnerSource, setPartnerSource] = useState(initialPartners);
   const [searchQuery, setSearchQuery] = useState("");
 
   // Selected partner for the right-side profile sidebar drawer
@@ -120,10 +121,11 @@ export function CorporateDirectoryHub({
   const [confirmPasswordError, setConfirmPasswordError] = useState<string | null>(null);
   const [partnerToDelete, setPartnerToDelete] = useState<CorporatePartnerRow | null>(null);
 
-  useEffect(() => {
+  if (initialPartners !== partnerSource) {
+    setPartnerSource(initialPartners);
     setPartners(initialPartners);
     setSelectedPartner((current) => (current ? initialPartners.find((p) => p.id === current.id) ?? null : null));
-  }, [initialPartners]);
+  }
 
   useEffect(() => {
     refreshOnce(router);

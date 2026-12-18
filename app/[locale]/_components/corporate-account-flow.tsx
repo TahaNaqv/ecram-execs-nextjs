@@ -93,7 +93,9 @@ export function AccountFlow({ mode, locale, initial, staleChallengeId = "", copy
   }, [mode]);
 
   const routerRef = useRef(router);
-  routerRef.current = router;
+  useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
 
   useEffect(() => {
     const clearSignup = () => {

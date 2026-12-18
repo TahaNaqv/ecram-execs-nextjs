@@ -25,7 +25,6 @@ import { outlineButton, submitClass } from "../../../_components/corporate-style
 import { MessageForm } from "../../../_components/portal-message-form";
 import { QuoteResponse } from "../../../_components/portal-quote-response";
 import { PortalPage } from "../../../_components/portal-shell";
-import { PortalStatus } from "../../../_components/portal-status";
 import { ReviewRefresh } from "../../../_components/review-refresh";
 import { PartnerPaymentRefresh } from "../../../_components/partner-payment-refresh";
 import { IN_PROGRESS, openCheckoutFor, paymentView, refreshOnReturn } from "@/lib/mollie/pay";

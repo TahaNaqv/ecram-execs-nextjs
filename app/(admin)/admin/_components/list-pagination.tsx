@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 export const LIST_PAGE_SIZE = 10;
 
@@ -85,10 +85,8 @@ export function useListPage<T>(items: readonly T[], pageSize = LIST_PAGE_SIZE) {
   const [page, setPage] = useState(1);
   const total = items.length;
   const pages = Math.max(1, Math.ceil(total / pageSize) || 1);
-  useEffect(() => {
-    setPage((current) => Math.min(Math.max(1, current), pages));
-  }, [pages]);
   const safePage = Math.min(Math.max(1, page), pages);
+  if (page !== safePage) setPage(safePage);
   const slice = useMemo(() => items.slice((safePage - 1) * pageSize, safePage * pageSize), [items, safePage, pageSize]);
   const from = total === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const to = Math.min(total, safePage * pageSize);

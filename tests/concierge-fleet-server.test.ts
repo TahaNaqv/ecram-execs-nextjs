@@ -44,7 +44,7 @@ test("a coming soon vehicle id is rejected against the live PostgreSQL fleet", {
 test("the concierge API rejects a coming soon vehicle and a multi-car draft follows the booking list", { skip: !url }, async () => {
   const sql = postgres(url!, { max: 1, ssl: url!.includes("localhost") ? false : "require" });
   let closedKey = "";
-  let openKeys: string[] = [];
+  const openKeys: string[] = [];
   try {
     const [setting] = await sql<{ value: unknown }[]>`select value from app_settings where key = 'coming_soon'`;
     const soon = setting?.value && typeof setting.value === "object" && !Array.isArray(setting.value)

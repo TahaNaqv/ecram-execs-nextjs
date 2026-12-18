@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { ArrowLeftIcon } from "./icons";
 
 const RETURN_KEY = "ee-admin-return";
@@ -26,6 +26,14 @@ function read(): string | null {
   }
 }
 
+function subscribeReturn() {
+  return () => {};
+}
+
+function serverReturn(): string | null {
+  return null;
+}
+
 /**
  * Back control for a booking opened from Enquiries (or Bookings). The `from` query is the
  * source of truth; sessionStorage keeps that destination if the query is later dropped.
@@ -39,18 +47,13 @@ export function AdminReturnLink({
   enquiriesLabel: string;
   requestsLabel: string;
 }) {
-  const [storedEnquiries, setStoredEnquiries] = useState(false);
+  const stored = useSyncExternalStore(subscribeReturn, read, serverReturn);
 
   useEffect(() => {
-    if (fromEnquiries) {
-      remember("/admin/enquiries");
-      setStoredEnquiries(true);
-      return;
-    }
-    setStoredEnquiries(read() === "/admin/enquiries");
+    if (fromEnquiries) remember("/admin/enquiries");
   }, [fromEnquiries]);
 
-  const toEnquiries = fromEnquiries || storedEnquiries;
+  const toEnquiries = fromEnquiries || stored === "/admin/enquiries";
   const href = toEnquiries ? "/admin/enquiries" : "/admin/requests";
   const label = toEnquiries ? enquiriesLabel : requestsLabel;
 

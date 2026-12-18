@@ -27,9 +27,7 @@ type Copy = Record<
   string
 >;
 
-type Values = Record<string, string | string[] | undefined>;
-
-function Select({ values, name, label, options, empty, className = "" }: { values: Values; name: string; label: string; options: Option[]; empty?: string; className?: string }) {
+function Select({ name, label, options, empty, className = "" }: { name: string; label: string; options: Option[]; empty?: string; className?: string }) {
   return (
     <div className={`flex flex-col gap-1.5 ${className}`}>
       <label htmlFor={`nb-${name}`} className={fieldLabel}>
@@ -47,7 +45,7 @@ function Select({ values, name, label, options, empty, className = "" }: { value
   );
 }
 
-function Text({ values, name, label, type = "text", inputMode, hint, min, max, placeholder, className = "" }: { values: Values; name: string; label: string; type?: string; inputMode?: "email" | "tel" | "text" | "numeric"; hint?: string; min?: number; max?: number; placeholder?: string; className?: string }) {
+function Text({ name, label, type = "text", inputMode, hint, min, max, placeholder, className = "" }: { name: string; label: string; type?: string; inputMode?: "email" | "tel" | "text" | "numeric"; hint?: string; min?: number; max?: number; placeholder?: string; className?: string }) {
   return (
     <div className={`flex min-w-0 flex-col gap-1.5 ${className}`}>
       <label htmlFor={`nb-${name}`} className={fieldLabel}>
@@ -160,11 +158,11 @@ export function NewBookingForm({ partners, services, statuses, vehicles, copy, l
       }}
     >
       <div className="md:col-span-2">
-        <Select values={{}} name="contactId" label={copy.partner} options={partners} empty={copy.noPartner} />
+        <Select name="contactId" label={copy.partner} options={partners} empty={copy.noPartner} />
       </div>
-      <Text values={{}} name="entity" label="Company / Entity (Optional)" hint="Auto-filled from partner if selected" placeholder={copy.phEntity} />
-      <Text values={{}} name="entityKvk" label="KVK / Chamber of Commerce (Optional)" placeholder={copy.phKvk} />
-      <Select values={{}} name="service" label={copy.service} options={services} empty={copy.phService} />
+      <Text name="entity" label="Company / Entity (Optional)" hint="Auto-filled from partner if selected" placeholder={copy.phEntity} />
+      <Text name="entityKvk" label="KVK / Chamber of Commerce (Optional)" placeholder={copy.phKvk} />
+      <Select name="service" label={copy.service} options={services} empty={copy.phService} />
       <div className="flex flex-col gap-1.5">
         <label htmlFor="nb-pickupAt" className={fieldLabel}>
           {copy.pickup}
@@ -276,9 +274,9 @@ export function NewBookingForm({ partners, services, statuses, vehicles, copy, l
         <input type="hidden" name="luggage" value={party.set ? String(party.bags) : ""} />
         <input type="hidden" name="handLuggage" value={party.set ? String(party.small) : ""} />
       </div>
-      <Select values={{}} name="vehicle" label={copy.vehicle} options={vehicles} empty={copy.vehicleNone} />
-      <Text values={{}} name="name" label={copy.name} hint={copy.contactHint} placeholder={copy.phName} />
-      <Text values={{}} name="email" label={copy.email} type="text" inputMode="email" placeholder={copy.phEmail} />
+      <Select name="vehicle" label={copy.vehicle} options={vehicles} empty={copy.vehicleNone} />
+      <Text name="name" label={copy.name} hint={copy.contactHint} placeholder={copy.phName} />
+      <Text name="email" label={copy.email} type="text" inputMode="email" placeholder={copy.phEmail} />
 
       {/* Contact phone field: compact country select + phone input together in column 1 */}
       <div className="flex flex-col gap-1.5">
@@ -324,7 +322,7 @@ export function NewBookingForm({ partners, services, statuses, vehicles, copy, l
       </div>
 
       {/* Status field in column 2 on the same row */}
-      <Select values={{}} name="status" label={copy.status} options={statuses} empty={copy.phStatus} />
+      <Select name="status" label={copy.status} options={statuses} empty={copy.phStatus} />
 
       <div className="flex flex-col gap-1.5">
         <label htmlFor="nb-locale" className={fieldLabel}>{copy.language}</label>
@@ -341,7 +339,7 @@ export function NewBookingForm({ partners, services, statuses, vehicles, copy, l
         </span>
       </label>
 
-      <Text values={{}} name="quotedAmount" label={copy.quote} placeholder={copy.phQuote} className="md:col-span-2" />
+      <Text name="quotedAmount" label={copy.quote} placeholder={copy.phQuote} className="md:col-span-2" />
       <div className="flex flex-col gap-1.5 md:col-span-2">
         <label htmlFor="nb-notes" className={fieldLabel}>
           {copy.notes}

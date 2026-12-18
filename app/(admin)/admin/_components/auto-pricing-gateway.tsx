@@ -937,8 +937,9 @@ export function AutoPricingGateway({
       frame.remove();
       return;
     }
-    const previousTitle = document.title;
-    document.title = `Ecram Execs booking ${request.reference}`;
+    const titleNode = document.querySelector("title");
+    const previousTitle = titleNode?.textContent ?? document.title;
+    if (titleNode) titleNode.textContent = `Ecram Execs booking ${request.reference}`;
     doc.open();
     doc.write(html);
     doc.close();
@@ -946,7 +947,8 @@ export function AutoPricingGateway({
     const finish = () => {
       if (closed) return;
       closed = true;
-      document.title = previousTitle;
+      const currentTitle = document.querySelector("title");
+      if (currentTitle) currentTitle.textContent = previousTitle;
       frame.remove();
     };
     win.onafterprint = finish;

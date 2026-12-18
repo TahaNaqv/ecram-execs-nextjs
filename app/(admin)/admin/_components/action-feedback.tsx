@@ -29,10 +29,13 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
+function subscribeMounted() {
+  return () => {};
+}
+
 export function ToastHost() {
   const items = useSyncExternalStore(subscribe, () => toasts, () => toasts);
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  const mounted = useSyncExternalStore(subscribeMounted, () => true, () => false);
   if (!mounted || items.length === 0) return null;
   return createPortal(
     <div className="fixed right-4 bottom-4 z-[90] flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2">

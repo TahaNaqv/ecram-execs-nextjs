@@ -562,7 +562,7 @@ export function fitConvoy(offered: readonly { key: string }[], pax: number): Fle
  * When the party does not fit in the biggest car on offer, how many cars travel together.
  * The model is the first of the tight fit (`fitConvoy`). A party that fits in one car returns nothing.
  */
-export function convoyFor(offered: readonly { key: string }[], pax: number, _preferred?: string | null): ConvoyPlan | undefined {
+export function convoyFor(offered: readonly { key: string }[], pax: number): ConvoyPlan | undefined {
   const picks = fitConvoy(offered, pax);
   const lead = picks ? vehicleByKey(picks[0]?.key) : undefined;
   if (!picks || !lead) return undefined;

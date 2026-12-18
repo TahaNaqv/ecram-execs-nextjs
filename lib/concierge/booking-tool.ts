@@ -1,6 +1,5 @@
 import { MAX_BAGS, MAX_PASSENGERS, MAX_SMALL_BAGS } from "@/app/[locale]/_components/booking/trip";
 import { CLOSE_PROTECTION_TIER_KEYS } from "@/lib/pricing/close-protection";
-import { VEHICLE_CHOICES } from "@/lib/fleet/vehicles";
 import { CHAT_EXTRA_KEYS, CHOCOLATE_OPTIONS, MAX_PER_EXTRA } from "@/lib/pricing/extras";
 import { PLACE_KINDS } from "@/lib/places/types";
 import { hourlyDurations } from "@/lib/quotes/constants";

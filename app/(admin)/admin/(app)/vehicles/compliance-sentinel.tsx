@@ -132,16 +132,15 @@ function PhotographField({
   const [photoNotice, setPhotoNotice] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const existingKey = existing.join("\u0000");
-  const existingRef = useRef(existing);
-  existingRef.current = existing;
   const savedKey = useRef<string | null>(null);
 
   // Reset only when the vehicle's saved photos actually change. A new [] on each parent render must not drop the selection.
   useEffect(() => {
+    const urls = existingKey === "" ? [] : existingKey.split("\u0000");
     const first = savedKey.current === null;
     if (savedKey.current === existingKey) return;
     savedKey.current = existingKey;
-    setKeptExisting(existingRef.current.slice(0, MAX_PHOTOS).map((url) => ({ url })));
+    setKeptExisting(urls.slice(0, MAX_PHOTOS).map((url) => ({ url })));
     if (first) return;
     setNewItems((prev) => {
       prev.forEach((item) => URL.revokeObjectURL(item.previewUrl));
@@ -152,9 +151,13 @@ function PhotographField({
   }, [existingKey]);
 
   const newItemsRef = useRef<NewPhotoItem[]>([]);
-  newItemsRef.current = newItems;
   const keptExistingRef = useRef<ExistingPhotoSlot[]>([]);
-  keptExistingRef.current = keptExisting;
+  useEffect(() => {
+    newItemsRef.current = newItems;
+  }, [newItems]);
+  useEffect(() => {
+    keptExistingRef.current = keptExisting;
+  }, [keptExisting]);
 
   useEffect(() => {
     return () => {
@@ -548,8 +551,12 @@ function ModelField({
   copy: VehicleCopy;
 }) {
   const [model, setModel] = useState(initial);
-  useEffect(() => {
+  const [seenInitial, setSeenInitial] = useState(initial);
+  if (initial !== seenInitial) {
+    setSeenInitial(initial);
     setModel(initial);
+  }
+  useEffect(() => {
     onModelChange(initial);
     if (isNew) {
       const template = modelTemplate(initial);
@@ -1046,7 +1053,6 @@ export function FleetComplianceSentinel({
             <div className="grid items-stretch gap-4 bg-zinc-50 p-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
               <div className="flex h-[36rem] flex-col overflow-y-auto rounded-2xl border border-zinc-200 bg-white">
                 {shown.map((veh) => {
-                  const comingSoon = modelComingSoon(veh);
                   const on = veh.status === "available";
                   const active = veh.id === selected.id;
                   return (

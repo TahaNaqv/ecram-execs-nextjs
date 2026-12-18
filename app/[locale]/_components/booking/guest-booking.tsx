@@ -105,14 +105,16 @@ export function GuestBookingView({
   const router = useRouter();
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [livePaymentStatus, setLivePaymentStatus] = useState<string | null>(paymentStatus ?? null);
+  const [seenPaymentStatus, setSeenPaymentStatus] = useState<string | null>(paymentStatus ?? null);
   const [checkoutLaunched, setCheckoutLaunched] = useState(false);
   const displayStatus = liveStatus ?? status;
   const heading = useRef<HTMLHeadingElement>(null);
   const safeCheckout = checkoutHref(checkoutUrl);
 
-  useEffect(() => {
+  if ((paymentStatus ?? null) !== seenPaymentStatus) {
+    setSeenPaymentStatus(paymentStatus ?? null);
     setLivePaymentStatus(paymentStatus ?? null);
-  }, [paymentStatus]);
+  }
 
   // Asks for the status and the conversation's last change; full RSC refresh only when booking/message/invoice moved.
   // Payment-only changes update local badge state so Check Payment does not force a full-page reload.

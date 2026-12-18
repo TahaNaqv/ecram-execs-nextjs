@@ -111,10 +111,10 @@ export function FinancialsBoard({
   const filterFlight = useRef<string | null>(null);
   const customFlight = useRef<string | null>(null);
   const loadedFilter = useRef(`${initialQuery.status}|${initialQuery.q ?? ""}`);
-  const preset = useRef<Exclude<RangePreset, "custom">>(initialQuery.range === "custom" ? "month" : initialQuery.range);
+  const [preset, setPreset] = useState<Exclude<RangePreset, "custom">>(initialQuery.range === "custom" ? "month" : initialQuery.range);
 
   function remember(next: FinancialQuery) {
-    if (next.range !== "custom") preset.current = next.range;
+    if (next.range !== "custom") setPreset(next.range);
     if (next.range === "custom" && (!next.from || !next.to)) return;
     window.history.replaceState(null, "", financialHref(next));
   }
@@ -160,7 +160,7 @@ export function FinancialsBoard({
     }
   }
 
-  const dataQuery = query.range === "custom" && (!query.from || !query.to) ? { ...query, range: preset.current, from: undefined, to: undefined } : query;
+  const dataQuery = query.range === "custom" && (!query.from || !query.to) ? { ...query, range: preset, from: undefined, to: undefined } : query;
   const filterKey = `${dataQuery.status}|${dataQuery.q ?? ""}`;
   const customKey = dataQuery.range === "custom" && dataQuery.from && dataQuery.to ? `${dataQuery.from}|${dataQuery.to}|${filterKey}` : null;
   const outside = customKey != null && dataQuery.from && dataQuery.to ? !covers(dataQuery.from, dataQuery.to, bounds) : false;
@@ -179,9 +179,10 @@ export function FinancialsBoard({
     return { rows: matched, summary };
   }, [customSlice, dataQuery, outside, rows, summaries]);
 
-  const held = useRef(computed);
-  if (!(outside && !customSlice)) held.current = computed;
-  const view = outside && !customSlice ? held.current : computed;
+  const [held, setHeld] = useState(computed);
+  const holding = outside && !customSlice;
+  if (!holding && held !== computed) setHeld(computed);
+  const view = holding ? held : computed;
 
   const pageRows = useMemo(() => {
     const start = (dataQuery.page - 1) * FINANCIAL_PAGE_SIZE;

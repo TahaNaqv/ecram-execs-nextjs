@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { amsterdamParts, hour24From12, MIN_PICKUP_LEAD_MINUTES, validateNLBookingLeadTime } from "@/lib/time/amsterdam";
 
@@ -32,6 +32,24 @@ const nowInNetherlands = (): { day: Day; time: Time } => {
   const p = amsterdamParts();
   return { day: { y: p.y, m: p.m, d: p.d }, time: { h: p.h, min: p.min } };
 };
+
+let dutchNowCache: { key: string; value: { day: Day; time: Time } } | null = null;
+
+function subscribeDutchNow(onStoreChange: () => void) {
+  const id = window.setInterval(onStoreChange, 15_000);
+  return () => window.clearInterval(id);
+}
+
+function dutchNowSnapshot() {
+  const value = nowInNetherlands();
+  const key = `${dayKey(value.day)}T${value.time.h}:${value.time.min}`;
+  if (!dutchNowCache || dutchNowCache.key !== key) dutchNowCache = { key, value };
+  return dutchNowCache.value;
+}
+
+function dutchNowServer(): { day: Day; time: Time } | null {
+  return null;
+}
 const to12 = (h: number) => ({ h12: h % 12 || 12, period: (h >= 12 ? "PM" : "AM") as "AM" | "PM" });
 const display = (day: Day, time: Time) => {
   const { h12, period } = to12(time.h);
@@ -126,12 +144,15 @@ export function DateTimeField({
   // Until a time is chosen the hour and minute lists show the time it is now in the Netherlands, read when the picker opens (the
   // page is prerendered, so "now" is not known while rendering; this placeholder is never shown or submitted without a day)
   const [time, setTime] = useState<Time>(initial?.time ?? { h: 0, min: 0 });
-  const timeChosen = useRef(!!initial);
+  const [timeChosen, setTimeChosen] = useState(!!initial);
   const [text, setText] = useState(initial ? display(initial.day, initial.time) : "");
   const [open, setOpen] = useState(false);
   const [today, setToday] = useState<Day | null>(null);
   // The Dutch clock the open picker measures past times against. Refreshed while the dialog is open, so a minute passing disables what has just gone.
   const [clock, setClock] = useState<Time | null>(null);
+  const liveNow = useSyncExternalStore(subscribeDutchNow, dutchNowSnapshot, dutchNowServer);
+  const [clocked, setClocked] = useState(false);
+  const [seenDefault, setSeenDefault] = useState(defaultValue);
   const [view, setView] = useState<{ y: number; m: number }>({ y: initial?.day.y ?? 2000, m: initial?.day.m ?? 1 });
   const [active, setActive] = useState<Day | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -149,31 +170,30 @@ export function DateTimeField({
 
   // The month the calendar opens on is today's date in the Netherlands, not the visitor's zone and not a UTC day.
   // "Now" is read after mount: the page is prerendered, so it is not known during the first render.
-  useLayoutEffect(() => {
-    const now = nowInNetherlands();
-    setToday(now.day);
-    setClock(now.time);
-    const start = day ?? now.day;
+  if (liveNow && !clocked) {
+    setClocked(true);
+    setToday(liveNow.day);
+    setClock(liveNow.time);
+    const start = day ?? liveNow.day;
     setView({ y: start.y, m: start.m });
-    if (!timeChosen.current && !day) setTime(now.time);
-    // The chosen day on this first paint is the one to measure. Later edits go through openPicker.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!timeChosen && !day) setTime(liveNow.time);
+  }
 
-  useEffect(() => {
+  if (defaultValue !== seenDefault) {
+    setSeenDefault(defaultValue);
     const parsed = parseDateTime(defaultValue ?? "");
     if (!parsed) {
       setDay(null);
       setText("");
-      timeChosen.current = false;
-      return;
+      setTimeChosen(false);
+    } else {
+      setDay(parsed.day);
+      setTime(parsed.time);
+      setTimeChosen(true);
+      setText(display(parsed.day, parsed.time));
+      setView({ y: parsed.day.y, m: parsed.day.m });
     }
-    setDay(parsed.day);
-    setTime(parsed.time);
-    timeChosen.current = true;
-    setText(display(parsed.day, parsed.time));
-    setView({ y: parsed.day.y, m: parsed.day.m });
-  }, [defaultValue]);
+  }
 
   const value = day ? iso(day, time) : "";
   const reported = useRef(value);
@@ -206,7 +226,7 @@ export function DateTimeField({
     setClock(clockNow);
     // No time chosen yet and no day either: the lists show the time it is now. With a day chosen the time already shown in
     // the box stays, or the value submitted would drift away from what the visitor can see.
-    if (!timeChosen.current && !day) setTime(clockNow);
+    if (!timeChosen && !day) setTime(clockNow);
     const start = day ?? now;
     setView({ y: start.y, m: start.m });
     setActive(start);
@@ -347,21 +367,21 @@ export function DateTimeField({
    * An empty string means the selection meets the configured lead.
    */
   const calendarError = (() => {
-    if (!day || !timeChosen.current) return "";
+    if (!day || !timeChosen) return "";
     const result = validateNLBookingLeadTime(day, hour12, time.min, period, iso(nowInNetherlands().day, nowInNetherlands().time), effectiveLead);
     return result.isValid ? "" : leadError;
   })();
   const setHour12 = (h12: number) => {
-    timeChosen.current = true;
+    setTimeChosen(true);
     commit(day, { h: hour24From12(h12, period), min: time.min });
   };
   const setPeriod = (next: "AM" | "PM") => {
-    timeChosen.current = true;
+    setTimeChosen(true);
     commit(day, { h: hour24From12(hour12, next), min: time.min });
   };
   const applyToday = () => {
     const now = nowInNetherlands();
-    timeChosen.current = true;
+    setTimeChosen(true);
     commit(now.day, now.time);
     setToday(now.day);
     setClock(now.time);
@@ -437,7 +457,7 @@ export function DateTimeField({
           setDay(parsed?.day ?? null);
           if (parsed) {
             setTime(parsed.time);
-            timeChosen.current = true;
+            setTimeChosen(true);
           }
         }}
         onBlur={() => allowTyping && day && setText(display(day, time))}
@@ -517,7 +537,7 @@ export function DateTimeField({
                                 setToday(live.day);
                                 setClock(live.time);
                                 setActive(cell);
-                                timeChosen.current = true;
+                                setTimeChosen(true);
                                 commit(cell, time);
                               }}
                               className={`mx-auto grid size-8 max-w-full cursor-pointer place-items-center rounded-md border-0 p-0 text-[13px] tabular-nums disabled:cursor-not-allowed ${
@@ -564,7 +584,7 @@ export function DateTimeField({
                       data-value={m}
                       aria-selected={selected}
                       onClick={() => {
-                        timeChosen.current = true;
+                        setTimeChosen(true);
                         commit(day, { ...time, min: m });
                       }}
                       className={optionCls(selected)}
@@ -590,7 +610,7 @@ export function DateTimeField({
             <button
               type="button"
               onClick={() => {
-                timeChosen.current = false;
+                setTimeChosen(false);
                 commit(null, nowInNetherlands().time);
                 setActive(today);
               }}
@@ -612,7 +632,7 @@ export function DateTimeField({
           ) : null}
           <button
             type="button"
-            disabled={selectedTooSoon || !day || !timeChosen.current}
+            disabled={selectedTooSoon || !day || !timeChosen}
             onClick={() => {
               if (selectedTooSoon || !value) return;
               closePicker(true);

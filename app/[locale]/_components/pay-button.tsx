@@ -63,33 +63,31 @@ export function PayButton({
     lastState.current = state;
     const href = checkoutHref(state.checkout);
     if (!href) {
-      setManualHref(null);
-      setOpenError(failedLabel ?? null);
+      queueMicrotask(() => {
+        setManualHref(null);
+        setOpenError(failedLabel ?? null);
+      });
       return;
     }
-    setOpenError(null);
     // Open Mollie checkout strictly in a new tab; never replace the current website confirmation tab.
+    let opened: Window | null = null;
     try {
-      const opened = window.open(href, "_blank");
+      opened = window.open(href, "_blank");
+    } catch {
+      opened = null;
+    }
+    queueMicrotask(() => {
+      setOpenError(null);
       if (opened) {
         setManualHref(null);
         onCheckoutOpened?.();
         return;
       }
-    } catch {
-      // fall through to manual new-tab link
-    }
-    setManualHref(href);
+      setManualHref(href);
+    });
   }, [state, failedLabel, onCheckoutOpened]);
 
-  useEffect(() => {
-    if (pending) return;
-    if (state.error || state.notice) {
-      setManualHref(null);
-      setOpenError(null);
-    }
-  }, [pending, state.error, state.notice]);
-
+  const manual = pending || state.error || state.notice ? null : manualHref;
   const message = state.error ?? state.notice ?? openError;
 
   return (
@@ -105,9 +103,9 @@ export function PayButton({
       ) : consentGranted ? (
         <input type="hidden" name="consent" value="1" />
       ) : null}
-      {manualHref ? (
+      {manual ? (
         <a
-          href={manualHref}
+          href={manual}
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => onCheckoutOpened?.()}

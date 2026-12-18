@@ -13,7 +13,39 @@ import { ActionForm } from "../../../_components/action-feedback";
 
 type HubCopy = Dictionary["admin"]["corporate"]["hub"];
 
-export function PartnerProfileClient({ partner, copy }: { partner: any; copy: HubCopy }) {
+type PartnerBooking = {
+  id: string;
+  reference: string;
+  passengerName: string;
+  pickupDate: string;
+  amount: number;
+};
+
+type PartnerProfile = {
+  id: string;
+  companyName: string;
+  kvkNumber: string;
+  kvrNumber: string;
+  bookerName: string;
+  totalSpend: number;
+  totalTrips: number;
+  avgTripValue: number;
+  topVehicle: string;
+  preferredContact: string;
+  paymentTermsDays: number | string;
+  requestedPaymentTermsDays: number | null;
+  billing: {
+    street: string;
+    postcode: string;
+    city: string;
+    country: string;
+    vatNumber: string;
+    invoiceEmail: string;
+  } | null;
+  recentBookings: PartnerBooking[];
+};
+
+export function PartnerProfileClient({ partner, copy }: { partner: PartnerProfile; copy: HubCopy }) {
   // Manage which drawer or modal is active
   const router = useRouter();
   const [activeDrawer, setActiveDrawer] = useState<"bookings" | "billing" | null>(null);
@@ -145,7 +177,7 @@ export function PartnerProfileClient({ partner, copy }: { partner: any; copy: Hu
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
-                {partner.recentBookings.map((b: any) => (
+                {partner.recentBookings.map((b) => (
                   <tr
                     key={b.id}
                     className="cursor-pointer hover:bg-zinc-50/50"

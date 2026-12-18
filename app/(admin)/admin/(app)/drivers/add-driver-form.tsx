@@ -17,7 +17,9 @@ export function AddDriverForm({ copy, onRegistered }: { copy: AddDriverFormCopy;
   const [formKey, setFormKey] = useState(0);
   const closed = useRef(false);
   const onRegisteredRef = useRef(onRegistered);
-  onRegisteredRef.current = onRegistered;
+  useEffect(() => {
+    onRegisteredRef.current = onRegistered;
+  }, [onRegistered]);
 
   useEffect(() => {
     if (!state.ok || closed.current) return;

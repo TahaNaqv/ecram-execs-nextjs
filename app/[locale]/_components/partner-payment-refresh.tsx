@@ -23,10 +23,11 @@ export function PartnerPaymentRefresh({
 }) {
   const router = useRouter();
   const [livePayment, setLivePayment] = useState<string | null>(paymentState);
-
-  useEffect(() => {
+  const [seenPayment, setSeenPayment] = useState<string | null>(paymentState);
+  if (paymentState !== seenPayment) {
+    setSeenPayment(paymentState);
     setLivePayment(paymentState);
-  }, [paymentState]);
+  }
 
   useEffect(() => {
     if (!active) return;

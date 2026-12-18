@@ -3,8 +3,6 @@ import { normalizeContactPatch } from "@/lib/concierge/contact";
 import { readConciergeContact, saveConciergeContact, SESSION_ID } from "@/lib/concierge/store";
 import { isLocale, DEFAULT_LOCALE } from "@/lib/i18n/config";
 
-export const runtime = "nodejs";
-
 /**
  * Read or write the name and email on a concierge chat.
  * POST and PATCH are the same write: sending the stored values again returns them unchanged.

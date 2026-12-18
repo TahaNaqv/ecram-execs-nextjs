@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 
 /** Same route asked again (back to review, or a re-render) reuses the drive already measured. */
 const routeEstimates = new Map<string, { meters: number; seconds: number }>();
@@ -22,7 +22,7 @@ import { localizedPath } from "@/lib/i18n/pathnames";
 import type { Locale } from "@/lib/i18n/config";
 import type { BookingResult, BookingStep, DetailsEntry } from "./booking-flow";
 import { CountryCode } from "./country-code";
-import { pretty, SeatIcon } from "./parts";
+import { pretty } from "./parts";
 import { netherlandsNow, type AddOnsCopy, type BookingCopy, type TripMessages } from "./copy";
 import { cleanExtras, extraName } from "@/lib/pricing/extras";
 import { AddressField } from "./address-field";
@@ -508,14 +508,16 @@ export function ReviewStep({
 
   const [localTrip, setLocalTrip] = useState<Trip>(propTrip);
   const [localEntered, setLocalEntered] = useState<DetailsEntry>(propEntered);
-
-  useEffect(() => {
+  const [seenTrip, setSeenTrip] = useState(propTrip);
+  const [seenEntered, setSeenEntered] = useState(propEntered);
+  if (propTrip !== seenTrip) {
+    setSeenTrip(propTrip);
     setLocalTrip(propTrip);
-  }, [propTrip]);
-
-  useEffect(() => {
+  }
+  if (propEntered !== seenEntered) {
+    setSeenEntered(propEntered);
     setLocalEntered(propEntered);
-  }, [propEntered]);
+  }
 
   const trip = onUpdateTrip ? propTrip : localTrip;
   const entered = onUpdateDetails ? propEntered : localEntered;
@@ -555,16 +557,14 @@ export function ReviewStep({
   const [draftSmall, setDraftSmall] = useState<number>(0);
   const [draftStops, setDraftStops] = useState<Stop[]>([]);
 
-  // Draft state for inline Vehicle editing
-  const [draftVehicleKey, setDraftVehicleKey] = useState<string>("advise");
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
-  const vehicleOrigin = useRef<Trip | null>(null);
+  const [vehicleOrigin, setVehicleOrigin] = useState<Trip | null>(null);
 
   const value = (k: string) => (entered.fields.find(([name]) => name === k)?.[1] ?? "").trim();
 
   const discardVehiclePreview = () => {
-    if (editingSection === "vehicle" && vehicleOrigin.current) commitTrip(vehicleOrigin.current);
-    vehicleOrigin.current = null;
+    if (editingSection === "vehicle" && vehicleOrigin) commitTrip(vehicleOrigin);
+    setVehicleOrigin(null);
   };
 
   const startEditContact = () => {
@@ -663,20 +663,17 @@ export function ReviewStep({
         ? { vehicle: problem.passengers && problem.luggage ? messages.vehicleBoth : problem.passengers ? messages.vehiclePassengers : messages.vehicleLuggage }
         : {},
     );
-    setDraftVehicleKey(next.vehicle || "advise");
     commitTrip(next);
   };
 
   const startEditVehicle = () => {
-    vehicleOrigin.current = trip;
-    const activePick = trip.cars.find((c) => c.count > 0)?.key;
-    setDraftVehicleKey(activePick || trip.vehicle || "advise");
+    setVehicleOrigin(trip);
     setFormErrors({});
     setEditingSection("vehicle");
   };
 
   const saveVehicle = () => {
-    vehicleOrigin.current = null;
+    setVehicleOrigin(null);
     setFormErrors({});
     setEditingSection(null);
   };
@@ -691,8 +688,8 @@ export function ReviewStep({
   };
 
   const cancelEdit = () => {
-    if (editingSection === "vehicle" && vehicleOrigin.current) commitTrip(vehicleOrigin.current);
-    vehicleOrigin.current = null;
+    if (editingSection === "vehicle" && vehicleOrigin) commitTrip(vehicleOrigin);
+    setVehicleOrigin(null);
     setFormErrors({});
     setEditingSection(null);
   };
@@ -733,22 +730,14 @@ export function ReviewStep({
   const routed = trip.mode === "oneway" && trip.from.text.trim() && trip.to.text.trim();
   const stopsKey = trip.stops.map((s) => s.place.trim()).filter(Boolean).join("|");
   const routeKey = routed ? `${trip.from.text.trim()}|${stopsKey}|${trip.to.text.trim()}` : "";
-  const [estimate, setEstimate] = useState<{ meters: number; seconds: number } | null | "pending">(() => {
-    if (!routeKey) return null;
-    return routeEstimates.get(routeKey) ?? "pending";
-  });
+  const [fetchedEstimate, setFetchedEstimate] = useState<{ key: string; value: { meters: number; seconds: number } | null } | null>(null);
+  const cachedEstimate = routeKey ? routeEstimates.get(routeKey) : undefined;
+  const estimate: { meters: number; seconds: number } | null | "pending" = !routeKey
+    ? null
+    : cachedEstimate ?? (fetchedEstimate?.key === routeKey ? fetchedEstimate.value : "pending");
 
   useEffect(() => {
-    if (!routed || !routeKey) {
-      setEstimate(null);
-      return;
-    }
-    const cached = routeEstimates.get(routeKey);
-    if (cached) {
-      setEstimate(cached);
-      return;
-    }
-    setEstimate("pending");
+    if (!routed || !routeKey || routeEstimates.has(routeKey)) return;
     const query = new URLSearchParams({ from: trip.from.text, to: trip.to.text });
     for (const s of stopsKey.split("|").filter(Boolean)) query.append("stop", s);
     const controller = new AbortController();
@@ -758,12 +747,14 @@ export function ReviewStep({
         if (typeof data?.meters === "number" && typeof data.seconds === "number") {
           const found = { meters: data.meters, seconds: data.seconds };
           routeEstimates.set(routeKey, found);
-          setEstimate(found);
+          setFetchedEstimate({ key: routeKey, value: found });
           return;
         }
-        setEstimate(null);
+        setFetchedEstimate({ key: routeKey, value: null });
       })
-      .catch((err: Error) => err.name !== "AbortError" && setEstimate(null));
+      .catch((err: Error) => {
+        if (err.name !== "AbortError") setFetchedEstimate({ key: routeKey, value: null });
+      });
     return () => controller.abort();
   }, [routed, routeKey, trip.from.text, trip.to.text, stopsKey]);
 
@@ -1391,8 +1382,6 @@ export function ReviewStep({
                 price={price}
                 names={addOns}
                 pending={estimate === "pending"}
-                hourly={trip.mode === "hourly"}
-                timed={Boolean(estimate && estimate !== "pending")}
                 copy={t}
                 locale={locale}
                 vehicles={vehicles}

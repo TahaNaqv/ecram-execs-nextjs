@@ -176,11 +176,13 @@ export function AdminDateField({
   const router = useRouter();
   const controlled = value !== undefined;
   const [inner, setInner] = useState(defaultValue);
+  const [seenDefault, setSeenDefault] = useState(defaultValue);
   const current = controlled ? value : inner;
 
-  useEffect(() => {
+  if (defaultValue !== seenDefault) {
+    setSeenDefault(defaultValue);
     if (!controlled) setInner(defaultValue);
-  }, [controlled, defaultValue]);
+  }
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const anchor = useRef<HTMLButtonElement>(null);

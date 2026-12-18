@@ -64,11 +64,12 @@ export function MessagesPanel({
   const [seenLocally, setSeenLocally] = useState(false);
   const latestId = messages[0]?.id ?? null;
   const fingerprint = `${latestId ?? ""}:${messages.length}:${unread}`;
-
-  useEffect(() => {
+  const [seenFingerprint, setSeenFingerprint] = useState(fingerprint);
+  if (fingerprint !== seenFingerprint) {
+    setSeenFingerprint(fingerprint);
     setPendingBody(null);
     setSeenLocally(false);
-  }, [fingerprint]);
+  }
 
   // Mark customer messages read as soon as this thread is on screen. This does not refresh the page:
   // a refresh here restarts the Suspense stream, and the new render still looked unread until it landed.

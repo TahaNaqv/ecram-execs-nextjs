@@ -69,8 +69,6 @@ export function PriceBreakdown({
   price,
   names,
   pending,
-  hourly,
-  timed,
   copy: t,
   locale,
   vehicles,
@@ -79,9 +77,6 @@ export function PriceBreakdown({
   /** The add-ons' names */
   names: AddOnsCopy;
   pending: boolean;
-  hourly: boolean;
-  /** Whether Google timed the drive (a transfer's hours rest on it) */
-  timed: boolean;
   copy: BookingCopy;
   locale: Locale;
   vehicles?: readonly OfferedVehicle[];

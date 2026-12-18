@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useActionState, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useActionState, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { DateTimeCopy } from "@/components/date-time-field";
 import type { CloseProtectionRateOverrides } from "@/lib/pricing/close-protection";
 import type { RateOverrides } from "@/lib/pricing/rates";
@@ -107,7 +107,18 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
   const payUrl = state.status === "success" && checkoutUrlOk(state.payUrl) ? state.payUrl : undefined;
   const sentReference = state.status === "success" ? state.reference : "";
   const followed = useRef<string | null>(null);
-  const [again, setAgain] = useState(false);
+  const again = useSyncExternalStore(
+    () => () => {},
+    () => {
+      if (!sentReference) return false;
+      try {
+        return sessionStorage.getItem(OPENED_KEY) === sentReference;
+      } catch {
+        return false;
+      }
+    },
+    () => false,
+  );
   useLayoutEffect(() => {
     if (!sentReference) return;
     clearBookingDraft();
@@ -120,7 +131,6 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
     }
     if (seen === sentReference) {
       followed.current = sentReference;
-      setAgain(true);
       return;
     }
     followed.current = sentReference;

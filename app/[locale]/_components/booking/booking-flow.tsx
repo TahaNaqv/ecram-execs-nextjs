@@ -2721,7 +2721,7 @@ const PASSENGER_FIELDS = ["passengerName", "passengerPhone", "passengerPhoneCoun
 const TICK_BOXES = ["marketingConsent"];
 const COMPANY_FIELDS = ["entity", "entityKvk"];
 
-export function sentFields(entry: DetailsEntry, _variant: "public" | "portal"): [string, string][] {
+export function sentFields(entry: DetailsEntry): [string, string][] {
   return entry.fields.filter(
     ([k]) => !(entry.who === "me" && PASSENGER_FIELDS.includes(k)) && !(entry.purpose === "private" && COMPANY_FIELDS.includes(k)),
   );
@@ -3292,7 +3292,7 @@ export function BookingFlow({
             try {
               rememberRideReceipt(buildRideReceipt({ trip, entered, booker, quoted, copy: t, addOns, locale, closeProtectionRates }));
               const data = new FormData();
-              for (const [k, v] of sentFields(entered, variant)) data.append(k, v);
+              for (const [k, v] of sentFields(entered)) data.append(k, v);
               for (const [k, v] of tripFields(trip, entered.purpose)) data.append(k, v);
               const cpTier = trip.closeProtectionTier ?? quoted?.closeProtectionTier ?? null;
               const cpTitle = resolveSecurityPackageTitle(cpTier);
@@ -5054,12 +5054,10 @@ export function BookingDone({
 
   const guestKey = payment?.guestKey ?? null;
   const livePayment = Boolean(payment);
+  const missingGuestKey = livePayment && !paid && !guestKey;
+  const shownPayError = missingGuestKey ? t.payLiveRetry : payError;
   useEffect(() => {
-    if (!livePayment || paid) return;
-    if (!guestKey) {
-      setPayError(t.payLiveRetry);
-      return;
-    }
+    if (!livePayment || paid || !guestKey) return;
     const ref = reference.trim();
     if (!/^EE-[A-Z0-9]{6}$/i.test(ref)) return;
     let stopped = false;
@@ -5144,9 +5142,9 @@ export function BookingDone({
           {price && Number.isFinite(price.total) ? <p className="m-0 text-[14px] tabular-nums">{formatCents(price.total, locale)}</p> : null}
           {payment.popupBlocked && !paid ? <p className="m-0 text-[13px] text-ink-700">{t.payLiveBlocked}</p> : null}
           {!paid && !checkoutUrl ? <p className="m-0 text-[13px] text-ink-700">{t.payLiveMissing}</p> : null}
-          {payError ? (
+          {shownPayError ? (
             <p role="alert" className="m-0 text-[13px] text-error">
-              {payError}
+              {shownPayError}
             </p>
           ) : null}
           {receiptBlocked ? <p className="m-0 text-[13px] text-ink-700">{t.payLiveNoReceipt}</p> : null}

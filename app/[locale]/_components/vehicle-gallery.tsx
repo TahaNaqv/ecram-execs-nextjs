@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { galleryImages } from "@/lib/fleet/gallery-images";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -35,19 +35,23 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
   const dialog = useRef<HTMLDialogElement>(null);
   const faqHold = useRef(0);
   const [open, setOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+  const [seenPhotos, setSeenPhotos] = useState(photoKey);
   const shown = photos.filter((src) => !failed.includes(src));
   const many = shown.length > 1;
   const safeIndex = shown.length === 0 ? 0 : Math.min(index, shown.length - 1);
 
-  useEffect(() => {
+  if (photoKey !== seenPhotos) {
+    setSeenPhotos(photoKey);
     setFailed([]);
     setIndex(0);
-  }, [photoKey]);
+  }
 
   const drop = (src: string) => setFailed((prev) => (prev.includes(src) ? prev : [...prev, src]));
-
-  useEffect(() => setMounted(true), []);
 
   // Which photo the strip is actually showing, worked out from how far it has scrolled
   const syncFromScroll = () => {

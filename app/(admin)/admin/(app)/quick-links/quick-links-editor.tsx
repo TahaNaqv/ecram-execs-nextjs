@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useState, type FormEvent, type MouseEvent } from "react";
 import type { QuickLink } from "@/lib/admin/quick-links";
 import { ActionForm } from "../../_components/action-feedback";
 import { ChevronDownIcon, PlusIcon, TrashIcon } from "../../_components/icons";
@@ -12,15 +12,15 @@ type Row = QuickLink & { key: number };
 const snapshot = (links: QuickLink[]) => JSON.stringify(links.map(({ label, href }) => ({ label, href })));
 
 export function QuickLinksEditor({ links }: { links: QuickLink[] }) {
-  const nextKey = useRef(1);
-  const takeKey = () => nextKey.current++;
-  const [rows, setRows] = useState<Row[]>(() => links.map((link) => ({ ...link, key: takeKey() })));
+  const [nextKey, setNextKey] = useState(links.length);
+  const [rows, setRows] = useState<Row[]>(() => links.map((link, index) => ({ ...link, key: index })));
   const [synced, setSynced] = useState(() => snapshot(links));
   const incoming = snapshot(links);
   // Only a new saved list replaces the draft. A refresh of the same links must not wipe an unsaved row.
   if (synced !== incoming) {
     setSynced(incoming);
-    setRows(links.map((link) => ({ ...link, key: takeKey() })));
+    setRows(links.map((link, index) => ({ ...link, key: index })));
+    setNextKey(links.length);
   }
 
   const update = (key: number, change: Partial<QuickLink>) => setRows((all) => all.map((row) => (row.key === key ? { ...row, ...change } : row)));
@@ -42,7 +42,8 @@ export function QuickLinksEditor({ links }: { links: QuickLink[] }) {
   };
   const add = (event: MouseEvent<HTMLButtonElement>) => {
     keepDraft(event);
-    setRows((all) => [...all, { label: "", href: "", key: takeKey() }]);
+    setRows((all) => [...all, { label: "", href: "", key: nextKey }]);
+    setNextKey((key) => key + 1);
   };
   const remove = (event: MouseEvent<HTMLButtonElement>, key: number) => {
     keepDraft(event);

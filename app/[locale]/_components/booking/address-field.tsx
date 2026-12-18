@@ -209,7 +209,7 @@ export function AddressField({
           id={listId}
           role="listbox"
           aria-label={copy.suggestions}
-          className={`place-menu absolute top-[calc(100%+var(--field-pad,0px)+8px)] left-[calc(var(--field-pad,0px)*-1)] z-50 m-0 box-border max-h-64 w-[calc(100%+var(--field-pad,0px)*2)] max-w-[calc(100vw-1.5rem)] overflow-x-hidden overflow-y-auto overscroll-contain list-none rounded-xl border border-solid p-1.5 ${scrollbar} ${
+          className={`place-menu absolute top-[calc(100%+var(--field-pad,0px)+8px)] ${alignEnd ? "right-[calc(var(--field-pad,0px)*-1)] left-auto" : "left-[calc(var(--field-pad,0px)*-1)]"} z-50 m-0 box-border max-h-64 w-[calc(100%+var(--field-pad,0px)*2)] max-w-[calc(100vw-1.5rem)] overflow-x-hidden overflow-y-auto overscroll-contain list-none rounded-xl border border-solid p-1.5 ${scrollbar} ${
             dark
               ? "border-[rgba(197,212,255,0.45)] bg-[#071433] text-[#f4f4f5] shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
               : "border-[#d7deee] bg-[#ffffff] text-[#0a0a0b] shadow-[0_16px_40px_rgba(8,16,40,0.16)]"

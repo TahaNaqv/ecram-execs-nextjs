@@ -24,30 +24,33 @@ export function publishBookingStatus(requestId: string, status: RequestStatus) {
  * on screen after the booking is "new". A choice made afterwards still updates the badge at once.
  */
 export function useBookingStatus(requestId: string, initial: RequestStatus): RequestStatus {
-  const [status, setStatus] = useState<RequestStatus>(initial);
+  const [choice, setChoice] = useState<{ requestId: string; status: RequestStatus } | null>(null);
+  const [seen, setSeen] = useState({ requestId, initial });
+  if (seen.requestId !== requestId || seen.initial !== initial) {
+    setSeen({ requestId, initial });
+    setChoice(null);
+  }
 
   useEffect(() => {
     const override = published.get(requestId);
-    // A status just chosen on this page (including In discussion) stays until the server reports it.
     // Once the server matches, the override is dropped so a later reload is not stuck on the old step.
-    if (override && override !== initial) {
-      setStatus(override);
-      return;
-    }
-    published.delete(requestId);
-    setStatus(initial);
+    if (!override || override === initial) published.delete(requestId);
   }, [requestId, initial]);
 
   useEffect(() => {
     const onStatus = (event: Event) => {
       const detail = (event as CustomEvent<{ requestId?: string; status?: unknown }>).detail;
-      if (detail?.requestId === requestId && isStatus(detail.status)) setStatus(detail.status);
+      if (detail?.requestId === requestId && isStatus(detail.status)) setChoice({ requestId, status: detail.status });
     };
     window.addEventListener(EVENT, onStatus);
     return () => window.removeEventListener(EVENT, onStatus);
   }, [requestId]);
 
-  return status;
+  if (choice?.requestId === requestId) return choice.status;
+  const override = published.get(requestId);
+  // A status just chosen on this page (including In discussion) stays until the server reports it.
+  if (override && override !== initial) return override;
+  return initial;
 }
 
 export function LiveStatusBadge({

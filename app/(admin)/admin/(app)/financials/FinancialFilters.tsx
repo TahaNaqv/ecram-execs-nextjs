@@ -45,13 +45,15 @@ export function FinancialFilters({
   const current = useRef(query);
   const timer = useRef<number | undefined>(undefined);
   const [customOpen, setCustomOpen] = useState(query.range === "custom");
+  const [seenRange, setSeenRange] = useState(query.range);
 
   useEffect(() => {
     current.current = query;
   }, [query]);
-  useEffect(() => {
+  if (query.range !== seenRange) {
+    setSeenRange(query.range);
     setCustomOpen(query.range === "custom");
-  }, [query.range]);
+  }
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   function go(patch: Partial<FinancialQuery>, history: "push" | "replace" = "push") {

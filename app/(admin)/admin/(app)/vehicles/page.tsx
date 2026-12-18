@@ -3,13 +3,12 @@ import { requireAdmin } from "@/lib/auth/session";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
-import { getAllVehicles, getFleetUsage, getKmRateCardRows, getUpcomingServices } from "@/lib/admin/live-queries";
+import { getAllVehicles, getFleetUsage, getUpcomingServices } from "@/lib/admin/live-queries";
 import { formatStamp } from "@/lib/corporate/format";
 import { fleetBaseSetting } from "@/lib/fleet/base-store";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { FleetBaseCard } from "./base-card";
 import { VehiclesComingSoonSync } from "./vehicles-coming-soon-sync";
-import { KmRateCard } from "./km-rate-card";
 import { catalogSoonModels, comingSoon, ensureTrailerVehicle, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -35,13 +34,12 @@ async function VehiclesContent() {
       "Manage luxury electric vehicle inventory, ILT compliance telemetry, and automated driver credential blocks.",
   };
   await ensureTrailerVehicle();
-  const [vehicles, base, usage, services, soon, kmRows] = await Promise.all([
+  const [vehicles, base, usage, services, soon] = await Promise.all([
     getAllVehicles(),
     fleetBaseSetting(),
     getFleetUsage(),
     getUpcomingServices(),
     comingSoon(),
-    getKmRateCardRows(),
   ]);
   const saved = base.updatedAt
     ? interpolate(base.updatedBy ? admin.vehicles.baseSavedBy : admin.vehicles.baseSavedAt, {

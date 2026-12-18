@@ -262,10 +262,12 @@ export async function updateCorporatePartner(formData: FormData) {
     revalidatePath(`/admin/corporate/${id}/edit`);
     revalidatePath("/admin/corporate");
     return { ok: true };
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("❌ Error updating corporate partner:", error);
 
-    if (error?.code === "23505" || error?.message?.includes("unique constraint")) {
+    const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "";
+    const message = error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "";
+    if (code === "23505" || message.includes("unique constraint")) {
       return { ok: false, error: "This email or KvK is already registered to another partner." };
     }
 

@@ -1857,7 +1857,6 @@ import {
   readWallClock,
   type ChangeField,
 } from "@/lib/concierge/details";
-import { siteConfig } from "@/lib/site-config";
 import {
   BOOKING_TOOL,
   SHOW_CARS_TOOL,
@@ -1884,7 +1883,7 @@ import { fuzzyBookingIntent } from "@/lib/concierge/intent";
 import { bestMatch } from "@/lib/concierge/match";
 import { recordTurn, SESSION_ID } from "@/lib/concierge/store";
 import type { ConciergeMessageMeta } from "@/lib/db/schema";
-import { bagCapacity, FLEET, normalizeVehicleKey, recommendBookingVehicle, vehicleByKey } from "@/lib/fleet/vehicles";
+import { bagCapacity, FLEET, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
 import {
   dayKind,
   displayHourly,
@@ -2940,7 +2939,6 @@ function inferLocationPicker(
     return currentPicker;
   }
 
-  const asksDropoff = /\b(driven to|dropped off|drop ?off|destination|where to|where are you heading|waarheen|afzetten)\b/i.test(replyText);
   const asksPickup = /\b(pick ?up|picked up|collection|where from|ophalen)\b/i.test(replyText);
 
   if (draft.from && !draft.to && draft.mode !== "hourly") {

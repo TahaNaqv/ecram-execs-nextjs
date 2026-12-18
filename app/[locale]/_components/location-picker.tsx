@@ -84,19 +84,24 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect }: Pro
   const [results, setResults] = useState<LocationSuggestion[]>([]);
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const pickerKey = `${picker.field}\u0000${picker.query ?? ""}`;
+  const [seenPicker, setSeenPicker] = useState(pickerKey);
+  if (pickerKey !== seenPicker) {
+    setSeenPicker(pickerKey);
+    setValue(picker.query ?? "");
+  }
+  if (value.trim().length < 2 && (results.length > 0 || loading)) {
+    setResults([]);
+    setLoading(false);
+  }
 
   useEffect(() => {
-    setValue(picker.query ?? "");
     inputRef.current?.focus();
   }, [picker.field, picker.query]);
 
   useEffect(() => {
     const q = value.trim();
-    if (q.length < 2) {
-      setResults([]);
-      setLoading(false);
-      return;
-    }
+    if (q.length < 2) return;
 
     const controller = new AbortController();
     const timer = setTimeout(async () => {
