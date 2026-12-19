@@ -1892,7 +1892,7 @@ import {
   displayHourly,
   formatCents,
 } from "@/lib/pricing/rates";
-import { CHAT_EXTRA_KEYS, EXTRAS, extraName, type ExtraNames } from "@/lib/pricing/extras";
+import { CHAT_EXTRA_KEYS, EXTRAS, extraName, TRAILER_KEY, trailerHourlyRates, type ExtraNames } from "@/lib/pricing/extras";
 import { quoteDraft, type ChatQuote } from "@/lib/concierge/price";
 import {
   asksAboutPrice,
@@ -1906,6 +1906,14 @@ import { getDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { withinLimit } from "@/lib/rate-limit";
 import { visitor } from "@/lib/request-meta";
+
+/**
+ * The trailer's public hourly price (VAT included) the chat quotes: as the team saved it on the admin Fleet page. Read at the
+ * start of each request; the same for every visitor, so one value for the process is enough.
+ */
+let chatTrailerHourly = EXTRAS[TRAILER_KEY].hourly!.gross.public;
+const hourlyGross = (key: string, spec: (typeof EXTRAS)[keyof typeof EXTRAS]) =>
+  key === TRAILER_KEY ? chatTrailerHourly : spec.hourly!.gross.public;
 
 type BookingStepName = "journey" | "car" | "extras" | "details" | "review";
 const FLOW_STEPS: BookingStepName[] = ["journey", "car", "extras", "details", "review"];
@@ -2529,8 +2537,8 @@ function addOnCatalog(names: ExtraNames, locale: string, offers: { key: string; 
         : " Unavailable. Do not offer or book this add-on."
       : "";
     if (spec.hourly) {
-      const from = spec.hourly.gross.public * spec.hourly.minHours;
-      return [`- ${label}: from ${formatCents(from, locale)} incl. ${vatPct(spec.vatRate)} VAT (${formatCents(spec.hourly.gross.public, locale)}/hour, min ${spec.hourly.minHours} hours).${status}`];
+      const from = hourlyGross(key, spec) * spec.hourly.minHours;
+      return [`- ${label}: from ${formatCents(from, locale)} incl. ${vatPct(spec.vatRate)} VAT (${formatCents(hourlyGross(key, spec), locale)}/hour, min ${spec.hourly.minHours} hours).${status}`];
     }
     return [`- ${label}: ${formatCents(spec.unit, locale)} before ${vatPct(spec.vatRate)} VAT.${status}`];
   }).join("\n");
@@ -2540,7 +2548,7 @@ function addOnPriceLine(names: ExtraNames, locale: string, openKeys?: ReadonlySe
   return CHAT_EXTRA_KEYS.filter((key) => !openKeys || openKeys.has(key)).map((key) => {
     const spec = EXTRAS[key];
     if (spec.hourly) {
-      const from = spec.hourly.gross.public * spec.hourly.minHours;
+      const from = hourlyGross(key, spec) * spec.hourly.minHours;
       return `${extraName(names, { key })} from ${formatCents(from, locale)}`;
     }
     return `${extraName(names, { key })} ${formatCents(spec.unit, locale)}`;
@@ -2723,7 +2731,7 @@ function buildExtrasCarouselItems(names: ExtraNames, locale: string, openKeys?: 
   return CHAT_EXTRA_KEYS.filter((key) => !openKeys || openKeys.has(key)).map((key) => {
     const spec = EXTRAS[key];
     if (spec.hourly) {
-      const fromCents = spec.hourly.gross.public * spec.hourly.minHours;
+      const fromCents = hourlyGross(key, spec) * spec.hourly.minHours;
       return {
         key,
         name: extraName(names, { key }),
@@ -3010,6 +3018,7 @@ export async function POST(req: Request) {
       readAddonOffers().catch(() => []),
       bookableAddonKeys().catch(() => new Set<string>()),
     ]);
+    chatTrailerHourly = trailerHourlyRates(rateOverrides).public;
     const openAddonKeys = openAddons;
     const stripTrailer = (draft: Draft) => withoutUnsupportedTrailer(draft, liveOffers) as Draft;
     const liveOffers: LiveCar[] = bookableVehicles(liveFleet, unavailable).map((offer) => ({

@@ -88,7 +88,7 @@ test("the model changes the draft step by step; the server says what is missing,
   expect(field(second.form, "phoneCountry")).toEqual(["31"]);
   expect(field(second.form, "phone")).toEqual(["0612345678"]);
   expect(field(second.form, "email")).toEqual(["jan@example.com"]);
-  expect(second.summary).toMatchObject({ mode: "oneway", from: "Schiphol Airport", to: "Hotel Des Indes, The Hague", passengers: 2, bags: 1, car: "Audi E-Tron GT", name: "Jan de Vries", phone: "+31 0612345678" });
+  expect(second.summary).toMatchObject({ mode: "oneway", from: "Schiphol Airport", to: "Hotel Des Indes, The Hague", passengers: 2, bags: 1, car: "Audi A6 Sportback e-tron S edition", name: "Jan de Vries", phone: "+31 0612345678" });
   expect(String(second.summary?.when)).toMatch(/09:00/);
 });
 
@@ -143,7 +143,7 @@ test("an hourly booking needs hours, not a destination; phone numbers are split 
     expect(field(r.form, "vehicle"), typed).toEqual(["audi"]);
     expect(field(r.form, "phoneCountry"), typed).toEqual([country]);
     expect(field(r.form, "phone"), typed).toEqual([digits]);
-    expect(r.summary).toMatchObject({ mode: "hourly", hours: 4, car: "Audi E-Tron GT" });
+    expect(r.summary).toMatchObject({ mode: "hourly", hours: 4, car: "Audi A6 Sportback e-tron S edition" });
   }
   // A country code we do not offer is not guessed at
   model.reset();

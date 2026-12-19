@@ -2,8 +2,7 @@
 
 import { refresh } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
-import { cleanEmail, deleteContact, recordOptIn, setContactStatus, syncPending } from "@/lib/marketing/contacts";
-import { mailchimpConnected } from "@/lib/marketing/mailchimp";
+import { cleanEmail, deleteContact, newsletterService, recordOptIn, setContactStatus, syncPending } from "@/lib/marketing/contacts";
 
 type Result = { ok: true; message?: string } | { error: string };
 const UUID = /^[0-9a-f-]{36}$/i;
@@ -39,11 +38,13 @@ export async function changeContact(formData: FormData): Promise<Result> {
   return { ok: true };
 }
 
-/** Sends every change Mailchimp has not had yet. */
+/** Sends every change Brevo (or Mailchimp) has not had yet. */
 export async function syncNow(): Promise<Result> {
   await requireArea("/admin/newsletter");
-  if (!mailchimpConnected()) return { error: "Mailchimp is not connected yet." };
+  const service = newsletterService();
+  if (!service) return { error: "Brevo is not connected yet." };
+  const name = service === "brevo" ? "Brevo" : "Mailchimp";
   const { synced, failed } = await syncPending();
   refresh();
-  return failed > 0 ? { error: `${synced} sent to Mailchimp, ${failed} failed. The reason is shown on each contact.` } : { ok: true, message: `${synced} sent to Mailchimp.` };
+  return failed > 0 ? { error: `${synced} sent to ${name}, ${failed} failed. The reason is shown on each contact.` } : { ok: true, message: `${synced} sent to ${name}.` };
 }

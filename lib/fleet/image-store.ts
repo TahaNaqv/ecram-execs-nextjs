@@ -1,5 +1,5 @@
 import "server-only";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { MAX_VEHICLE_PHOTO_BYTES, MAX_VEHICLE_PHOTOS, vehiclePhotoAspectOk } from "@/lib/fleet/photo-rules";
 
@@ -216,6 +216,50 @@ export async function saveFleetImages(
 }
 
 /** Removes numbered files that are no longer part of the saved gallery. */
+/**
+ * Gives a car its own copy of photos uploaded for another car (the Duplicate button on the admin Fleet page, Dec 2026), so
+ * deleting or re-photographing the original never takes them away. Its own uploads and other photos (/assets) stay as they
+ * are; the order is kept.
+ */
+export async function adoptFleetImages(id: string, urls: readonly string[]): Promise<{ ok: true; urls: string[] } | { ok: false; error: string }> {
+  if (!ID_RE.test(id)) return { ok: false, error: "invalid" };
+  const foreign = (url: string) => {
+    const match = /^\/api\/fleet-images\/([a-z0-9_]{1,64})\/([1-8]\.(?:jpg|png|webp))(?:\?.*)?$/.exec(url);
+    return match && match[1] !== id ? { from: match[1], file: match[2] } : null;
+  };
+  if (!urls.some((url) => foreign(url))) return { ok: true, urls: [...urls] };
+  const own = (url: string) => new RegExp(`^/api/fleet-images/${id}/([1-8])\\.`).exec(url)?.[1];
+  const used = new Set(urls.map(own).filter(Boolean).map(Number));
+  const dir = path.join(fleetImagesRoot(), id);
+  await mkdir(dir, { recursive: true });
+  const out: string[] = [];
+  for (const url of urls) {
+    const source = foreign(url);
+    if (!source) {
+      out.push(url);
+      continue;
+    }
+    let slot = 0;
+    for (let n = 1; n <= MAX_FILES; n++) {
+      if (!used.has(n)) {
+        slot = n;
+        break;
+      }
+    }
+    if (!slot) return { ok: false, error: "count" };
+    const name = `${slot}.${source.file.split(".")[1]}`;
+    try {
+      await copyFile(path.join(fleetImagesRoot(), source.from, source.file), path.join(dir, name));
+    } catch {
+      // The original's file is gone: leave the photo out rather than refuse the save
+      continue;
+    }
+    used.add(slot);
+    out.push(fleetImageUrl(id, name));
+  }
+  return { ok: true, urls: out };
+}
+
 export async function pruneFleetImages(id: string, keepSlots: ReadonlySet<number>) {
   if (!ID_RE.test(id)) return;
   const dir = path.join(fleetImagesRoot(), id);

@@ -92,3 +92,34 @@ test("an expected window longer than the limit is rejected", () => {
   );
   assert.equal(parsed.ok, false);
 });
+
+test("fleet order: available now first, then by quarter, then the client's model order", async () => {
+  const { compareFleetOffers } = await import("../lib/fleet/coming-soon.ts");
+  const cars = [
+    { name: "Mercedes-Benz E-Class EQ", soon: true, expected: "Q4 2027" },
+    { name: "Mercedes-Benz VLE 300", soon: true, expected: "Q2 2027" },
+    { name: "Range Rover EV", soon: true, expected: "Q2 2027" },
+    { name: "Cadillac Escalade IQ", soon: true, expected: "Q2 2027" },
+    { name: "Cadillac Lyriq Premium Luxury", soon: true, expected: "Q2 2027" },
+    { name: "Mercedes-Benz eSprinter 420 RWD PRO", soon: true, expected: "Q3 2027" },
+    { name: "Hongqi E-HS9 President", soon: true, expected: "Q1 2027" },
+    { name: "Test car", soon: true, expected: null },
+    { name: "Audi A6 Sportback e-tron S edition", soon: true, expected: "Q1 2027" },
+    { name: "Zeta available", soon: false, expected: null },
+  ];
+  assert.deepEqual(
+    [...cars].sort(compareFleetOffers).map((car) => car.name),
+    [
+      "Zeta available",
+      "Audi A6 Sportback e-tron S edition",
+      "Hongqi E-HS9 President",
+      "Cadillac Lyriq Premium Luxury",
+      "Cadillac Escalade IQ",
+      "Range Rover EV",
+      "Mercedes-Benz VLE 300",
+      "Mercedes-Benz eSprinter 420 RWD PRO",
+      "Mercedes-Benz E-Class EQ",
+      "Test car",
+    ],
+  );
+});

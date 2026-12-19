@@ -38,7 +38,7 @@ test("every car has the rate and the kilometres the 2027 card gives it", () => {
     expect(displayHourly(key, "corporate", "sunday")).toBe(corporate[2]);
   }
   // A car named as the admin's Vehicles page names it is the same car
-  expect(hourlyRate("Audi E-Tron GT", "public", "weekday")).toBe(9500);
+  expect(hourlyRate("Audi A6 Sportback e-tron S edition", "public", "weekday")).toBe(9500);
   expect(hourlyRate("a bicycle", "public", "weekday")).toBeNull();
 });
 

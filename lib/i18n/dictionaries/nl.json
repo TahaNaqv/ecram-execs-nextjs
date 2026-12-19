@@ -1203,6 +1203,7 @@
       "telemetryLive": "100% BEV-telemetrie live",
       "mapEmpty": "Vandaag geen bevestigde ritten met een route.",
       "svcMoneybird": "Moneybird (facturen)",
+      "svcBrevo": "Brevo (nieuwsbrief)",
       "fleetPerModel": "Beschikbaar per model",
       "fleetPerModelTitle": "{active} van {units} aan"
     },

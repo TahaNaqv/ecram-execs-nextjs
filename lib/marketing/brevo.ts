@@ -89,3 +89,75 @@ export async function sendNewsletterConfirmation(input: { email: string; name?: 
     console.error("[brevo] confirmation email not sent", error);
   }
 }
+
+const CONTACTS_URL = "https://api.brevo.com/v3/contacts";
+
+/** True when the server has a Brevo key: the newsletter list is kept in Brevo (list BREVO_LIST_ID, 3 by default). */
+export function brevoConnected(): boolean {
+  return Boolean(process.env.BREVO_API_KEY?.trim());
+}
+
+export function brevoListId(): number {
+  return positiveInt(process.env.BREVO_LIST_ID, 3);
+}
+
+async function brevoCall(method: "GET" | "PUT" | "DELETE" | "POST", email: string | null, body?: unknown): Promise<Response> {
+  const apiKey = process.env.BREVO_API_KEY?.trim();
+  if (!apiKey) throw new Error("Brevo is not connected");
+  return fetch(email == null ? CONTACTS_URL : `${CONTACTS_URL}/${encodeURIComponent(email)}`, {
+    method,
+    headers: { "api-key": apiKey, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    cache: "no-store",
+    // Short: a booking made in the chat waits for its newsletter sync
+    signal: AbortSignal.timeout(5_000),
+  });
+}
+
+async function failure(response: Response, what: string): Promise<Error> {
+  const detail = await response.text().catch(() => "");
+  let message = "";
+  try {
+    message = (JSON.parse(detail) as { message?: string }).message ?? "";
+  } catch {}
+  return new Error(`Brevo ${what} failed (${response.status}${message ? `: ${message}` : ""})`);
+}
+
+/** The contact as Brevo has it, or null when Brevo does not know the address. */
+export async function brevoContact(email: string): Promise<{ listIds: number[]; blacklisted: boolean } | null> {
+  const response = await brevoCall("GET", email);
+  if (response.status === 404) return null;
+  if (!response.ok) throw await failure(response, "lookup");
+  const data = (await response.json()) as { listIds?: number[]; emailBlacklisted?: boolean };
+  return { listIds: Array.isArray(data.listIds) ? data.listIds : [], blacklisted: Boolean(data.emailBlacklisted) };
+}
+
+/** Takes the address off the newsletter list; `block` also stops every Brevo email to it (someone who asked to be removed). */
+export async function brevoUnsubscribe(email: string, block = false): Promise<void> {
+  const contact = await brevoContact(email);
+  if (!contact) {
+    if (!block) return;
+    // Not in Brevo yet (perhaps a confirmation email is still open): create it blocked, so a later confirmation or footer
+    // sign-up cannot add them
+    const created = await brevoCall("POST", null, { email, emailBlacklisted: true, updateEnabled: true });
+    if (!created.ok) throw await failure(created, "block");
+    return;
+  }
+  const list = brevoListId();
+  const onList = contact.listIds.includes(list);
+  if (!onList && (!block || contact.blacklisted)) return;
+  const response = await brevoCall("PUT", email, { ...(onList ? { unlinkListIds: [list] } : {}), ...(block ? { emailBlacklisted: true } : {}) });
+  if (!response.ok && response.status !== 404) throw await failure(response, "unsubscribe");
+}
+
+/** Lifts the block "Removed" set, when the team subscribes someone again. */
+export async function brevoUnblock(email: string): Promise<void> {
+  const response = await brevoCall("PUT", email, { emailBlacklisted: false });
+  if (!response.ok && response.status !== 404) throw await failure(response, "unblock");
+}
+
+/** Erases the contact from Brevo altogether. An address Brevo does not know is already gone. */
+export async function brevoDelete(email: string): Promise<void> {
+  const response = await brevoCall("DELETE", email);
+  if (!response.ok && response.status !== 404) throw await failure(response, "delete");
+}

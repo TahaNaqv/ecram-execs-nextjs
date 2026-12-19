@@ -13,7 +13,7 @@ import { requireArea } from "@/lib/auth/session";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { galleryImages, fleetImageSlot } from "@/lib/fleet/gallery-images";
 import { MAX_VEHICLE_PHOTOS } from "@/lib/fleet/photo-rules";
-import { pruneFleetImages, removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
+import { adoptFleetImages, pruneFleetImages, removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
 import {
   applyOverallRateAdjustment,
   type DayKind,
@@ -246,7 +246,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
 
   const files = imageFiles(formData).filter((file) => file.size > 0);
   const replaced = new Set(formData.getAll("replacedImageUrls").map(String));
-  const kept = galleryImages(formData.getAll("existingImages").map(String).filter((url) => !replaced.has(url)));
+  let kept = galleryImages(formData.getAll("existingImages").map(String).filter((url) => !replaced.has(url)));
   if (kept.length + files.length > MAX_VEHICLE_PHOTOS) return { ok: false, error: "count" };
   let id = existingId && slug(existingId) === existingId ? existingId : slug(name);
   if (!id) return { ok: false, error: "name" };
@@ -256,9 +256,19 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     if (taken.length > 0) id = `${id.slice(0, 60)}_${Date.now().toString(36)}`.slice(0, 64);
   }
 
+  // A duplicated car arrives with the original's photos: it gets copies of its own
+  const adopted = await adoptFleetImages(id, kept);
+  if (!adopted.ok) {
+    if (!existingId) await removeFleetImages(id);
+    return { ok: false, error: adopted.error };
+  }
+  kept = adopted.urls;
   const keptSlots = kept.map((url) => fleetImageSlot(id, url)).filter((slot): slot is number => slot != null);
   const saved = await saveFleetImages(id, files, { replace: keptSlots.length === 0, reserved: keptSlots });
-  if (!saved.ok) return { ok: false, error: saved.error };
+  if (!saved.ok) {
+    if (!existingId) await removeFleetImages(id);
+    return { ok: false, error: saved.error };
+  }
   const images = galleryImages([...kept, ...saved.urls]);
 
   const allowanceProvided = !trailer && rawAllowance != null && rawAllowance !== "—";
@@ -333,6 +343,18 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     canTowTrailer,
   };
 
+  // Duplicate (admin Fleet page): the new car starts switched off and keeps the original's coming-soon state, so a model that
+  // is not bookable yet does not become bookable through its copy (review of 20 Dec 2026)
+  const copyFromId = existingId ? null : optionalText(formData, "copyFrom");
+  const [copySourceRow] = copyFromId
+    ? await db
+        .select({ comingSoon: vehicles.comingSoon, comingSoonExpected: vehicles.comingSoonExpected })
+        .from(vehicles)
+        .where(eq(vehicles.id, copyFromId))
+        .limit(1)
+    : [];
+  const copySource = copySourceRow ? { comingSoon: copySourceRow.comingSoon, comingSoonExpected: copySourceRow.comingSoonExpected } : null;
+
   const writeVehicleRow = async (rowValues: Partial<typeof catalog> & Pick<typeof catalog, "name">) => {
     if (existingId) {
       await db.transaction(async (tx) => {
@@ -340,7 +362,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
         if (modelKey && modelKey !== existingId) await rekeyBookings(tx, existingId, modelKey);
       });
     } else {
-      await db.insert(vehicles).values({ id, status: modelKey ? "available" : "unavailable", ...rowValues });
+      await db.insert(vehicles).values({ id, status: modelKey && !copySource ? "available" : "unavailable", ...copySource, ...rowValues });
     }
   };
 

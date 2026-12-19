@@ -9,7 +9,7 @@ import {
   type CloseProtectionRateOverrides,
   type CloseProtectionTierKey,
 } from "./close-protection.ts";
-import { priceExtras, type ExtraLine, type ExtraPick } from "./extras.ts";
+import { priceExtras, trailerHourlyRates, type ExtraLine, type ExtraPick } from "./extras.ts";
 
 export const RATE_CARD_VERSION = "2027-02";
 export const RATE_OVERRIDES_KEY = "rate_card_overrides_v1";
@@ -333,7 +333,11 @@ export function priceBooking(input: PriceInput): Price | null {
   const feeVat = Math.round(fee * SERVICE_FEE_VAT_RATE);
   const cpTier = normalizeCloseProtectionTier(input.closeProtection);
   const cpLine = priceCloseProtection(cpTier, input.closeProtectionRates);
-  const baseExtras = priceExtras(input.extras ?? [], { segment: input.segment, legHours: legs.map((leg) => leg.hours) });
+  const baseExtras = priceExtras(input.extras ?? [], {
+    segment: input.segment,
+    legHours: legs.map((leg) => leg.hours),
+    trailerRates: trailerHourlyRates(overrides),
+  });
   const extras: ExtraLine[] = cpLine
     ? [
         ...baseExtras,

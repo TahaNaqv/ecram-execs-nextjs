@@ -99,3 +99,40 @@ export function comingSoonFromRows(rows: SoonStatusRow[]): ComingSoon {
   }
   return soon;
 }
+
+/**
+ * The client's order within one availability window (Dec 2026): Audi A6 Sportback, Hongqi (Q1); Lyriq, Escalade IQ, Range Rover,
+ * VLE 300 (Q2); eSprinter (Q3); E-Class EQ (Q4). Matched on the name so a second car of a model sorts with the first.
+ */
+const FLEET_NAME_ORDER = [/a6 sportback|e-?tron/i, /hongqi/i, /lyriq/i, /escalade/i, /range rover/i, /vle/i, /sprinter/i, /e-class/i];
+
+/** "Q2 2027" as a number that sorts by time; anything else (no date yet, free text) after every dated window. */
+export function expectedRank(expected: string | null | undefined): number {
+  const match = /\bQ([1-4])\s*[-/]?\s*(20\d{2})\b/i.exec(expected ?? "");
+  return match ? Number(match[2]) * 4 + Number(match[1]) : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * The order of the fleet page and the booking form (the client, Dec 2026): available now first, then by expected quarter
+ * (Q1 → Q4), then the client's own order of the models, then by name.
+ */
+export function compareFleetOffers(
+  a: { name: string; soon?: boolean; expected?: string | null },
+  b: { name: string; soon?: boolean; expected?: string | null },
+): number {
+  const soonA = offerIsSoon(a);
+  const soonB = offerIsSoon(b);
+  if (soonA !== soonB) return soonA ? 1 : -1;
+  if (soonA) {
+    const byWindow = expectedRank(a.expected) - expectedRank(b.expected);
+    if (byWindow !== 0 && Number.isFinite(byWindow)) return byWindow;
+    if (!Number.isFinite(expectedRank(a.expected)) !== !Number.isFinite(expectedRank(b.expected))) {
+      return Number.isFinite(expectedRank(a.expected)) ? -1 : 1;
+    }
+  }
+  const place = (name: string) => {
+    const index = FLEET_NAME_ORDER.findIndex((pattern) => pattern.test(name));
+    return index === -1 ? FLEET_NAME_ORDER.length : index;
+  };
+  return place(a.name) - place(b.name) || a.name.localeCompare(b.name);
+}

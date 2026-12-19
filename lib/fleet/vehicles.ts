@@ -118,8 +118,6 @@ export type FleetVehicle = {
    * comingSoon), and a coming-soon model is shown greyed out on the booking form and cannot be booked (27 Nov 2026).
    */
   expected?: string;
-  /** Has no tow bar: the luggage trailer cannot be booked behind it (the Audi e-tron GT, the client 26 Nov 2026) */
-  noTrailer?: true;
 };
 
 export const MAX_GALLERY_IMAGES = 8;
@@ -177,11 +175,10 @@ export const FLEET: FleetVehicle[] = [
     },
   },
   {
-    // The key stays "audi" (stored on every booking made so far); the model is the e-tron GT, as the client lists it on
-    // the Corporate Partner form.
+    // The key stays "audi" (stored on every booking made so far). The client, Dec 2026: the A6 Sportback e-tron S edition
+    // replaces the e-tron GT (4 seats, 1-2 passengers recommended) and it has a tow bar, so the luggage trailer can go behind it.
     key: "audi",
-    name: "Audi E-Tron GT",
-    noTrailer: true,
+    name: "Audi A6 Sportback e-tron S edition",
     images: [
       "/assets/fleet-audi-v2.jpg",
       "/assets/fleet-audi-gallery-2.jpg",
@@ -194,21 +191,21 @@ export const FLEET: FleetVehicle[] = [
     drivetrain: "bev",
     specs: {
       passengers: 4,
-      rangeKm: 609,
+      rangeKm: 750,
       rangeStandard: "WLTP",
       luggage: {
-        en: "405 litres in the boot, plus about 80 litres in the front trunk.",
-        nl: "405 liter in de kofferbak, plus ongeveer 80 liter in de voorste kofferbak.",
+        en: "502 litres in the boot, plus a small front trunk for charging cables.",
+        nl: "502 liter in de kofferbak, plus een kleine voorste kofferbak voor de laadkabels.",
       },
       amenities: COMMON_AMENITIES,
       verified: {
         status: "draft",
-        source: "Published e-tron GT figures (carsguide.com.au, 2025 e-tron GT S)",
-        url: "https://www.carsguide.com.au/audi/e-tron-gt/2025",
-        checkedOn: "2026-10-21",
+        source: "Published A6 Sportback e-tron figures (Motor1, launch coverage: up to 466 miles / 750 km WLTP, 502 L boot)",
+        url: "https://www.motor1.com/news/728537/audi-a6-etron-sportback-estate-debut/",
+        checkedOn: "2026-12-20",
         by: "Claude (research)",
         caveat:
-          "Replaces the earlier draft, which described the A6 e-tron (the client lists this car as the e-tron GT, and a QA report asked for the model name). Range is for the S grade (up to 609 km WLTP); the RS grades are about 592-599 km and have a 350 L boot. Sources disagree on seats (4 in Audi's UK listing, 5 in Australian ones); 4 is used for a chauffeured trip. The photographs are AI-generated and show a saloon that is not clearly an e-tron GT: replace them. Confirm the grade the fleet car is, then mark verified.",
+          "750 km is the best range in the A6 Sportback e-tron line-up (100 kWh, rear-wheel drive); the S edition trim may be a little lower. Seats: 5 in the car, 4 used for a chauffeured trip (the client). The fallback photographs above are of an A8 saloon, not this car: the client is to supply real ones. Confirm the exact version, then mark verified.",
       },
     },
   },
@@ -427,6 +424,8 @@ const ID_ALIASES: Record<string, VehicleKey> = {
   audi_e_tron: "audi",
   audi_e_tron_gt: "audi",
   audi_etron_gt: "audi",
+  audi_a6_sportback_e_tron: "audi",
+  audi_a6_sportback_e_tron_s_edition: "audi",
   cadillac_escalade: "cadillac_escalade",
   cadillac_escalade_iq: "cadillac_escalade",
   range_rover: "range_rover",

@@ -40,6 +40,7 @@ export function ExtrasStep({
   trailerBlocked,
   hideTrailer = false,
   addonOffers = [],
+  trailerRates,
   copy: t,
   names,
   onChange,
@@ -55,6 +56,8 @@ export function ExtrasStep({
   trailerBlocked: string | null;
   /** Hide the luggage trailer when the chosen cars have no tow bar. */
   hideTrailer?: boolean;
+  /** The trailer's hourly prices incl. VAT as the team saved them (lib/pricing/extras.ts trailerHourlyRates) */
+  trailerRates?: Record<Segment, number>;
   addonOffers?: { key: string; name?: string; availability: string; expected: string | null; bookable: boolean }[];
   copy: BookingCopy;
   names: AddOnsCopy;
@@ -78,7 +81,8 @@ export function ExtrasStep({
   // Fixed-price add-ons, before VAT. The trailer is priced on review from hours.
   const subtotal = extras.filter((e) => !EXTRAS[e.key].hourly).reduce((sum, e) => sum + EXTRAS[e.key].unit * e.count, 0);
   const trailerSpec = EXTRAS[TRAILER_KEY].hourly!;
-  const trailerMinimum = trailerSpec.gross[segment] * trailerSpec.minHours;
+  const trailerHourly = (trailerRates ?? trailerSpec.gross)[segment];
+  const trailerMinimum = trailerHourly * trailerSpec.minHours;
   const trailerPicked = Boolean(picked(TRAILER_KEY)) && !hideTrailer;
 
   const card = (key: ExtraKey) => {
@@ -117,10 +121,10 @@ export function ExtrasStep({
             <p className="m-0 pt-1 text-[14px] font-medium text-ink-700 tabular-nums">
               {spec.hourly
                 ? interpolate(t.extrasHourly, {
-                    price: euro(spec.hourly.gross[segment]),
+                    price: euro(key === TRAILER_KEY ? trailerHourly : spec.hourly.gross[segment]),
                     rate: Math.round(spec.vatRate * 100),
                     hours: spec.hourly.minHours,
-                    minimum: euro(spec.hourly.gross[segment] * spec.hourly.minHours),
+                    minimum: euro((key === TRAILER_KEY ? trailerHourly : spec.hourly.gross[segment]) * spec.hourly.minHours),
                   })
                 : interpolate(t.extrasPrice, { price: euro(spec.unit), rate: Math.round(spec.vatRate * 100) })}
             </p>

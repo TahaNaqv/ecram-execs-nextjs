@@ -2645,7 +2645,7 @@ import {
   type Segment,
   SERVICE_FEE_CENTS,
 } from "@/lib/pricing/rates";
-import { extraName, TRAILER_KEY, TRAILER_SUITCASES } from "@/lib/pricing/extras";
+import { extraName, TRAILER_KEY, TRAILER_SUITCASES, trailerHourlyRates } from "@/lib/pricing/extras";
 import { labelledRoute } from "@/lib/quotes/route-labels";
 import { cleanPhoneInput, PASTE_MAX } from "@/lib/phone";
 import { VehicleGallery, type GalleryCopy } from "../vehicle-gallery";
@@ -3214,6 +3214,7 @@ export function BookingFlow({
           trailerBlocked={trailerBookable ? trailerBlockReason(trip, t, towByKey) : t.trailerComingSoon}
           hideTrailer={Boolean(trailerBookable && trailerBlockReason(trip, t, towByKey) === t.trailerNoTow && (trip.cars.length > 0 || trip.vehicle === "advise"))}
           addonOffers={addonOffers}
+          trailerRates={trailerHourlyRates(rateOverrides)}
           copy={t}
           names={addOns}
           onChange={(extras) => setTrip((current) => keepTrip({ ...current, extras }))}
@@ -3482,7 +3483,9 @@ function CarStep({
   onBack: () => void;
   onNext: () => void;
 }) {
-  const cars = vehicles.flatMap((offer) => {
+  // One card per offer. Coming-soon cars use it too, for their photos-and-details button (the client, Dec 2026: a car of
+  // its own, such as the Lyriq, had none).
+  const toCard = (offer: OfferedVehicle) => {
     const known = FLEET.find((vehicle) => vehicle.key === normalizeVehicleKey(offer.key));
     if (known) {
       const liveSeats = offer.seats ?? known.specs?.passengers ?? null;
@@ -3540,7 +3543,8 @@ function CarStep({
         includedKm: offer.includedKmPerHour !== undefined ? offer.includedKmPerHour : (kmPerHour(offer.key, rateOverrides) ?? 40),
       },
     ];
-  });
+  };
+  const cars = vehicles.flatMap(toCard);
 
   const party = guestsText(t, trip.pax);
   const totalCars = trip.cars.reduce((n, c) => n + c.count, 0);
@@ -3801,6 +3805,7 @@ function CarStep({
           if (!name) return [];
           const image = offer.images?.[0] ?? known?.images[0];
           const seats = offer.seats ?? known?.specs?.passengers ?? null;
+          const details = toCard(offer)[0]?.vehicle ?? known;
           return [
             <li key={known?.key ?? offer.key} className="relative flex h-full">
               <div aria-disabled="true" className="box-border flex h-full flex-col rounded-2xl border border-solid border-ink-225 bg-white p-2 text-ink-950">
@@ -3824,10 +3829,10 @@ function CarStep({
                   {offer.expected ? interpolate(t.carExpected, { when: offer.expected }) : t.carComingSoon}
                 </span>
               </div>
-              {known ? (
+              {details ? (
                 <button
                   type="button"
-                  onClick={() => onDetails(known)}
+                  onClick={() => onDetails(details)}
                   aria-label={interpolate(t.carDetails, { car: name })}
                   className="absolute top-[18px] right-[18px] grid size-9 cursor-pointer place-items-center rounded-full border-0 bg-[#ffffff] text-[#10224f] shadow-sm hover:bg-[#e8eeff]"
                 >

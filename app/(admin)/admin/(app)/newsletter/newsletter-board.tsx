@@ -25,7 +25,7 @@ const SOURCE: Record<ContactView["source"], string> = {
   booking: "Booking form",
   corporate: "Corporate sign-up",
   manual: "Added by the team",
-  mailchimp: "Mailchimp form",
+  mailchimp: "Mailchimp form (before Brevo)",
 };
 const STATUS: Record<ContactView["status"], { label: string; tone: string }> = {
   subscribed: { label: "Subscribed", tone: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
@@ -38,7 +38,7 @@ export function NewsletterBoard({
   counts,
   status,
   q,
-  mailchimp,
+  service,
   page,
   pages,
   from,
@@ -49,13 +49,15 @@ export function NewsletterBoard({
   counts: { subscribed: number; unsubscribed: number; suppressed: number; pending: number };
   status: ContactView["status"] | null;
   q: string;
-  mailchimp: boolean;
+  /** Where the list is sent (lib/marketing/contacts.ts newsletterService) */
+  service: "brevo" | "mailchimp" | null;
   page: number;
   pages: number;
   from: number;
   to: number;
   total: number;
 }) {
+  const serviceName = service === "mailchimp" ? "Mailchimp" : "Brevo";
   const [adding, setAdding] = useState(false);
   const [confirm, setConfirm] = useState<{ contact: ContactView; to: "unsubscribed" | "suppressed" | "subscribed" | "delete" } | null>(null);
   const [pending, start] = useTransition();
@@ -123,16 +125,18 @@ export function NewsletterBoard({
           <a href="/admin/newsletter/export" download className={`${btn.base} ${btn.secondary} ${btn.md}`}>
             Export subscribed (CSV)
           </a>
-          {mailchimp ? (
+          {service ? (
             <button type="button" disabled={pending} onClick={sync} className={`${btn.base} ${btn.primary} ${btn.md}`}>
-              <RefreshIcon size={14} /> Sync to Mailchimp{counts.pending > 0 ? ` (${counts.pending})` : ""}
+              <RefreshIcon size={14} /> Sync to {serviceName}{counts.pending > 0 ? ` (${counts.pending})` : ""}
             </button>
           ) : null}
         </div>
-        <p className={`m-0 border-b border-zinc-100 px-5 py-2.5 text-xs ${mailchimp ? "text-emerald-800" : "text-zinc-500"}`}>
-          {mailchimp
-            ? "Mailchimp is connected: every change here is sent to the audience, and unsubscribes there come back here."
-            : "Mailchimp is not connected yet. The list is kept here; once the API key and audience are set on the server, “Sync to Mailchimp” sends it there."}
+        <p className={`m-0 border-b border-zinc-100 px-5 py-2.5 text-xs ${service ? "text-emerald-800" : "text-zinc-500"}`}>
+          {service === "brevo"
+            ? "Brevo is connected. Everyone who signs up gets Brevo’s confirmation email and joins the newsletter list once they confirm. Unsubscribing or removing someone here takes them off the list in Brevo. “Sync to Brevo” sends the confirmation email to everyone subscribed here who is not on the Brevo list yet. Sign-ups from the website’s newsletter form are kept in Brevo only."
+            : service === "mailchimp"
+              ? "Mailchimp is connected: every change here is sent to the audience, and unsubscribes there come back here."
+              : "Brevo is not connected. The list is kept here; once the Brevo API key is set on the server, “Sync to Brevo” sends changes there."}
         </p>
         {contacts.length === 0 ? (
           <p className="m-0 px-5 py-8 text-center text-sm text-zinc-500">{q || status ? "No contacts match." : "No one has agreed to the newsletter yet."}</p>
@@ -161,8 +165,8 @@ export function NewsletterBoard({
                     </td>
                     <td className="px-4 py-3">
                       <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${STATUS[contact.status].tone}`}>{STATUS[contact.status].label}</span>
-                      {mailchimp && contact.syncError ? <span className="mt-1 block max-w-56 text-[11px] text-red-700">{contact.syncError}</span> : null}
-                      {mailchimp && !contact.syncError && contact.syncPending ? <span className="mt-1 block text-[11px] text-zinc-400">Not yet in Mailchimp</span> : null}
+                      {service && contact.syncError ? <span className="mt-1 block max-w-56 text-[11px] text-red-700">{contact.syncError}</span> : null}
+                      {service && !contact.syncError && contact.syncPending ? <span className="mt-1 block text-[11px] text-zinc-400">Not yet sent to {serviceName}</span> : null}
                     </td>
                     <td className="px-5 py-3">
                       <div className="flex flex-wrap justify-end gap-1.5">
@@ -266,7 +270,7 @@ export function NewsletterBoard({
           <>
             <p className="m-0 text-sm text-zinc-700">
               {confirm.to === "delete"
-                ? "Their address is erased from this list and from Mailchimp. A later newsletter tick would add them again; use Remove instead if they must never get it. This cannot be undone."
+                ? `Their address is erased from this list and from ${serviceName}. A later newsletter tick would add them again; use Remove instead if they must never get it. This cannot be undone.`
                 : confirm.to === "suppressed"
                   ? "They no longer receive the newsletter and are never added again, not even by a new tick on a booking."
                   : "They no longer receive the newsletter. A new tick on a booking would add them again."}

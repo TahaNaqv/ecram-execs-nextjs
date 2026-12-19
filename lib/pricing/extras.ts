@@ -61,6 +61,24 @@ export const EXTRAS: Record<ExtraKey, ExtraSpec> = {
   newspapers: { unit: 1500, vatRate: 0.21, image: "/add-ons/newspapers.webp" },
 };
 
+/**
+ * The trailer's hourly prices, VAT included, per segment: what the team saved on the admin Fleet page (the rate overrides
+ * under TRAILER_RATE_KEY, its weekday rate; the trailer costs the same every day), else the client's rate card above. Its own
+ * key, not "trailer": the old trailer vehicle row wrote car rates (before VAT) there.
+ */
+export const TRAILER_RATE_KEY = "trailer_addon";
+export function trailerHourlyRates(
+  overrides?: Partial<Record<string, Partial<Record<Segment, Partial<Record<string, number>>>>>> | null,
+): Record<Segment, number> {
+  const base = EXTRAS[TRAILER_KEY].hourly!.gross;
+  const saved = overrides?.[TRAILER_RATE_KEY];
+  const pick = (segment: Segment) => {
+    const value = saved?.[segment]?.weekday;
+    return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : base[segment];
+  };
+  return { corporate: pick("corporate"), public: pick("public") };
+}
+
 /** The most of any one add-on a booking takes. */
 export const MAX_PER_EXTRA = 5;
 
@@ -122,14 +140,17 @@ export function hourlyExtraHours(spec: NonNullable<ExtraSpec["hourly"]>, legHour
  * The add-ons with their prices, before and after VAT. An hourly add-on (the trailer) needs the booking's segment and the
  * hours of each ride; without them it is left out rather than priced at nothing.
  */
-export function priceExtras(picks: ExtraPick[], ctx?: { segment: Segment; legHours: readonly number[] }): ExtraLine[] {
+export function priceExtras(
+  picks: ExtraPick[],
+  ctx?: { segment: Segment; legHours: readonly number[]; trailerRates?: Record<Segment, number> },
+): ExtraLine[] {
   return cleanExtras(picks).flatMap((p): ExtraLine[] => {
     const { unit, vatRate, hourly } = EXTRAS[p.key];
     if (hourly) {
       if (!ctx || ctx.legHours.length === 0) return [];
       const hours = hourlyExtraHours(hourly, ctx.legHours);
       // The rate includes VAT, as the rides' customer prices do: the VAT is the part of the gross at this rate
-      const gross = hourly.gross[ctx.segment] * hours * p.count;
+      const gross = (p.key === TRAILER_KEY && ctx.trailerRates ? ctx.trailerRates : hourly.gross)[ctx.segment] * hours * p.count;
       const vat = Math.round((gross * vatRate) / (1 + vatRate));
       const amount = gross - vat;
       return [{ ...p, unit: Math.round(amount / hours), amount, vatRate, vat, hours }];

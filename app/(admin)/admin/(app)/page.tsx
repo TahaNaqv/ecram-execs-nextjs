@@ -372,6 +372,7 @@ async function SystemHealthStatus() {
     googleMaps: d.svcAddress,
     mollie: d.svcMollie,
     moneybird: d.svcMoneybird,
+    brevo: d.svcBrevo,
     whatsappBusiness: d.svcWhatsappBusiness,
   };
   const labels: Record<HealthState, string> = {

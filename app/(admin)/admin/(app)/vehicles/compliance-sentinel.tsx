@@ -748,6 +748,9 @@ export function FleetComplianceSentinel({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editor, setEditor] = useState<EditableVehicleRow | null>(null);
+  // Duplicate (the client, Dec 2026): a second car of a model starts with the first one's photos, specs and rates; its
+  // plate, colour, APK and insurance dates are left to fill in
+  const [copyFrom, setCopyFrom] = useState<EditableVehicleRow | null>(null);
   const [draftModelKey, setDraftModelKey] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -840,7 +843,19 @@ export function FleetComplianceSentinel({
         ? vehicleModel(veh) ?? veh.modelKey ?? ""
         : modelKey || (veh?.modelKey ?? "");
     setEditor(veh && !isCatalogPlaceholder(veh.id) ? veh : null);
+    setCopyFrom(null);
     setDraftModelKey(draft);
+    setFormError(null);
+    setIsAddModalOpen(true);
+  };
+
+  // Only a car of a printed model: a second unit then counts as "2 ×" that model. A car of its own (no model) would become a
+  // second, separate card on the booking form (review of 20 Dec 2026)
+  const canDuplicate = (veh: EditableVehicleRow) => Boolean(vehicleModel(veh));
+  const openDuplicate = (veh: EditableVehicleRow) => {
+    setEditor(null);
+    setCopyFrom(veh);
+    setDraftModelKey(vehicleModel(veh) ?? veh.modelKey ?? "");
     setFormError(null);
     setIsAddModalOpen(true);
   };
@@ -932,6 +947,8 @@ export function FleetComplianceSentinel({
     ? modelTemplate(vehicleModel(editor) ?? editor.modelKey ?? "")
     : modelTemplate(draftModelKey);
   const pdfRates = pdfRatePlaceholders(activeTemplate);
+  /** What the form starts from: the car being edited, or the car being duplicated */
+  const source = editor ?? copyFrom;
 
   return (
     <div className="space-y-6 relative w-full">
@@ -1155,6 +1172,16 @@ export function FleetComplianceSentinel({
                                 >
                                   {copy.editTitle}
                                 </button>
+                                {isTrailerVehicle(veh) || !canDuplicate(veh) ? null : (
+                                  <button
+                                    type="button"
+                                    onClick={() => openDuplicate(veh)}
+                                    className="text-blue-600 font-medium hover:underline cursor-pointer"
+                                    title="Add another car of this model with the same photos, specs and rates"
+                                  >
+                                    Duplicate
+                                  </button>
+                                )}
                                 {isTrailerVehicle(veh) ? null : (
                                   <button
                                     type="button"
@@ -1219,6 +1246,16 @@ export function FleetComplianceSentinel({
                               >
                                 {copy.editTitle}
                               </button>
+                              {isTrailerVehicle(veh) || !canDuplicate(veh) ? null : (
+                                <button
+                                  type="button"
+                                  onClick={() => openDuplicate(veh)}
+                                  className="text-blue-600 font-medium hover:underline cursor-pointer"
+                                  title="Add another car of this model with the same photos, specs and rates"
+                                >
+                                  Duplicate
+                                </button>
+                              )}
                               {isTrailerVehicle(veh) ? null : (
                                 <button
                                   type="button"
@@ -1289,10 +1326,13 @@ export function FleetComplianceSentinel({
             >
               <XIcon size={18} />
             </button>
-            <h3 className="text-base font-semibold text-zinc-950 mb-4">{editor ? copy.editTitle : copy.registerTitle}</h3>
+            <h3 className="text-base font-semibold text-zinc-950 mb-4">{editor ? copy.editTitle : copyFrom ? `Duplicate ${displayVehicleName(copyFrom.name)}` : copy.registerTitle}</h3>
+            {copyFrom ? (
+              <p className="m-0 -mt-2 mb-4 text-xs text-zinc-500">Photos, specs and rates are copied. Enter this car’s plate, colour, APK and insurance dates. It starts switched off: switch it on when it is ready to be booked.</p>
+            ) : null}
             <form
               ref={formRef}
-              key={editor?.id ?? "new"}
+              key={editor?.id ?? (copyFrom ? `copy-${copyFrom.id}` : "new")}
               onSubmit={(e) => {
                 e.preventDefault();
                 const data = new FormData(e.currentTarget);
@@ -1410,9 +1450,10 @@ export function FleetComplianceSentinel({
               className="min-w-0 space-y-4"
             >
               {editor ? <input type="hidden" name="id" value={editor.id} /> : null}
+              {copyFrom ? <input type="hidden" name="copyFrom" value={copyFrom.id} /> : null}
               <ModelField
-                initial={editor ? (vehicleModel(editor) ?? editor.modelKey ?? "") : draftModelKey}
-                isNew={!editor}
+                initial={source ? (vehicleModel(source) ?? source.modelKey ?? "") : draftModelKey}
+                isNew={!source}
                 formRef={formRef}
                 onModelChange={setDraftModelKey}
                 copy={copy}
@@ -1425,7 +1466,7 @@ export function FleetComplianceSentinel({
                   name="name"
                   required
                   placeholder={activeTemplate?.name ?? copy.modelPlaceholder}
-                  defaultValue={editor?.name ?? ""}
+                  defaultValue={source?.name ?? ""}
                   className={fieldClass}
                 />
               </div>
@@ -1476,7 +1517,7 @@ export function FleetComplianceSentinel({
                     min={1}
                     max={16}
                     placeholder={activeTemplate ? String(activeTemplate.seats) : "7"}
-                    defaultValue={editor?.seats ?? ""}
+                    defaultValue={source?.seats ?? ""}
                     className={fieldClass}
                   />
                 </div>
@@ -1489,7 +1530,7 @@ export function FleetComplianceSentinel({
                     min={0}
                     max={30}
                     placeholder={activeTemplate ? String(activeTemplate.luggage) : "6"}
-                    defaultValue={editor?.luggage ?? ""}
+                    defaultValue={source?.luggage ?? ""}
                     className={fieldClass}
                   />
                 </div>
@@ -1502,7 +1543,7 @@ export function FleetComplianceSentinel({
                     min={0}
                     max={2000}
                     placeholder={activeTemplate ? String(activeTemplate.rangeKm) : "450"}
-                    defaultValue={editor?.evRangeKm ?? ""}
+                    defaultValue={source?.evRangeKm ?? ""}
                     className={fieldClass}
                   />
                 </div>
@@ -1512,7 +1553,7 @@ export function FleetComplianceSentinel({
                 <input
                   type="checkbox"
                   name="canTowTrailer"
-                  defaultChecked={editor?.canTowTrailer !== false}
+                  defaultChecked={source?.canTowTrailer !== false}
                   className="size-4 rounded border-zinc-300"
                 />
                 {copy.labelTowBar}
@@ -1531,7 +1572,7 @@ export function FleetComplianceSentinel({
                     type="text"
                     maxLength={400}
                     placeholder={copy.electricRangePlaceholder}
-                    defaultValue={editor?.electricRange ?? ""}
+                    defaultValue={source?.electricRange ?? ""}
                     className={fieldClass}
                   />
                 </div>
@@ -1545,7 +1586,7 @@ export function FleetComplianceSentinel({
                       min={1}
                       max={72}
                       placeholder="4"
-                      defaultValue={editor?.minBookingHours ?? ""}
+                      defaultValue={source?.minBookingHours ?? ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1558,7 +1599,7 @@ export function FleetComplianceSentinel({
                       min={1}
                       max={72}
                       placeholder="24"
-                      defaultValue={editor?.maxBookingHours ?? ""}
+                      defaultValue={source?.maxBookingHours ?? ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1571,7 +1612,7 @@ export function FleetComplianceSentinel({
                     rows={3}
                     maxLength={800}
                     placeholder={copy.luxuryFeaturesPlaceholder}
-                    defaultValue={editor ? (editor.luxuryFeatures ?? (editor.amenities.length ? editor.amenities.join(", ") : "")) : copy.luxuryFeaturesPlaceholder}
+                    defaultValue={source ? (source.luxuryFeatures ?? (source.amenities.length ? source.amenities.join(", ") : "")) : copy.luxuryFeaturesPlaceholder}
                     className={`${fieldClass} min-h-20 resize-y`}
                   />
                 </div>
@@ -1583,7 +1624,7 @@ export function FleetComplianceSentinel({
                     type="text"
                     maxLength={400}
                     placeholder={copy.luggageDetailsPlaceholder}
-                    defaultValue={editor?.luggageDescription ?? ""}
+                    defaultValue={source?.luggageDescription ?? ""}
                     className={fieldClass}
                   />
                 </div>
@@ -1599,7 +1640,7 @@ export function FleetComplianceSentinel({
                       name="rateWeekday"
                       inputMode="decimal"
                       placeholder={pdfRates.public.weekday}
-                      defaultValue={editor?.rateWeekday != null ? (editor.rateWeekday / 100).toFixed(2) : ""}
+                      defaultValue={source?.rateWeekday != null ? (source.rateWeekday / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1610,7 +1651,7 @@ export function FleetComplianceSentinel({
                       name="rateSaturday"
                       inputMode="decimal"
                       placeholder={pdfRates.public.saturday}
-                      defaultValue={editor?.rateSaturday != null ? (editor.rateSaturday / 100).toFixed(2) : ""}
+                      defaultValue={source?.rateSaturday != null ? (source.rateSaturday / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
                     <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{copy.rateHint}</p>
@@ -1622,7 +1663,7 @@ export function FleetComplianceSentinel({
                       name="rateSunday"
                       inputMode="decimal"
                       placeholder={pdfRates.public.sunday}
-                      defaultValue={editor?.rateSunday != null ? (editor.rateSunday / 100).toFixed(2) : ""}
+                      defaultValue={source?.rateSunday != null ? (source.rateSunday / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
                     <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{copy.rateHint}</p>
@@ -1640,7 +1681,7 @@ export function FleetComplianceSentinel({
                       name="corpRateWeekday"
                       inputMode="decimal"
                       placeholder={pdfRates.corporate.weekday}
-                      defaultValue={editor?.corpRateWeekday != null ? (editor.corpRateWeekday / 100).toFixed(2) : ""}
+                      defaultValue={source?.corpRateWeekday != null ? (source.corpRateWeekday / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1651,7 +1692,7 @@ export function FleetComplianceSentinel({
                       name="corpRateSaturday"
                       inputMode="decimal"
                       placeholder={pdfRates.corporate.saturday}
-                      defaultValue={editor?.corpRateSaturday != null ? (editor.corpRateSaturday / 100).toFixed(2) : ""}
+                      defaultValue={source?.corpRateSaturday != null ? (source.corpRateSaturday / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1662,7 +1703,7 @@ export function FleetComplianceSentinel({
                       name="corpRateSunday"
                       inputMode="decimal"
                       placeholder={pdfRates.corporate.sunday}
-                      defaultValue={editor?.corpRateSunday != null ? (editor.corpRateSunday / 100).toFixed(2) : ""}
+                      defaultValue={source?.corpRateSunday != null ? (source.corpRateSunday / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1694,7 +1735,7 @@ export function FleetComplianceSentinel({
                         step={1}
                         inputMode="numeric"
                         placeholder={activeTemplate?.includedKmPerHour != null ? String(activeTemplate.includedKmPerHour) : ""}
-                        defaultValue={editor?.includedKmPerHour != null ? String(editor.includedKmPerHour) : ""}
+                        defaultValue={source?.includedKmPerHour != null ? String(source.includedKmPerHour) : ""}
                         className={fieldClass}
                       />
                     )}
@@ -1712,7 +1753,7 @@ export function FleetComplianceSentinel({
                             ? (activeTemplate.corporateRatePerKm / 100).toFixed(2)
                             : ""
                       }
-                      defaultValue={editor?.corporateRatePerKm != null ? (editor.corporateRatePerKm / 100).toFixed(2) : ""}
+                      defaultValue={source?.corporateRatePerKm != null ? (source.corporateRatePerKm / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1729,7 +1770,7 @@ export function FleetComplianceSentinel({
                             ? (activeTemplate.publicRatePerKm / 100).toFixed(2)
                             : ""
                       }
-                      defaultValue={editor?.publicRatePerKm != null ? (editor.publicRatePerKm / 100).toFixed(2) : ""}
+                      defaultValue={source?.publicRatePerKm != null ? (source.publicRatePerKm / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1743,7 +1784,7 @@ export function FleetComplianceSentinel({
                 spec={copy.imageSpec}
                 choose={copy.photosChoose}
                 drop={copy.photosDrop}
-                existing={editor?.images ?? EMPTY_IMAGES}
+                existing={source?.images ?? EMPTY_IMAGES}
               />
               {formError ? <p className="m-0 text-[12px] text-rose-700">{formError}</p> : null}
               <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-4">

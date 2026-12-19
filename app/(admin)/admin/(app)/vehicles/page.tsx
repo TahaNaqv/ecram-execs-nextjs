@@ -9,7 +9,11 @@ import { fleetBaseSetting } from "@/lib/fleet/base-store";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { FleetBaseCard } from "./base-card";
 import { VehiclesComingSoonSync } from "./vehicles-coming-soon-sync";
-import { fleetSoonModels, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
+import { fleetSoonModels, liveRateOverrides, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
+import { readAddonOffers } from "@/lib/addons/offers";
+import { displayVehicleName, isTrailerVehicle } from "@/lib/fleet/vehicles";
+import { TRAILER_KEY, trailerHourlyRates } from "@/lib/pricing/extras";
+import { TrailerCard, type TrailerCardData } from "./trailer-card";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { admin } = await adminDictionary();
@@ -33,12 +37,26 @@ async function VehiclesContent() {
     description:
       "Manage luxury electric vehicle inventory, ILT compliance telemetry, and automated driver credential blocks.",
   };
-  const [vehicles, base, usage, services] = await Promise.all([
+  const [vehicles, base, usage, services, addonOffers, overrides] = await Promise.all([
     getAllVehicles(),
     fleetBaseSetting(),
     getFleetUsage(),
     getUpcomingServices(),
+    readAddonOffers(),
+    liveRateOverrides(),
   ]);
+  const trailerAddon = addonOffers.find((offer) => offer.key === TRAILER_KEY);
+  const trailerRates = trailerHourlyRates(overrides);
+  const trailer: TrailerCardData = {
+    availability: trailerAddon?.availability ?? "unavailable",
+    expected: trailerAddon?.expected ?? null,
+    publicCents: trailerRates.public,
+    corporateCents: trailerRates.corporate,
+    cars: vehicles
+      .filter((row) => !isTrailerVehicle(row))
+      .map((row) => ({ id: row.id, name: displayVehicleName(row.name), canTow: row.canTowTrailer }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
   const saved = base.updatedAt
     ? interpolate(base.updatedBy ? admin.vehicles.baseSavedBy : admin.vehicles.baseSavedAt, {
         name: base.updatedBy ?? "",
@@ -57,6 +75,8 @@ async function VehiclesContent() {
         locale={me.locale}
         copy={admin.vehicles}
       />
+
+      <TrailerCard data={trailer} maxExpected={MAX_EXPECTED_LENGTH} />
 
       <VehiclesComingSoonSync
         initialModels={fleetSoonModels(vehicles)}

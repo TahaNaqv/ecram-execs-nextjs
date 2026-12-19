@@ -1199,6 +1199,7 @@
       "telemetryLive": "100% BEV Telemetry Live",
       "mapEmpty": "No confirmed trips with a route today.",
       "svcMoneybird": "Moneybird (invoices)",
+      "svcBrevo": "Brevo (newsletter)",
       "fleetPerModel": "Available per model",
       "fleetPerModelTitle": "{active} of {units} switched on"
     },

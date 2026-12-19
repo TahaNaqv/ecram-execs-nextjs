@@ -7,6 +7,7 @@ import { canonicalVehicleKey, readCanonicalVehicles, type CanonicalVehicleRow } 
 import { bagCapacity, displayVehicleName, FLEET, isTrailerVehicle, normalizeVehicleKey, offerIsSoon, vehicleByKey, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import {
   cleanComingSoon as cleanComingSoonValue,
+  compareFleetOffers,
   comingSoonFromRows,
   fleetSoonModels,
   MAX_EXPECTED_LENGTH as SOON_MAX,
@@ -254,7 +255,7 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
     });
   }
 
-  offers.sort((a, b) => a.name.localeCompare(b.name));
+  offers.sort(compareFleetOffers);
   return offers;
 }
 
