@@ -1,6 +1,6 @@
 import { hourlyDurations, type Service } from "@/lib/quotes/constants";
 import { MAX_STOPS, asWait } from "@/lib/quotes/stops";
-import { bagCapacity, carsTowTrailer, FLEET, LARGEST_CAR_SEATS, MAX_CARS, normalizeVehicleKey, vehicleByKey, VEHICLE_CHOICES, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import { bagCapacity, carsTowTrailer, LARGEST_CAR_SEATS, MAX_CARS, normalizeVehicleKey, vehicleByKey, VEHICLE_CHOICES, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import {
   closeProtectionPackageTitle,
   closeProtectionRateCents,
@@ -181,11 +181,7 @@ export function cleanCars(cars: readonly { key: string; count: number }[]): Trip
     if (!/^[a-z0-9_]{1,64}$/.test(key) || !Number.isInteger(n) || n < 1) continue;
     counts.set(key, Math.min(MAX_PER_CAR, (counts.get(key) ?? 0) + n));
   }
-  const extras = [...counts.keys()].filter((key) => !FLEET.some((vehicle) => vehicle.key === key));
-  return [
-    ...FLEET.filter((vehicle) => counts.has(vehicle.key)).map((vehicle) => ({ key: vehicle.key, count: counts.get(vehicle.key)! })),
-    ...extras.map((key) => ({ key, count: counts.get(key)! })),
-  ];
+  return [...counts.entries()].map(([key, count]) => ({ key, count }));
 }
 
 const bounded = (n: number, min: number, max: number) => {
@@ -197,21 +193,21 @@ const bounded = (n: number, min: number, max: number) => {
  * The chosen cars, and a party inside the flow's own limits. Cars that cannot take the party stay selected:
  * the form then explains that, instead of quietly switching the cars or the counts.
  */
-export function normalizeTrip(trip: Trip): Trip {
+export function normalizeTrip(trip: Trip, canTowByKey?: Record<string, boolean>): Trip {
   const pax = bounded(trip.pax, 1, MAX_GROUP);
   const bags = bounded(trip.bags, 0, MAX_GROUP_BAGS);
   const small = bounded(trip.small, 0, MAX_SMALL_BAGS);
-  // A trip saved before add-ons existed has none. The trailer only travels behind a car that can tow it (not the Audi
-  // e-tron GT), or one the team chooses
+  // A trip saved before add-ons existed has none. The trailer only travels behind a car whose saved tow-bar flag allows it,
+  // or one the team chooses
   const chosen = cleanCars(trip.cars);
-  const carKeys = chosen.length > 0 ? chosen.map((c) => c.key) : trip.vehicle && vehicleByKey(trip.vehicle) ? [trip.vehicle] : [];
-  const withCar = carsTowTrailer(carKeys, trip.vehicle === "advise" && chosen.length === 0);
+  const carKeys = chosen.length > 0 ? chosen.map((c) => c.key) : trip.vehicle && trip.vehicle !== "advise" ? [trip.vehicle] : [];
+  const withCar = carsTowTrailer(carKeys, trip.vehicle === "advise" && chosen.length === 0, canTowByKey);
   const extras = cleanExtras(trip.extras ?? []).filter((e) => withCar || e.key !== TRAILER_KEY);
   const closeProtectionTier = normalizeCloseProtectionTier(trip.closeProtectionTier);
   const closeProtection = Boolean(closeProtectionTier);
   if (chosen.length > 0) return { ...trip, pax, bags, small, extras, closeProtectionTier, closeProtection, cars: chosen, vehicle: chosen[0].key };
-  const named = trip.vehicle && trip.vehicle !== "advise" ? vehicleByKey(trip.vehicle) : undefined;
-  if (named) return { ...trip, pax, bags, small, extras, closeProtectionTier, closeProtection, cars: [{ key: named.key, count: 1 }], vehicle: named.key };
+  const named = trip.vehicle && trip.vehicle !== "advise" ? (normalizeVehicleKey(trip.vehicle) ?? trip.vehicle) : "";
+  if (named) return { ...trip, pax, bags, small, extras, closeProtectionTier, closeProtection, cars: [{ key: named, count: 1 }], vehicle: named };
   return { ...trip, pax, bags, small, extras, closeProtectionTier, closeProtection, cars: [], vehicle: trip.vehicle === "advise" ? "advise" : "" };
 }
 export const emptyPlace = (): Place => ({ text: "", id: null, kind: null });

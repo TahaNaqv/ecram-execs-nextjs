@@ -69,7 +69,7 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
  * each car its seats, a button to choose it and one for its photos and answers (the dialog the booking flow uses). The last
  * slide is "no preference". Choosing is the visitor's own act; the chat turns it into their message and into the booking draft.
  */
-export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose, onCount, onConfirm, confirmLabel, fewerLabel, moreLabel, copy, fleetDict, locale, at, hours, recommendedKey, recommendedLabel }: {
+export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose, onCount, onConfirm, confirmLabel, fewerLabel, moreLabel, copy, fleetDict, locale, at, hours, recommendedKey, recommendedKeys, recommendedLabel }: {
   /** The cars on offer (the server leaves out the ones the team has switched off) */
   keys: string[];
   /** Live fleet cards from Admin Fleet, including cars that are not in the printed list. */
@@ -93,9 +93,12 @@ export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose
   hours?: number;
   /** Fleet key of the car that fits this party and luggage. */
   recommendedKey?: string;
+  /** Fleet keys of the cars that fit this party and luggage. */
+  recommendedKeys?: readonly string[];
   /** Short badge, "Recommended" or "Aanbevolen". */
   recommendedLabel?: string;
 }) {
+  const recommendedSet = new Set([...(recommendedKeys ?? []), ...(recommendedKey ? [recommendedKey] : [])]);
   const cars = keys.map((key) => shownCar(key, offers));
   const slides = cars.length + 1;
   const track = useRef<HTMLUListElement>(null);
@@ -156,7 +159,7 @@ export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose
         {cars.map((car, i) => {
           const count = counts[car.key] ?? 0;
           const isChosen = count > 0 || selected === car.key;
-          const recommended = Boolean(recommendedKey) && recommendedKey === car.key;
+          const recommended = recommendedSet.has(car.key);
           const seats = car.seats;
           const rate = rateText(car.key);
           return (

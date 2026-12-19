@@ -8,7 +8,6 @@ import { abandonSignupChallenge, completeCode, verifyCode } from "@/lib/corporat
 import { requestCode, requestReset, resendCode } from "@/lib/corporate/actions";
 import type { CorporateState } from "@/lib/corporate/state";
 import { normalizePassword, PASSWORD_MIN } from "@/lib/corporate/validation";
-import { FLEET } from "@/lib/fleet/vehicles";
 import type { Locale } from "@/lib/i18n/config";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { Honeypot, PasswordInput, Status, ghostClass, submitFullClass } from "./corporate-ui";
@@ -51,9 +50,10 @@ type Props = {
   minutes: number;
   privacyHref: string;
   loginHref: string;
+  fleet?: { key: string; name: string }[];
 };
 
-export function AccountFlow({ mode, locale, initial, staleChallengeId = "", copy: t, minutes, privacyHref, loginHref }: Props) {
+export function AccountFlow({ mode, locale, initial, staleChallengeId = "", copy: t, minutes, privacyHref, loginHref, fleet = [] }: Props) {
   const router = useRouter();
   const start = mode === "signup" ? { step: "request" as Step, email: "" } : initial;
   const [step, setStep] = useState<Step>(start.step);
@@ -166,6 +166,7 @@ export function AccountFlow({ mode, locale, initial, staleChallengeId = "", copy
           copy={t}
           banner={banner}
           privacyHref={privacyHref}
+          fleet={fleet}
           headingRef={heading}
           onSent={(sentTo: string) => {
             setEmail(sentTo);
@@ -223,7 +224,8 @@ function RequestForm({
   privacyHref,
   headingRef,
   onSent,
-}: HeadingRef & { mode: Mode; locale: Locale; copy: AccountFlowCopy; banner?: string; privacyHref: string; onSent: (email: string) => void }) {
+  fleet = [],
+}: HeadingRef & { mode: Mode; locale: Locale; copy: AccountFlowCopy; banner?: string; privacyHref: string; fleet?: { key: string; name: string }[]; onSent: (email: string) => void }) {
   const [attempt, setAttempt] = useState(0);
   const [cleared, setCleared] = useState<Partial<Record<string, true>>>({});
 
@@ -340,7 +342,7 @@ function RequestForm({
             <Field idPrefix="c" label={t.labelPreferredVehicle} name="preferredVehicle">
               <select id="c-preferredVehicle" name="preferredVehicle" defaultValue={v.preferredVehicle ?? ""} className={`${fieldInput} bg-transparent [&>option]:text-[#0a0a0b]`}>
                 <option value="">{t.optNoPreference}</option>
-                {FLEET.map((car) => (
+                {fleet.map((car) => (
                   <option key={car.key} value={car.key}>{car.name}</option>
                 ))}
               </select>

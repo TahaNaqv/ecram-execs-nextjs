@@ -9,7 +9,8 @@ import type { QuoteRequest } from "@/lib/db/schema";
 import { confirmToClient, emailPartnerBooking, notifyNewQuote, notifyTeamPartnerActivity } from "@/lib/email";
 import { clashingReference, lockFleet } from "@/lib/fleet/availability";
 import { keysOutsideBookable } from "@/lib/fleet/bookable";
-import { bookableVehicleKeys, trailerOffer, unknownFleetKeys } from "@/lib/fleet/catalog";
+import { unavailableExtraKeys } from "@/lib/addons/offers";
+import { bookableVehicleKeys, fleetCanTowTrailer, trailerOffer, unknownFleetKeys } from "@/lib/fleet/catalog";
 import { hasTrailer } from "@/lib/pricing/extras";
 import { allocationFor } from "@/lib/fleet/vehicles";
 import { routeHold } from "@/lib/fleet/route";
@@ -90,8 +91,16 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
     if ((await unknownFleetKeys(chosen)).length > 0) return failWithStops(f.checkHighlighted);
     if (keysOutsideBookable(chosen, open).length > 0) return failWithStops(f.checkHighlighted);
     if (open.length === 0) return failWithStops(f.checkHighlighted);
+    if ((await unavailableExtraKeys(parsed.data.extras)).length > 0) {
+      return failWithStops(f.checkHighlighted, { extras: dict.booking.addonUnavailable });
+    }
     if (hasTrailer(parsed.data.extras) && !(await trailerOffer()).available) {
       return failWithStops(f.checkHighlighted, { extras: dict.booking.trailerComingSoon });
+    }
+    if (hasTrailer(parsed.data.extras)) {
+      const keys = parsed.data.vehicles?.length ? parsed.data.vehicles.map((car) => car.key) : [parsed.data.vehicle ?? ""];
+      const advise = parsed.data.vehicle === "advise" && !parsed.data.vehicles?.length;
+      if (!(await fleetCanTowTrailer(keys, advise))) return failWithStops(f.checkHighlighted, { extras: f.trailerNoTow });
     }
   }
   if (!parsed.success) {

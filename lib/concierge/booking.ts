@@ -11,8 +11,8 @@ import {
 } from "@/app/[locale]/_components/booking/trip";
 import { db } from "@/lib/db";
 import { vehicles } from "@/lib/db/schema";
-import { FLEET, VEHICLE_CHOICES, fleetPicks, normalizeVehicleKey, switchedOffKeys, bagCapacity, type FleetPick } from "@/lib/fleet/vehicles";
-import { draftVehiclePicks, recommendBookableVehicle } from "@/lib/fleet/bookable";
+import { VEHICLE_CHOICES, fleetPicks, normalizeVehicleKey, switchedOffKeys, type FleetPick } from "@/lib/fleet/vehicles";
+import { draftVehiclePicks, recommendBookableVehicle, towBarFlags, withoutUnsupportedTrailer } from "@/lib/fleet/bookable";
 import { comingSoon } from "@/lib/fleet/catalog";
 import type { Locale } from "@/lib/i18n/config";
 import { cleanPhoneInput } from "@/lib/phone";
@@ -221,7 +221,7 @@ const FIELD_OF: Record<string, DraftKey> = {
   service: "mode",
 };
 
-export function tripOf(draft: Draft): Trip {
+export function tripOf(draft: Draft, canTowByKey?: Record<string, boolean>): Trip {
   const trip = emptyTrip();
   trip.mode = draft.mode ?? "oneway";
   trip.from = { text: draft.from ?? "", id: null, kind: draft.fromKind ?? null };
@@ -247,7 +247,7 @@ export function tripOf(draft: Draft): Trip {
     const chosen = trip.vehicle !== "advise" ? normalizeVehicleKey(trip.vehicle) : undefined;
     if (chosen) trip.cars = [{ key: chosen, count: 1 }];
   }
-  return normalizeTrip(trip);
+  return normalizeTrip(trip, canTowByKey);
 }
 
 export type Summary = {
@@ -344,8 +344,10 @@ export function assess(
   names?: ExtraNames,
   leadMinutes?: number,
   minHours = MIN_HOURS,
-  bookable?: readonly { key: string; name?: string; seats?: number | null; bags?: number | null }[],
+  bookable?: readonly { key: string; name?: string; seats?: number | null; bags?: number | null; canTowTrailer?: boolean }[],
+  bookableAddons?: ReadonlySet<string>,
 ): Assessment {
+  draft = withoutUnsupportedTrailer(draft, bookable ?? []);
   const mode = draft.mode ?? "oneway";
   const missing: DraftKey[] = [];
   if (!draft.from) missing.push("from");
@@ -370,7 +372,7 @@ export function assess(
     if (kvkDigits.length !== 8) missing.push("kvk");
   }
 
-  const trip = tripOf(draft);
+  const trip = tripOf(draft, towBarFlags(bookable ?? []));
   const phone = draft.phone ? splitPhone(draft.phone) : null;
   const passengerPhone = draft.passengerPhone ? splitPhone(draft.passengerPhone) : null;
   const purpose = draft.purpose ?? "business";
@@ -424,6 +426,9 @@ export function assess(
   ) {
     errors.vehicle = "That car is not available at the moment: offer another, or no preference.";
   }
+  if (bookableAddons && (draft.extras ?? []).some((extra) => !bookableAddons.has(extra.key))) {
+    errors.extras = "That add-on is not available at the moment. Offer another, or continue without it.";
+  }
   if (draft.vehicle && draft.vehicle !== "advise" && !errors.vehicle && chosenKeys.length <= 1) {
     const fit = capacityProblem(draft.vehicle, draft.passengers ?? 1, draft.bags ?? null);
     if (fit.passengers || fit.luggage) {
@@ -438,23 +443,21 @@ export function assess(
   const advicePool = bookable ?? [];
   const suggestedKey = draft.vehicle === "advise" ? recommendBookableVehicle(advicePool, need)?.key : undefined;
   const suggestedOffer = suggestedKey ? advicePool.find((offer) => offer.key === suggestedKey) : undefined;
-  const suggestedPrinted = suggestedKey ? FLEET.find((v) => v.key === suggestedKey) : undefined;
   const suggestionFits = Boolean(
     suggestedOffer &&
-      (suggestedOffer.bags ?? (suggestedPrinted ? bagCapacity(suggestedPrinted) : 0)) >= need.bags &&
-      (suggestedOffer.seats ?? suggestedPrinted?.specs?.passengers ?? 0) >= need.pax,
+      (suggestedOffer.bags ?? 0) >= need.bags &&
+      (suggestedOffer.seats ?? 0) >= need.pax,
   );
   const chosenPicks = draftVehiclePicks(draft);
   const nameOf = (key: string) =>
     bookable?.find((offer) => offer.key === key || normalizeVehicleKey(offer.key) === key)?.name
-    ?? FLEET.find((v) => v.key === key)?.name
     ?? key;
   const car = chosenPicks.length > 0
     ? chosenPicks.map((pick) => `${pick.count > 1 ? `${pick.count} × ` : ""}${nameOf(pick.key)}`).join(", ")
     : draft.vehicle && draft.vehicle !== "advise"
       ? nameOf(draft.vehicle)
       : suggestionFits && suggestedOffer
-        ? (suggestedOffer.name ?? suggestedPrinted?.name ?? suggestedOffer.key)
+        ? (suggestedOffer.name ?? suggestedOffer.key)
         : null;
 
   if (chosenPicks.length > 0) {
@@ -500,7 +503,7 @@ export function assess(
       passengerName: draft.passengerName ?? null,
       passengerPhone: draft.passengerName && passengerPhone ? national(passengerPhone, phone?.country ?? "31") : null,
       notes: draft.notes ?? null,
-      extras: names ? extrasLine(names, draft.extras ?? []) : null,
+      extras: names ? extrasLine(names, withoutUnsupportedTrailer(draft, bookable ?? []).extras ?? []) : null,
       company: draft.company ?? null,
       kvk: draft.kvk ?? null,
       closeProtection: protectionLabel(draft),

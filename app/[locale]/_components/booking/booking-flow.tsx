@@ -2616,11 +2616,11 @@ import {
   FLEET,
   LARGEST_CAR_SEATS,
   normalizeVehicleKey,
-  recommendBookingVehicle,
   vehicleByKey,
   type FleetVehicle,
   type OfferedVehicle,
 } from "@/lib/fleet/vehicles";
+import { recommendBookableVehicles } from "@/lib/fleet/bookable";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
 import { formatReceiptLineLabel, receiptLineItems, type ReceiptLine } from "@/lib/pricing/receipt-lines";
@@ -2853,6 +2853,7 @@ export function BookingFlow({
   vehicleAdvise,
   vehicles: offered,
   trailerBookable = true,
+  addonOffers = [],
   rateOverrides,
   closeProtectionRates,
   initialTrip: givenTrip,
@@ -2888,6 +2889,8 @@ export function BookingFlow({
   vehicles: OfferedVehicle[];
   /** False when the luggage trailer is coming soon or switched off. */
   trailerBookable?: boolean;
+  /** Live add-on availability from the add-ons table. */
+  addonOffers?: { key: string; name?: string; availability: string; expected: string | null; bookable: boolean }[];
   rateOverrides?: RateOverrides;
   closeProtectionRates?: CloseProtectionRateOverrides;
   initialTrip: Trip;
@@ -2912,7 +2915,9 @@ export function BookingFlow({
 }) {
   const vehicles = offered.filter((v) => !v.soon && v.expected == null);
   const soonCars = offered.filter((v) => v.soon || v.expected != null);
-  const initialTrip = withoutCars(givenTrip, soonCars, vehicles);
+  const towByKey = Object.fromEntries(vehicles.map((offer) => [offer.key, offer.canTowTrailer === true]));
+  const keepTrip = (trip: Trip) => normalizeTrip(trip, towByKey);
+  const initialTrip = keepTrip(withoutCars(givenTrip, soonCars, vehicles));
   const [trip, setTrip] = useState<Trip>(initialTrip);
   const [draft, setDraft] = useState<Trip>(initialTrip);
   const [journeyEdit, setJourneyEdit] = useState(0);
@@ -2993,12 +2998,12 @@ export function BookingFlow({
     setReady(true);
   }, [sealedHref, persistKey, initCore, initialTrip, initialStep, soonCars, vehicles]);
 
-  const availabilitySignature = `${vehicles.map((v) => v.key).join(",")}|${soonCars.map((v) => `${v.key}:${v.expected ?? ""}`).join(",")}`;
+  const availabilitySignature = `${vehicles.map((v) => `${v.key}:${v.canTowTrailer === true}`).join(",")}|${soonCars.map((v) => `${v.key}:${v.expected ?? ""}`).join(",")}`;
   const [syncedAvailability, setSyncedAvailability] = useState(availabilitySignature);
   if (syncedAvailability !== availabilitySignature) {
     setSyncedAvailability(availabilitySignature);
-    const cleanedTrip = withoutCars(trip, soonCars, vehicles);
-    const cleanedDraft = withoutCars(draft, soonCars, vehicles);
+    const cleanedTrip = keepTrip(withoutCars(trip, soonCars, vehicles));
+    const cleanedDraft = keepTrip(withoutCars(draft, soonCars, vehicles));
     if (cleanedTrip !== trip) setTrip(cleanedTrip);
     if (cleanedDraft !== draft) setDraft(cleanedDraft);
     if (
@@ -3077,7 +3082,7 @@ export function BookingFlow({
 
   const handleCloseProtectionSelect = (closeProtectionTier: CloseProtectionTierKey | null) => {
     setTrip((current) =>
-      normalizeTrip({
+      keepTrip({
         ...current,
         closeProtectionTier,
         closeProtection: Boolean(closeProtectionTier),
@@ -3174,9 +3179,9 @@ export function BookingFlow({
           error={result.fieldErrors.vehicle}
           notice={carNotice}
           onDetails={setDetails}
-          onCars={(key, count) => setTrip((current) => withCarCount(current, key, count))}
-          onSetCars={(cars) => setTrip((current) => normalizeTrip({ ...current, cars: capCars(cars), vehicle: cars[0]?.key ?? "" }))}
-          onAdvise={() => setTrip((current) => normalizeTrip({ ...current, cars: [], vehicle: current.vehicle === "advise" ? "" : "advise" }))}
+          onCars={(key, count) => setTrip((current) => keepTrip(withCarCount(current, key, count)))}
+          onSetCars={(cars) => setTrip((current) => keepTrip({ ...current, cars: capCars(cars), vehicle: cars[0]?.key ?? "" }))}
+          onAdvise={() => setTrip((current) => keepTrip({ ...current, cars: [], vehicle: current.vehicle === "advise" ? "" : "advise" }))}
           onBack={showJourney}
           onNext={() => {
             if (vehicles.length === 0) {
@@ -3189,16 +3194,7 @@ export function BookingFlow({
               const maxSeats = Math.max(LARGEST_CAR_SEATS, ...vehicles.map((offer) => offer.seats ?? 0));
               if (trip.pax > maxSeats) next = { ...trip, vehicle: "advise" };
               else {
-                const pick = recommendBookingVehicle(
-                  vehicles.map((offer) => ({ key: offer.key, seats: offer.seats })),
-                  {
-                    pax: trip.pax,
-                    bags: trip.bags,
-                    small: trip.small,
-                    mode: trip.mode === "hourly" ? "hourly" : "oneway",
-                    hours: trip.mode === "hourly" && trip.hours !== "" ? trip.hours : undefined,
-                  },
-                );
+                const pick = recommendBookableVehicles(vehicles, { pax: trip.pax, bags: trip.bags });
                 next = pick ? { ...trip, vehicle: pick.key, cars: [{ key: pick.key, count: 1 }] } : { ...trip, vehicle: "advise" };
               }
             }
@@ -3215,10 +3211,12 @@ export function BookingFlow({
           extras={trip.extras}
           locale={locale}
           segment={segmentOf(variant)}
-          trailerBlocked={trailerBookable ? trailerBlockReason(trip, t) : t.trailerComingSoon}
+          trailerBlocked={trailerBookable ? trailerBlockReason(trip, t, towByKey) : t.trailerComingSoon}
+          hideTrailer={Boolean(trailerBookable && trailerBlockReason(trip, t, towByKey) === t.trailerNoTow && (trip.cars.length > 0 || trip.vehicle === "advise"))}
+          addonOffers={addonOffers}
           copy={t}
           names={addOns}
-          onChange={(extras) => setTrip((current) => normalizeTrip({ ...current, extras }))}
+          onChange={(extras) => setTrip((current) => keepTrip({ ...current, extras }))}
           onBack={() => go("car")}
           onNext={() => go("details")}
         />
@@ -3357,11 +3355,17 @@ function withCarCount(trip: Trip, key: string, count: number): Trip {
   return normalizeTrip({ ...trip, cars, vehicle: cars.length > 0 ? cars[0].key : "" });
 }
 
-function trailerBlockReason(trip: Trip, t: { trailerNeedsCar: string; trailerNoTow: string }): string | null {
-  if (trip.vehicle === "advise" && trip.cars.length === 0) return null;
+function trailerBlockReason(
+  trip: Trip,
+  t: { trailerNeedsCar: string; trailerNoTow: string },
+  canTowByKey?: Record<string, boolean>,
+): string | null {
+  if (trip.vehicle === "advise" && trip.cars.length === 0) {
+    return carsTowTrailer([], true, canTowByKey) ? null : t.trailerNoTow;
+  }
   const keys = trip.cars.length > 0 ? trip.cars.map((c) => c.key) : trip.vehicle ? [trip.vehicle] : [];
   if (keys.length === 0) return t.trailerNeedsCar;
-  return carsTowTrailer(keys) ? null : t.trailerNoTow;
+  return carsTowTrailer(keys, false, canTowByKey) ? null : t.trailerNoTow;
 }
 
 function withoutCars(trip: Trip, notBookable: OfferedVehicle[], bookable?: OfferedVehicle[]): Trip {
@@ -3582,18 +3586,15 @@ function CarStep({
 
   const capacities: CarCapacity[] = cars.flatMap((car) => (car.seats !== null ? [{ key: car.vehicle.key, seats: car.seats, bags: car.bags }] : []));
   const fitting = cars.filter((car) => (car.seats ?? 0) >= trip.pax);
-  const recommendation = recommendBookingVehicle(
-    cars.map((car) => ({ key: car.vehicle.key, seats: car.seats })),
-    {
-      pax: trip.pax,
-      bags: trip.bags,
-      small: trip.small,
-      mode: trip.mode === "hourly" ? "hourly" : "oneway",
-      hours: trip.mode === "hourly" && trip.hours !== "" ? trip.hours : undefined,
-    },
-  );
+  const recommendation =
+    fitting.length > 0
+      ? recommendBookableVehicles(
+          cars.map((car) => ({ key: car.vehicle.key, name: car.vehicle.name, seats: car.seats, bags: car.bags })),
+          { pax: trip.pax, bags: trip.bags },
+        )
+      : null;
   const mix = fitting.length === 0 ? suggestMix(capacities, trip.pax, bagsNeeded, MAX_CARS_PER_BOOKING) : null;
-  const recommendedKeys = new Set(mix ? mix.map((m) => m.key) : recommendation ? [recommendation.key] : []);
+  const recommendedKeys = new Set(mix ? mix.map((m) => m.key) : recommendation?.recommendedVehicleIds ?? []);
   const mixLabel = mix?.map((m) => `${m.count} × ${cars.find((car) => car.vehicle.key === m.key)?.vehicle.name ?? m.key}`).join(" + ");
   const picks = trip.cars.filter((c) => c.count > 0);
   const mixSelected = Boolean(mix) && mix!.length === picks.length && mix!.every((m) => picks.some((pick) => pick.key === m.key && pick.count === m.count));
@@ -4414,22 +4415,14 @@ function Summary({
   const mix = previewCars(trip, vehicles);
   const advised =
     trip.vehicle === "advise" && picks.length === 0
-      ? recommendBookingVehicle(
-          vehicles.map((offer) => ({ key: offer.key, seats: offer.seats })),
-          {
-            pax: trip.pax,
-            bags: trip.bags,
-            small: trip.small,
-            mode: trip.mode === "hourly" ? "hourly" : "oneway",
-            hours: trip.mode === "hourly" && trip.hours !== "" ? trip.hours : undefined,
-          },
-        )
-      : undefined;
-  const shown = picks.length > 0 ? vehicleByKey(picks[0].key) : chosen ?? advised;
-  const extra = picks[0] ? vehicles.find((item) => item.key === picks[0].key) : undefined;
-  const displayName = advised?.name || label || shown?.name || extra?.name || vehicleAdvise;
+      ? recommendBookableVehicles(vehicles, { pax: trip.pax, bags: trip.bags })
+      : null;
+  const advisedOffer = advised ? vehicles.find((item) => item.key === advised.key) : undefined;
+  const shown = picks.length > 0 ? vehicleByKey(picks[0].key) : chosen ?? (advisedOffer ? vehicleByKey(advisedOffer.key) : undefined);
+  const extra = picks[0] ? vehicles.find((item) => item.key === picks[0].key) : advisedOffer;
+  const displayName = advisedOffer?.name || label || shown?.name || extra?.name || vehicleAdvise;
   const galleryImages = mix.length > 0 ? [] : extra?.images?.length ? extra.images : shown?.images ?? [];
-  const seats = label ? null : (shown?.specs?.passengers ?? null);
+  const seats = label ? null : (shown?.specs?.passengers ?? advisedOffer?.seats ?? null);
 
   return (
     <aside

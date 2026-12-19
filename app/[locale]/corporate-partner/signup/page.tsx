@@ -4,12 +4,13 @@ import { CODE_MINUTES, CHALLENGE_COOKIE, FLOW_EPOCH_COOKIE } from "@/lib/corpora
 import { currentLocale, getDict } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath } from "@/lib/i18n/pathnames";
+import { bookableFleet } from "@/lib/fleet/catalog";
 import { AccountFlow } from "../../_components/corporate-account-flow";
 import { CorporateShell, PanelSkeleton, corporateMetadata } from "../../_components/corporate-shell";
 
 /** Every visit starts at an empty form. An unfinished sign-up is not restored from the challenge cookie. */
 async function Flow() {
-  const [locale, d, jar] = await Promise.all([currentLocale(), getDict(), cookies()]);
+  const [locale, d, jar, fleet] = await Promise.all([currentLocale(), getDict(), cookies(), bookableFleet()]);
   // A finished registration stamps a new value, which remounts the form instead of replaying the last action.
   const epoch = jar.get(FLOW_EPOCH_COOKIE)?.value ?? "0";
   const staleChallengeId = jar.get(CHALLENGE_COOKIE)?.value ?? "";
@@ -26,6 +27,7 @@ async function Flow() {
         minutes={CODE_MINUTES}
         privacyHref={localizedPath("/privacy", locale)}
         loginHref={localizedPath("/corporate-partner/login", locale)}
+        fleet={fleet.map((vehicle) => ({ key: vehicle.key, name: vehicle.name }))}
       />
     </div>
   );

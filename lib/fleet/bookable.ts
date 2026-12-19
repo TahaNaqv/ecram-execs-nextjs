@@ -12,6 +12,7 @@ export type BookableOffer = {
   bags?: number | null;
   soon?: boolean;
   expected?: string | null;
+  canTowTrailer?: boolean;
 };
 
 const TRAILER = /^(trailer|luggage_trailer)$/;
@@ -178,19 +179,116 @@ export function conciergeCarStep<T extends Record<string, unknown>>(
   return { chooseCar: true, draft };
 }
 
-/** Recommend only from the bookable list. An empty list returns null and no ids. */
-export function recommendBookableVehicle(
-  bookable: readonly { key: string; seats?: number | null; bags?: number | null }[],
+/** Cars badged as a fit on the booking form and in the concierge. Pricing still uses the first one. */
+export const RECOMMENDED_VEHICLE_COUNT = 2;
+
+export type VehicleRecommendation<T extends BookableOffer = BookableOffer> = {
+  /** Best single car. "Let us choose" and the price use this car. */
+  key: string;
+  name?: string;
+  /** Up to two live cars to badge, best first. */
+  recommendedVehicleIds: string[];
+  vehicles: T[];
+};
+
+function rankBookableOffers<T extends { key: string; seats?: number | null; bags?: number | null }>(
+  bookable: readonly T[],
   need: { pax: number; bags: number },
-): { key: string; recommendedVehicleIds: string[] } | null {
-  if (bookable.length === 0) return null;
-  const seats = (offer: { seats?: number | null }) => offer.seats ?? 0;
-  const bags = (offer: { bags?: number | null }) => offer.bags ?? 0;
+): T[] {
+  const seats = (offer: T) => offer.seats ?? 0;
+  const bags = (offer: T) => offer.bags ?? 0;
   const fitting = bookable.filter((offer) => seats(offer) >= need.pax);
   const pool = fitting.length > 0 ? fitting : [...bookable];
   const roomy = pool.filter((offer) => bags(offer) >= need.bags);
   const candidates = roomy.length > 0 ? roomy : pool;
-  const pick = [...candidates].sort((a, b) => seats(a) - seats(b) || bags(b) - bags(a))[0];
-  if (!pick) return null;
-  return { key: pick.key, recommendedVehicleIds: [pick.key] };
+  return [...candidates].sort((a, b) => seats(a) - seats(b) || bags(b) - bags(a));
+}
+
+/**
+ * Recommend from the live fleet. Coming soon, unavailable, archived, and trailers are left out.
+ * Returns up to two cars. An empty bookable list returns null.
+ */
+export function recommendBookableVehicles<T extends BookableOffer>(
+  offers: readonly T[],
+  need: { pax: number; bags: number },
+  unavailable: ReadonlySet<string> = new Set(),
+): VehicleRecommendation<T> | null {
+  const ranked = rankBookableOffers(bookableVehicles(offers, unavailable), need);
+  const vehicles = ranked.slice(0, RECOMMENDED_VEHICLE_COUNT);
+  const first = vehicles[0];
+  if (!first) return null;
+  return {
+    key: first.key,
+    name: first.name,
+    recommendedVehicleIds: vehicles.map((offer) => offer.key),
+    vehicles,
+  };
+}
+
+/** Live tow-bar flags. Only an explicit true lets that car pull the luggage trailer. */
+export function towBarFlags(offers: readonly { key: string; canTowTrailer?: boolean }[]): Record<string, boolean> {
+  const flags: Record<string, boolean> = {};
+  for (const offer of offers) {
+    const on = offer.canTowTrailer === true;
+    flags[offer.key] = on;
+    const normalized = normalizeVehicleKey(offer.key);
+    if (normalized) flags[normalized] = on;
+  }
+  return flags;
+}
+
+function selectedCarKeys(draft: { vehicle?: string; vehicles?: unknown }): string[] {
+  const picks = draftVehiclePicks(draft);
+  if (picks.length > 0) return picks.map((pick) => pick.key);
+  if (draft.vehicle && draft.vehicle !== "advise") return [draft.vehicle];
+  return [];
+}
+
+/** True when the chosen cars, or "let us choose", can pull the luggage trailer. */
+export function selectionCanTowTrailer(
+  draft: { vehicle?: string; vehicles?: unknown },
+  offers: readonly { key: string; canTowTrailer?: boolean }[],
+): boolean {
+  const flags = towBarFlags(offers);
+  const keys = selectedCarKeys(draft);
+  if (keys.length === 0) {
+    if (draft.vehicle === "advise") return offers.some((offer) => offer.canTowTrailer === true);
+    return false;
+  }
+  return keys.some((key) => flags[key] === true || flags[normalizeVehicleKey(key) ?? key] === true);
+}
+
+/** Drop the luggage trailer when the chosen cars cannot tow it. */
+export function withoutUnsupportedTrailer<T extends { vehicle?: string; vehicles?: unknown; extras?: { key: string }[] }>(
+  draft: T,
+  offers: readonly { key: string; canTowTrailer?: boolean }[],
+): T {
+  if (!draft.extras?.some((extra) => extra.key === "trailer")) return draft;
+  if (selectionCanTowTrailer(draft, offers)) return draft;
+  return { ...draft, extras: draft.extras.filter((extra) => extra.key !== "trailer") };
+}
+
+/** Add-on keys the visitor may still see. The trailer drops out when the chosen cars cannot tow it. */
+export function addonKeysForDraft(
+  openKeys: ReadonlySet<string>,
+  draft: { vehicle?: string; vehicles?: unknown },
+  offers: readonly { key: string; canTowTrailer?: boolean }[],
+): Set<string> {
+  const next = new Set(openKeys);
+  if (!next.has("trailer")) return next;
+  const keys = selectedCarKeys(draft);
+  const choosing = keys.length > 0 || draft.vehicle === "advise";
+  if (choosing && !selectionCanTowTrailer(draft, offers)) next.delete("trailer");
+  else if (!choosing && !offers.some((offer) => offer.canTowTrailer === true)) next.delete("trailer");
+  return next;
+}
+
+/** Recommend only from the bookable list. An empty list returns null and no ids. */
+export function recommendBookableVehicle(
+  bookable: readonly { key: string; name?: string; seats?: number | null; bags?: number | null; soon?: boolean; expected?: string | null }[],
+  need: { pax: number; bags: number },
+): { key: string; recommendedVehicleIds: string[] } | null {
+  const recommended = recommendBookableVehicles(bookable, need);
+  if (!recommended) return null;
+  return { key: recommended.key, recommendedVehicleIds: recommended.recommendedVehicleIds };
 }

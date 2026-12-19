@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { PageBody, PageHeader } from "../../_components/ui";
 import { CorporateDirectoryHub } from "./corporate-directory";
-import { getCorporatePartners, listIntroducers } from "@/lib/admin/live-queries";
+import { getAllVehicles, getCorporatePartners, listIntroducers } from "@/lib/admin/live-queries";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { admin } = await adminDictionary();
@@ -17,8 +17,21 @@ async function Heading() {
 }
 
 async function CorporateContent() {
-  const [{ admin }, partners, introducers] = await Promise.all([adminDictionary(), getCorporatePartners(), listIntroducers()]);
-  return <CorporateDirectoryHub initialPartners={partners} copy={admin.corporate.hub} statuses={admin.statuses} introducers={introducers} />;
+  const [{ admin }, partners, introducers, vehicles] = await Promise.all([
+    adminDictionary(),
+    getCorporatePartners(),
+    listIntroducers(),
+    getAllVehicles(),
+  ]);
+  return (
+    <CorporateDirectoryHub
+      initialPartners={partners}
+      copy={admin.corporate.hub}
+      statuses={admin.statuses}
+      introducers={introducers}
+      fleet={vehicles.map((vehicle) => ({ key: vehicle.modelKey?.trim() || vehicle.id, name: vehicle.name }))}
+    />
+  );
 }
 
 export default function CorporatePage() {

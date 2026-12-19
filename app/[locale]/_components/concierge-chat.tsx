@@ -48,6 +48,8 @@ type Message = {
   locationPicker?: ConciergeLocationPickerState;
   /** Fleet key highlighted as the fit for this party and luggage. */
   recommendedKey?: string;
+  /** Fleet keys highlighted as the fit for this party and luggage. */
+  recommendedKeys?: string[];
   /** Close-protection package selector, the same options as the booking form. */
   closeProtection?: boolean;
   closeProtectionRates?: CloseProtectionRateOverrides;
@@ -420,7 +422,7 @@ export function ConciergeChat({
         setReady(null);
         setQuote(null);
         setMessages((current) => current.map((message) => (
-          message.cars ? { ...message, cars: undefined, fleet: undefined, recommendedKey: undefined } : message
+          message.cars ? { ...message, cars: undefined, fleet: undefined, recommendedKey: undefined, recommendedKeys: undefined } : message
         )));
         try {
           const url = new URL(window.location.href);
@@ -432,7 +434,7 @@ export function ConciergeChat({
             if (saved.draft) saved.draft = clearVehicleSelection(saved.draft);
             if (Array.isArray(saved.messages)) {
               saved.messages = saved.messages.map((message) => (
-                message.cars ? { ...message, cars: undefined, fleet: undefined, recommendedKey: undefined } : message
+                message.cars ? { ...message, cars: undefined, fleet: undefined, recommendedKey: undefined, recommendedKeys: undefined } : message
               ));
             }
             sessionStorage.setItem(CHAT_KEY, JSON.stringify(saved));
@@ -526,7 +528,7 @@ export function ConciergeChat({
         setReady(null);
         setQuote(null);
         setMessages((current) => current.map((message) => (
-          message.cars ? { ...message, cars: undefined, fleet: undefined, recommendedKey: undefined } : message
+          message.cars ? { ...message, cars: undefined, fleet: undefined, recommendedKey: undefined, recommendedKeys: undefined } : message
         )));
         try {
           const url = new URL(window.location.href);
@@ -624,6 +626,20 @@ export function ConciergeChat({
           extrasInteractive: showExtras ? Boolean(carouselInteractive) : false,
           picker: data.picker === "at" && !updatedDraft.at ? "at" : undefined,
           locationPicker: pickerState,
+          recommendedKeys: (() => {
+            const fromCar =
+              data.recommendedCar && typeof data.recommendedCar === "object" && Array.isArray((data.recommendedCar as { recommendedVehicleIds?: unknown }).recommendedVehicleIds)
+                ? (data.recommendedCar as { recommendedVehicleIds: unknown[] }).recommendedVehicleIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+                : [];
+            if (fromCar.length > 0) return fromCar;
+            const fromBody = Array.isArray(data.recommendedVehicleIds)
+              ? data.recommendedVehicleIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
+              : [];
+            if (fromBody.length > 0) return fromBody;
+            return data.recommendedCar && typeof data.recommendedCar === "object" && typeof (data.recommendedCar as { key?: unknown }).key === "string"
+              ? [(data.recommendedCar as { key: string }).key]
+              : undefined;
+          })(),
           recommendedKey:
             data.recommendedCar && typeof data.recommendedCar === "object" && typeof (data.recommendedCar as { key?: unknown }).key === "string"
               ? (data.recommendedCar as { key: string }).key
@@ -965,6 +981,7 @@ export function ConciergeChat({
                     at={typeof draft.at === "string" ? draft.at : undefined}
                     hours={typeof draft.hours === "number" ? draft.hours : undefined}
                     recommendedKey={m.recommendedKey}
+                    recommendedKeys={m.recommendedKeys}
                     recommendedLabel={locale === "nl" ? "Aanbevolen" : "Recommended"}
                     copy={{
                       label: cardCopy.stepCar,

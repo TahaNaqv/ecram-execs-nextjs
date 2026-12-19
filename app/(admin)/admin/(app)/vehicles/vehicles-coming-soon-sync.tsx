@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { FleetUsage, VehicleRow, VehicleServiceRow } from "@/lib/admin/live-queries";
+import { fleetSoonModels } from "@/lib/fleet/coming-soon";
 import type { Locale } from "@/lib/i18n/config";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import type { AdminDateCopy } from "../../_components/admin-fields";
@@ -12,11 +13,10 @@ import { FleetComplianceSentinel } from "./compliance-sentinel";
 type VehicleCopy = Dictionary["admin"]["vehicles"];
 
 /**
- * Coordinates the "Booking form: bookable or coming soon" card and the fleet table below it so saving updates the
- * table's status/availability badges and model tallies in the same tick without waiting for a full reload.
+ * The booking-form card and the fleet table share one vehicle list. Add, edit, delete, and coming-soon saves
+ * update both from that list, then the server refresh confirms the database row.
  */
 export function VehiclesComingSoonSync({
-  initialSoon,
   initialModels,
   maxExpectedLength,
   vehicles,
@@ -26,7 +26,6 @@ export function VehiclesComingSoonSync({
   locale,
   dateCopy,
 }: {
-  initialSoon: Record<string, string>;
   initialModels: ComingSoonModel[];
   maxExpectedLength: number;
   vehicles: VehicleRow[];
@@ -37,20 +36,17 @@ export function VehiclesComingSoonSync({
   dateCopy: AdminDateCopy;
 }) {
   const router = useRouter();
-  const serverKey = JSON.stringify(initialSoon);
+  const serverKey = JSON.stringify(vehicles.map((row) => [row.id, row.name, row.comingSoon, row.comingSoonExpected, row.seats, row.canTowTrailer]));
   const [syncedServerKey, setSyncedServerKey] = useState(serverKey);
-  const [soon, setSoon] = useState<Record<string, string>>(initialSoon);
+  const [fleet, setFleet] = useState<VehicleRow[]>(vehicles);
 
   if (syncedServerKey !== serverKey) {
     setSyncedServerKey(serverKey);
-    setSoon(initialSoon);
+    setFleet(vehicles);
   }
 
-  const models: ComingSoonModel[] = initialModels.map((model) => ({
-    ...model,
-    expected: model.key in soon ? soon[model.key] : null,
-    bookable: !(model.key in soon),
-  }));
+  const models: ComingSoonModel[] = fleetSoonModels(fleet.length > 0 || vehicles.length === 0 ? fleet : vehicles);
+  void initialModels;
 
   return (
     <>
@@ -59,17 +55,22 @@ export function VehiclesComingSoonSync({
         max={maxExpectedLength}
         copy={copy}
         onSaved={(nextSoon) => {
-          setSoon(nextSoon);
+          setFleet((current) =>
+            current.map((row) => ({
+              ...row,
+              comingSoon: row.id in nextSoon,
+              comingSoonExpected: row.id in nextSoon ? nextSoon[row.id] || null : null,
+            })),
+          );
           router.refresh();
         }}
       />
 
       <FleetComplianceSentinel
-        vehicles={vehicles}
+        vehicles={fleet}
         services={services}
         usage={usage}
-        comingSoonKeys={Object.keys(soon)}
-        comingSoonExpected={soon}
+        onVehiclesChange={setFleet}
         copy={copy}
         locale={locale}
         dateCopy={dateCopy}

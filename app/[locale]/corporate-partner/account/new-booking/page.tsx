@@ -5,9 +5,10 @@ import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates
 import { mollieConfigured } from "@/lib/mollie/config";
 import { getBooking, latestPhone } from "@/lib/corporate/bookings";
 import { requirePartner } from "@/lib/corporate/portal";
+import { readAddonOffers } from "@/lib/addons/offers";
 import { bookableFleet, liveRateOverrides, trailerOffer } from "@/lib/fleet/catalog";
 import { normalizeCloseProtectionTier } from "@/lib/pricing/close-protection";
-import { fleetPicks, normalizeVehicleKey, VEHICLE_CHOICES, type VehicleChoice } from "@/lib/fleet/vehicles";
+import { fleetPicks, normalizeVehicleKey } from "@/lib/fleet/vehicles";
 import { stopsWithWaits } from "@/lib/quotes/stops";
 import { hourlyDurations } from "@/lib/quotes/constants";
 import { getDict } from "@/lib/i18n/get-dictionary";
@@ -50,7 +51,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
   const { repeat } = await searchParams;
   const { locale, contact } = await requirePartner("/corporate-partner/account/new-booking");
   const d = await getDict();
-  const [phone, earlier, vehicles, rules, rateOverrides, closeProtectionRates, trailer] = await Promise.all([
+  const [phone, earlier, vehicles, rules, rateOverrides, closeProtectionRates, trailer, addonOffers] = await Promise.all([
     latestPhone(),
     typeof repeat === "string" ? getBooking(repeat) : null,
     bookableFleet(),
@@ -58,6 +59,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
     liveRateOverrides(),
     closeProtectionRateOverrides(),
     trailerOffer(),
+    readAddonOffers(),
   ]);
   const leadMinutes = leadMinutesFrom(rules);
   const leadError = leadTooSoonMessage(rules, d.forms);
@@ -81,7 +83,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
       bags: source.luggage ?? trip.bags,
       small: source.handLuggage ?? 0,
       guestsSet: true, // the earlier booking's party is the answer; a new booking starts without one
-      vehicle: cars[0]?.key ?? ((VEHICLE_CHOICES as readonly string[]).includes(vehicle) ? (vehicle as VehicleChoice) : ""),
+      vehicle: cars[0]?.key ?? (/^[a-z0-9_]{1,64}$/.test(vehicle) ? vehicle : ""),
       cars,
       // The same add-ons and close protection tier as last time; they can be changed on their own step
       extras: source.extras ?? [],
@@ -108,6 +110,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         vehicleAdvise={d.quoteForm.vehicleAdvise}
         vehicles={vehicles}
         trailerBookable={trailer.available}
+        addonOffers={addonOffers}
         rateOverrides={rateOverrides}
         closeProtectionRates={closeProtectionRates}
         booker={{ name: contact.name, email: contact.email, companyName: contact.companyName }}

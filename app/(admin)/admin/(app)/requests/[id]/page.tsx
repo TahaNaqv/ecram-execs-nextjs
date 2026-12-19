@@ -379,6 +379,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           addOnNames={d.addOns}
           initialCloseProtection={initialCloseProtection}
           closeProtectionRates={cpRates}
+          fleet={assignableFleet.map((car) => ({ key: car.key, name: car.name }))}
           invoiceSent={invoiceAlreadySent}
           paymentReceived={paymentAlreadyReceived}
           hasInvoicedCpCharge={activeCpCharges.some((c) => Boolean(c.invoiceNumber))}

@@ -1,7 +1,9 @@
 /**
  * Coming-soon flags for the booking form. Pure helpers so admin save, catalogue reads, and tests share one rule.
- * A key present in the map is coming soon. The value is the optional quarter or window ("Q2 2027"); empty means no date yet.
+ * A vehicle is coming soon when its row says so. The value is the optional quarter or window ("Q2 2027"); empty means no date yet.
  */
+
+import { isTrailerVehicle } from "./vehicles.ts";
 
 export const TRAILER_SOON_KEY = "trailer";
 export const MAX_EXPECTED_LENGTH = 40;
@@ -9,6 +11,14 @@ export const MAX_EXPECTED_LENGTH = 40;
 export type ComingSoon = Record<string, string>;
 
 export type SoonModel = { key: string; name: string; expected: string | null; bookable: boolean };
+
+export type SoonSourceRow = {
+  id: string;
+  name: string;
+  modelKey?: string | null;
+  comingSoon?: boolean | null;
+  comingSoonExpected?: string | null;
+};
 
 /** Keep every allowed key. An empty window is stored as "" so the model stays coming soon after reload. */
 export function cleanComingSoon(value: unknown, allowed?: ReadonlySet<string>): ComingSoon {
@@ -46,24 +56,46 @@ export function parseComingSoonForm(
   return { ok: true, soon: chosen };
 }
 
-/** Cards for Fleet Overview: every registered vehicle, including the luggage trailer. */
-export function fleetSoonModels(
-  rows: { id: string; name: string; modelKey?: string | null }[],
-  soon: ComingSoon,
-): SoonModel[] {
+/** Cards and table rows: one entry per registered passenger vehicle. The luggage trailer is an add-on. */
+export function fleetSoonModels(rows: SoonSourceRow[], soon: ComingSoon = {}): SoonModel[] {
   const models: SoonModel[] = [];
-  const seen = new Set<string>();
   for (const row of rows) {
-    const key = row.modelKey?.trim() || row.id;
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    const flagged = key in soon || row.id in soon;
+    if (!row.id || isTrailerVehicle(row)) continue;
+    const flagged = Boolean(row.comingSoon) || row.id in soon || Boolean(row.modelKey && row.modelKey in soon);
+    const expected = row.comingSoon
+      ? (row.comingSoonExpected ?? "")
+      : flagged
+        ? (soon[row.id] ?? (row.modelKey ? soon[row.modelKey] : "") ?? "")
+        : null;
     models.push({
-      key,
+      key: row.id,
       name: row.name,
-      expected: flagged ? (key in soon ? soon[key] : soon[row.id]) : null,
+      expected: flagged ? expected : null,
       bookable: !flagged,
     });
   }
   return models;
+}
+
+type SoonStatusRow = SoonSourceRow & { status?: string | null };
+
+/** Coming-soon map derived from vehicle rows, keyed by row id. A model key is included only when no unit of that model is bookable. */
+export function comingSoonFromRows(rows: SoonStatusRow[]): ComingSoon {
+  const soon: ComingSoon = {};
+  const bookableModels = new Set<string>();
+  for (const row of rows) {
+    if (!row.id || isTrailerVehicle(row) || !row.comingSoon) {
+      if (row.id && !isTrailerVehicle(row) && (row.status == null || row.status === "available") && !row.comingSoon) {
+        bookableModels.add(row.modelKey?.trim() || row.id);
+      }
+      continue;
+    }
+    soon[row.id] = row.comingSoonExpected?.trim() ?? "";
+  }
+  for (const row of rows) {
+    if (!row.comingSoon || isTrailerVehicle(row)) continue;
+    const model = row.modelKey?.trim();
+    if (model && !bookableModels.has(model)) soon[model] = row.comingSoonExpected?.trim() ?? "";
+  }
+  return soon;
 }

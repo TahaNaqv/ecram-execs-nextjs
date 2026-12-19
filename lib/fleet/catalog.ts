@@ -1,18 +1,19 @@
 import "server-only";
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
+import { readAddonOffers, trailerFromOffers } from "@/lib/addons/offers";
 import { galleryImages } from "@/lib/fleet/gallery-images";
 import { canonicalVehicleKey, readCanonicalVehicles, type CanonicalVehicleRow } from "@/lib/fleet/repository";
 import { bagCapacity, displayVehicleName, FLEET, isTrailerVehicle, normalizeVehicleKey, offerIsSoon, vehicleByKey, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import {
   cleanComingSoon as cleanComingSoonValue,
+  comingSoonFromRows,
   fleetSoonModels,
   MAX_EXPECTED_LENGTH as SOON_MAX,
   TRAILER_SOON_KEY,
   type ComingSoon as ComingSoonMap,
   type SoonModel,
 } from "@/lib/fleet/coming-soon";
-import { TRAILER_GALLERY } from "@/lib/pricing/extras";
 import { extraKmRate, hourlyRate, kmPerHour, RATE_OVERRIDES_KEY, type DayKind, type RateOverrides } from "@/lib/pricing/rates";
 
 /** Retained tag identifier for invalidation compatibility. */
@@ -99,9 +100,9 @@ export async function liveRateOverrides(): Promise<RateOverrides> {
 }
 
 /**
- * Models shown but not yet bookable, with when they are expected ("Q2 2027"), the client 27 Nov 2026: the booking form shows
- * them greyed out and the server refuses them. The team switches a model between "coming soon" and bookable on the
- * vehicles page (app_settings "coming_soon"). Persisted settings are the source of truth for fleet and upcoming models.
+ * Models shown but not yet bookable, with when they are expected ("Q2 2027"). The booking form shows
+ * them greyed out and the server refuses them. The team switches a vehicle between "coming soon" and bookable
+ * on the vehicles page; the flag is stored on the vehicles row.
  */
 export type ComingSoon = ComingSoonMap;
 export const COMING_SOON_KEY = "coming_soon";
@@ -112,49 +113,24 @@ export type { SoonModel };
 /** Coming soon is only what the team saved. Printed and upcoming models are not added. */
 export const PRINTED_COMING_SOON: ComingSoon = {};
 
-/** Stored coming-soon map. Keys are model keys, vehicle ids, or "trailer". An empty value still means coming soon. */
+/** Stored coming-soon map. Keys are vehicle ids and model keys. An empty value still means coming soon. */
 export function cleanComingSoon(value: unknown): ComingSoon {
   return cleanComingSoonValue(value);
 }
 
-/** Models shown on the Coming Soon admin card: registered vehicles only, including the luggage trailer. */
+/** Models shown on the Coming Soon admin card: the same passenger-vehicle rows as the fleet table. */
 export function catalogSoonModels(
-  soon: ComingSoon,
-  rows: { id: string; name: string; modelKey?: string | null }[] = [],
+  _soon: ComingSoon,
+  rows: { id: string; name: string; modelKey?: string | null; comingSoon?: boolean | null; comingSoonExpected?: string | null }[] = [],
 ): SoonModel[] {
-  return fleetSoonModels(rows, soon);
-}
-
-/** The luggage trailer is a fleet row so its coming-soon and availability survive reloads. */
-export async function ensureTrailerVehicle(): Promise<void> {
-  await db
-    .insert(schema.vehicles)
-    .values({
-      id: TRAILER_SOON_KEY,
-      name: "Luggage trailer",
-      modelKey: TRAILER_SOON_KEY,
-      status: "available",
-      listed: true,
-      images: [...TRAILER_GALLERY],
-      seats: 0,
-      luggage: 15,
-    })
-    .onConflictDoNothing({ target: schema.vehicles.id });
+  return fleetSoonModels(rows);
 }
 
 async function readComingSoon(): Promise<ComingSoon> {
-  const [row] = await db.select({ value: schema.appSettings.value }).from(schema.appSettings).where(eq(schema.appSettings.key, COMING_SOON_KEY)).limit(1);
-  return row ? cleanComingSoon(row.value) : {};
+  return comingSoonFromRows(await registeredRows());
 }
 
-function soonWindow(soon: ComingSoon, ...keys: (string | null | undefined)[]): { soon: boolean; expected: string | null } {
-  for (const key of keys) {
-    if (key && key in soon) return { soon: true, expected: soon[key] || null };
-  }
-  return { soon: false, expected: null };
-}
-
-/** The models not bookable yet. Driven by app_settings (fleet + announced upcoming). */
+/** The models not bookable yet. Driven by the vehicles table. */
 export async function comingSoon(): Promise<ComingSoon> {
   try {
     return await readComingSoon();
@@ -171,25 +147,37 @@ export async function comingSoonKeys(): Promise<ReadonlySet<string>> {
 
 /** A registered unit counts as available only when switched on and its model is not coming soon. */
 export function unitIsAvailable(
-  row: { id: string; modelKey?: string | null; status?: string; available?: boolean },
+  row: { id: string; modelKey?: string | null; status?: string; available?: boolean; comingSoon?: boolean | null },
   soon: ReadonlySet<string>,
 ): boolean {
   const on = row.available ?? row.status === "available";
   if (!on) return false;
+  if ("comingSoon" in row && row.comingSoon) return false;
   const model = vehicleModel(row);
-  if (!model) return true;
-  return !soon.has(model);
+  if (soon.has(row.id) || (row.modelKey && soon.has(row.modelKey)) || (model && soon.has(model))) return false;
+  return true;
+}
+
+function rowRank(row: CatalogRow): number {
+  const on = row.status === "available" ? 2 : 0;
+  const bookable = on && !row.comingSoon ? 1 : 0;
+  return on + bookable;
 }
 
 /** Cars from the vehicle register. Printed catalogue fills a field only when the saved row left it empty. */
 export async function bookableFleet(): Promise<OfferedVehicle[]> {
-  await ensureTrailerVehicle().catch((error) => console.error("[fleet] trailer row could not be ensured", error));
-  const [soon, rows, overrides] = await Promise.all([comingSoon(), registeredRows(), liveRateOverrides()]);
+  const [rows, overrides] = await Promise.all([registeredRows(), liveRateOverrides()]);
   const offers: OfferedVehicle[] = [];
   const sortedRows = [...rows]
     .filter((row) => !isTrailerVehicle(row))
-    .sort((a, b) => Number(b.status === "available") - Number(a.status === "available"));
+    .sort((a, b) => rowRank(b) - rowRank(a));
   const appliedModels = new Set<string>();
+  const towByModel = new Map<string, boolean>();
+  for (const row of sortedRows) {
+    const key = vehicleModel(row) ?? row.id;
+    if (row.status === "available" && row.canTowTrailer) towByModel.set(key, true);
+    else if (!towByModel.has(key)) towByModel.set(key, false);
+  }
 
   for (const row of sortedRows) {
     const known = vehicleModel(row);
@@ -198,7 +186,7 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
       appliedModels.add(known);
       const printed = vehicleByKey(known) ?? FLEET.find((vehicle) => vehicle.key === known);
       const photos = galleryImages(row.images);
-      const flag = soonWindow(soon, known, row.id);
+      const flag = { soon: Boolean(row.comingSoon), expected: row.comingSoon ? row.comingSoonExpected || null : null };
       offers.push({
         key: known,
         name: displayVehicleName(row.name.trim() || printed?.name || known),
@@ -227,13 +215,14 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
         amenities: row.amenities,
         soon: flag.soon,
         expected: flag.expected,
+        canTowTrailer: towByModel.get(known) ?? row.canTowTrailer,
       });
       continue;
     }
 
     const rates = ratesOf(row);
     const corpOv = overrides[row.id]?.corporate;
-    const flag = soonWindow(soon, row.modelKey, row.id);
+    const flag = { soon: Boolean(row.comingSoon), expected: row.comingSoon ? row.comingSoonExpected || null : null };
     offers.push({
       key: row.id,
       name: displayVehicleName(row.name),
@@ -261,6 +250,7 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
       publicRatePerKm: row.publicRatePerKm ?? overrides[row.id]?.publicRatePerKm ?? extraKmRate("public", row.id, overrides),
       soon: flag.soon,
       expected: flag.expected,
+      canTowTrailer: row.canTowTrailer,
     });
   }
 
@@ -280,7 +270,7 @@ export async function bookableVehicleKeys(): Promise<string[]> {
   const [offers, rows] = await Promise.all([bookableFleet(), readAllVehicleCatalogRows()]);
   const open = new Set(
     rows
-      .filter((row) => row.status === "available" && !isTrailerVehicle(row))
+      .filter((row) => row.status === "available" && !row.comingSoon && !isTrailerVehicle(row))
       .map((row) => vehicleModel(row) ?? canonicalVehicleKey(row)),
   );
   return offers
@@ -288,18 +278,27 @@ export async function bookableVehicleKeys(): Promise<string[]> {
     .map((offer) => offer.key);
 }
 
-/** Trailer availability for the fleet page and the booking extras step. */
+/** Trailer availability for the booking extras step. The luggage trailer is an add-on, not a fleet vehicle. */
 export async function trailerOffer(): Promise<{ name: string; soon: boolean; expected: string | null; available: boolean }> {
-  await ensureTrailerVehicle().catch(() => undefined);
-  const [soon, rows] = await Promise.all([comingSoon(), readAllVehicleCatalogRows()]);
-  const row = rows.find((item) => isTrailerVehicle(item));
-  const flag = soonWindow(soon, TRAILER_SOON_KEY, row?.id, row?.modelKey);
-  return {
-    name: row?.name?.trim() || "Luggage trailer",
-    soon: flag.soon,
-    expected: flag.expected,
-    available: (row?.status ?? "available") === "available" && !flag.soon,
-  };
+  return trailerFromOffers(await readAddonOffers());
+}
+
+/** True when at least one chosen car can tow, using the tow-bar flag saved on the vehicle row. */
+export async function fleetCanTowTrailer(keys: readonly string[], advise = false): Promise<boolean> {
+  if (advise) {
+    const rows = await readAllVehicleCatalogRows();
+    return rows.some((row) => row.status === "available" && !row.comingSoon && !isTrailerVehicle(row) && row.canTowTrailer);
+  }
+  if (keys.length === 0) return false;
+  const rows = await readAllVehicleCatalogRows();
+  return keys.some((key) => {
+    const normalized = normalizeVehicleKey(key) ?? key;
+    return rows.some((row) => {
+      if (isTrailerVehicle(row) || !row.canTowTrailer) return false;
+      const rowKey = vehicleModel(row) ?? row.id;
+      return row.id === key || rowKey === key || rowKey === normalized || row.modelKey === key;
+    });
+  });
 }
 
 export type AssignmentVehicle = {
@@ -342,7 +341,7 @@ export async function fleetForAssignment(): Promise<AssignmentVehicle[]> {
       key,
       name: displayVehicleName(row.name),
       seats: row.seats,
-      available: row.status === "available" && !soonKeys.has(key),
+      available: row.status === "available" && !row.comingSoon && !soonKeys.has(key),
     });
   }
 

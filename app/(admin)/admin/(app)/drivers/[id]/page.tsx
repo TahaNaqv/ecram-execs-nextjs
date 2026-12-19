@@ -9,7 +9,6 @@ import { driverCompliance } from "@/lib/drivers/compliance";
 import { ownVehicleLabel } from "@/lib/drivers/dispatch";
 import { maySeePrivate, type DriverDocumentKind } from "@/lib/drivers/documents";
 import { amsterdamToday } from "@/lib/drivers/time";
-import { FLEET, vehicleModel } from "@/lib/fleet/vehicles";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { signedDownloadUrl, storageConfigured } from "@/lib/storage";
 import { DriverProfile, type ProfileDocument } from "./profile-client";
@@ -50,12 +49,11 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
     );
   }
 
-  // What an agency driver can be authorised for: the printed models, then any registered car of its own
-  const ownCarsOfFleet = cars.filter((car) => !vehicleModel(car));
-  const authorisable = [
-    ...FLEET.map((model) => ({ key: model.key, label: model.name })),
-    ...ownCarsOfFleet.map((car) => ({ key: car.id, label: [car.name, car.plate].filter(Boolean).join(" · ") })),
-  ];
+  // What an agency driver can be authorised for: every registered passenger car, named as saved.
+  const authorisable = cars
+    .filter((car) => car.id !== "trailer" && car.modelKey !== "trailer")
+    .map((car) => ({ key: car.modelKey?.trim() || car.id, label: [car.name, car.plate].filter(Boolean).join(" · ") }))
+    .filter((car, index, list) => list.findIndex((item) => item.key === car.key) === index);
 
   const { address, dateOfBirth, iban, ...rest } = row;
   return (

@@ -43,7 +43,7 @@ export async function GET() {
   }
 }
 
-/** Save bookable / coming soon for every vehicle, including the luggage trailer. All models may be coming soon. */
+/** Save bookable / coming soon for every registered passenger vehicle. All vehicles may be coming soon. */
 export async function PUT(request: Request) {
   try {
     const admin = await requireAdmin();

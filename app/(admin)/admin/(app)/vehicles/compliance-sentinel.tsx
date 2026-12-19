@@ -713,8 +713,7 @@ export function FleetComplianceSentinel({
   vehicles,
   services,
   usage,
-  comingSoonKeys = [],
-  comingSoonExpected,
+  onVehiclesChange,
   copy,
   locale,
   dateCopy,
@@ -722,33 +721,27 @@ export function FleetComplianceSentinel({
   vehicles: EditableVehicleRow[];
   services: VehicleServiceRow[];
   usage: Record<string, FleetUsage>;
-  comingSoonKeys?: string[];
-  comingSoonExpected?: Record<string, string>;
+  onVehiclesChange?: (rows: EditableVehicleRow[]) => void;
   copy: VehicleCopy;
   locale: Locale;
   dateCopy: AdminDateCopy;
 }) {
-  const soon = new Set(comingSoonExpected ? Object.keys(comingSoonExpected) : comingSoonKeys);
-  const modelSoonKey = (row: { id: string; modelKey?: string | null }) => {
-    const key =
-      vehicleModel(row) ??
-      (row.modelKey && soon.has(row.modelKey) ? row.modelKey : null) ??
-      (soon.has(row.id) ? row.id : null) ??
-      (isCatalogPlaceholder(row.id) ? row.id.slice(CATALOG_PREFIX.length) : null);
-    return key && soon.has(key) ? key : null;
-  };
-  const modelComingSoon = (row: { id: string; modelKey?: string | null }) => Boolean(modelSoonKey(row));
-  const modelExpected = (row: { id: string; modelKey?: string | null }) => {
-    const key = modelSoonKey(row);
-    return key ? comingSoonExpected?.[key] : undefined;
-  };
+  const modelComingSoon = (row: { comingSoon?: boolean | null }) => Boolean(row.comingSoon);
+  const modelExpected = (row: { comingSoon?: boolean | null; comingSoonExpected?: string | null }) =>
+    row.comingSoon ? row.comingSoonExpected || undefined : undefined;
   const router = useRouter();
-  const [vehicleList, setVehicleList] = useState<EditableVehicleRow[]>(vehicles);
+  const [vehicleList, setVehicleListState] = useState<EditableVehicleRow[]>(vehicles);
   const [vehicleSource, setVehicleSource] = useState(vehicles);
   if (vehicleSource !== vehicles) {
     setVehicleSource(vehicles);
-    setVehicleList(vehicles);
+    setVehicleListState(vehicles);
   }
+  const setVehicleList = (next: EditableVehicleRow[] | ((current: EditableVehicleRow[]) => EditableVehicleRow[])) => {
+    setVehicleListState(next);
+  };
+  useEffect(() => {
+    onVehiclesChange?.(vehicleList);
+  }, [vehicleList, onVehiclesChange]);
   const displayList = vehicleList;
   const [view, setView] = useState<"table" | "showcase" | "apk">("table");
   const [pricingTier, setPricingTier] = useState<PricingTier>("all");
@@ -782,6 +775,11 @@ export function FleetComplianceSentinel({
   ];
   const permitLabel = (status: string) => permitOptions.find((option) => option.value === status)?.label ?? status;
   const [serviceDate, setServiceDate] = useState("");
+  const soon = new Set(
+    vehicleList
+      .filter((row) => row.comingSoon)
+      .flatMap((row) => [row.id, row.modelKey].filter((key): key is string => Boolean(key))),
+  );
   const tally = modelTally(vehicleList, soon);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   const filter = modelFilter && tally.some((entry) => entry.key === modelFilter) ? modelFilter : null;
@@ -1379,6 +1377,7 @@ export function FleetComplianceSentinel({
                                 publicRatePerKm: nextPubKm ?? row.publicRatePerKm,
                                 images: keptUrls,
                                 modelKey: String(data.get("modelKey") ?? row.modelKey ?? "") || row.modelKey,
+                                canTowTrailer: data.get("canTowTrailer") === "on",
                               }
                             : row,
                         ),
@@ -1508,6 +1507,16 @@ export function FleetComplianceSentinel({
                   />
                 </div>
               </div>
+
+              <label className="flex items-center gap-2 text-sm text-zinc-800">
+                <input
+                  type="checkbox"
+                  name="canTowTrailer"
+                  defaultChecked={editor?.canTowTrailer !== false}
+                  className="size-4 rounded border-zinc-300"
+                />
+                {copy.labelTowBar}
+              </label>
 
               <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-3.5">
                 <div>

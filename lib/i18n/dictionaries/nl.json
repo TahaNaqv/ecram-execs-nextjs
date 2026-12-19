@@ -274,7 +274,7 @@
     "itineraryRequired": "Beschrijf het reisschema.",
     "itineraryTooLong": "Het reisschema is te lang.",
     "trailerNeedsCar": "De bagageaanhanger kan alleen met een auto worden geboekt.",
-    "trailerNoTow": "De Audi E-Tron GT kan de bagageaanhanger niet trekken: kies er een andere auto bij, of laat de aanhanger weg.",
+    "trailerNoTow": "Geen van de gekozen auto's heeft een trekhaak voor de bagageaanhanger: kies een auto die kan trekken, of laat de aanhanger weg.",
     "quoteTooSoon": "We hebben minstens {hours} uur van tevoren nodig voor een ophaalmoment. Kies een later tijdstip, of bel ons en we kijken wat er kan.",
     "quoteTooSoonOne": "We hebben minstens een uur van tevoren nodig voor een ophaalmoment. Kies een later tijdstip, of bel ons en we kijken wat er kan."
   },
@@ -482,7 +482,7 @@
     "trailerPayloadValue": "375 kg netto bagagegewicht",
     "trailerSecurity": "Weer en beveiliging",
     "trailerSecurityValue": "Volledig gesloten, aerodynamische hardshell-opbouw met afsluitbare deuren en oprijklep",
-    "trailerWith": "Te boeken bij elk van onze auto's, behalve de Audi E-Tron GT",
+    "trailerWith": "Te boeken bij een auto waarvan het voertuigrecord een trekhaak heeft",
     "photoSoon": "Foto volgt binnenkort"
   },
   "marquee": {
@@ -1917,7 +1917,8 @@
       "tallyOwnCar": "geen model gekozen",
       "tallyShowAll": "Alle modellen tonen",
       "soonTitle": "Boekingsformulier: te boeken of binnenkort",
-      "soonDescription": "Elk voertuig, ook de bagageaanhanger, kan op binnenkort worden gezet. Het kwartaal is optioneel. Een model dat binnenkort komt, staat grijs op het boekingsformulier en de vlootpagina, en kan daar en in de chat niet geboekt worden.",
+      "soonDescription": "Elk voertuig in de vloottabel kan op binnenkort worden gezet. Het kwartaal is optioneel. Een voertuig dat binnenkort komt, staat grijs op het boekingsformulier en de vlootpagina, en kan daar en in de chat niet geboekt worden.",
+      "labelTowBar": "Trekhaak voor de bagageaanhanger",
       "soonToggle": "Binnenkort",
       "soonExpected": "Verwacht",
       "soonPlaceholder": "bijv. Q2 2027",
@@ -2055,7 +2056,7 @@
       "cancelBack": "Boeking houden",
       "unfulfilledTrailer": "De bagageaanhanger is op dat moment al geboekt ({reference}). Haal hem van deze boeking, of overleg met de klant.",
       "removeTrailer": "Aanhanger verwijderen",
-      "carsNoTow": "De Audi E-Tron GT kan de bagageaanhanger niet trekken: voeg een andere auto toe, of haal eerst de aanhanger weg."
+      "carsNoTow": "Geen van de gekozen auto's heeft een trekhaak voor de bagageaanhanger: voeg een auto toe die kan trekken, of haal eerst de aanhanger weg."
     },
     "invoices": {
       "title": "Facturen",
@@ -3339,8 +3340,9 @@
     "extrasHourly": "{price} per uur incl. {rate}% btw, minimaal {hours} uur ({minimum})",
     "extrasTrailerFrom": "Bagageaanhanger: vanaf {price} incl. btw, exact bij het overzicht",
     "trailerComingSoon": "De bagageaanhanger komt binnenkort en is nog niet te boeken.",
+    "addonUnavailable": "Deze bijboeking is niet beschikbaar.",
     "trailerNeedsCar": "Kies eerst een auto: de aanhanger rijdt erachter.",
-    "trailerNoTow": "De Audi E-Tron GT heeft geen trekhaak: kies er een andere auto bij voor de aanhanger.",
+    "trailerNoTow": "Geen van de gekozen auto's heeft een trekhaak: kies er een auto bij die de aanhanger kan trekken.",
     "trailerHeading": "Meer ruimte voor bagage nodig?",
     "carComingSoon": "Binnenkort",
     "carExpected": "Verwacht {when}",

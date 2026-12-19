@@ -33,6 +33,9 @@ export type RegisteredVehicleRow = {
   luggageDescription: string | null;
   amenities: string[];
   listed: boolean;
+  comingSoon: boolean;
+  comingSoonExpected: string | null;
+  canTowTrailer: boolean;
   updatedAt: Date;
 };
 
@@ -83,6 +86,27 @@ const modalColumns = {
   luggageDescription: sql<string | null>`"luggage_description"`,
 };
 
+const availabilityColumns = {
+  comingSoon: sql<boolean>`coalesce("coming_soon", false)`,
+  comingSoonExpected: sql<string | null>`"coming_soon_expected"`,
+  canTowTrailer: sql<boolean>`coalesce("can_tow_trailer", true)`,
+};
+
+const blankAvailability = {
+  comingSoon: false,
+  comingSoonExpected: null as string | null,
+  canTowTrailer: true,
+};
+
+function withAvailability<T extends Record<string, unknown>>(row: T) {
+  return {
+    ...row,
+    comingSoon: Boolean(row.comingSoon),
+    comingSoonExpected: typeof row.comingSoonExpected === "string" ? row.comingSoonExpected : null,
+    canTowTrailer: row.canTowTrailer !== false,
+  };
+}
+
 function amenityList(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
   if (typeof value === "string") {
@@ -111,34 +135,64 @@ export async function readRegisteredVehicles(): Promise<RegisteredVehicleRow[]> 
         corporateRatePerKm: schema.vehicles.corporateRatePerKm,
         publicRatePerKm: schema.vehicles.publicRatePerKm,
         ...modalColumns,
+        ...availabilityColumns,
         amenities,
       })
       .from(schema.vehicles)
       .orderBy(asc(schema.vehicles.name));
-    return rows.map((row) => ({ ...row, images: imageList(row.images), amenities: amenityList(row.amenities) }));
+    return rows.map((row) => withAvailability({ ...row, images: imageList(row.images), amenities: amenityList(row.amenities) }));
   } catch (error) {
     if (!isMissingColumnError(error)) throw error;
     try {
       const rows = await db
-        .select({ ...vehicleRegisterColumns, ...modalColumns, amenities })
+        .select({
+          ...vehicleRegisterColumns,
+          includedKmPerHour: schema.vehicles.includedKmPerHour,
+          corporateRatePerKm: schema.vehicles.corporateRatePerKm,
+          publicRatePerKm: schema.vehicles.publicRatePerKm,
+          ...modalColumns,
+          amenities,
+        })
         .from(schema.vehicles)
         .orderBy(asc(schema.vehicles.name));
-      return rows.map((row) => ({
-        ...row,
-        ...blankKm,
-        images: imageList(row.images),
-        amenities: amenityList(row.amenities),
-      }));
+      return rows.map((row) =>
+        withAvailability({
+          ...row,
+          ...blankAvailability,
+          images: imageList(row.images),
+          amenities: amenityList(row.amenities),
+        }),
+      );
     } catch (inner) {
       if (!isMissingColumnError(inner)) throw inner;
-      const rows = await db.select(vehicleRegisterColumns).from(schema.vehicles).orderBy(asc(schema.vehicles.name));
-      return rows.map((row) => ({
-        ...row,
-        ...blankKm,
-        ...blankModal,
-        images: imageList(row.images),
-        amenities: [],
-      }));
+      try {
+        const rows = await db
+          .select({ ...vehicleRegisterColumns, ...modalColumns, amenities })
+          .from(schema.vehicles)
+          .orderBy(asc(schema.vehicles.name));
+        return rows.map((row) =>
+          withAvailability({
+            ...row,
+            ...blankKm,
+            ...blankAvailability,
+            images: imageList(row.images),
+            amenities: amenityList(row.amenities),
+          }),
+        );
+      } catch (missing) {
+        if (!isMissingColumnError(missing)) throw missing;
+        const rows = await db.select(vehicleRegisterColumns).from(schema.vehicles).orderBy(asc(schema.vehicles.name));
+        return rows.map((row) =>
+          withAvailability({
+            ...row,
+            ...blankKm,
+            ...blankModal,
+            ...blankAvailability,
+            images: imageList(row.images),
+            amenities: [],
+          }),
+        );
+      }
     }
   }
 }

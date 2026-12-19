@@ -3,7 +3,7 @@ import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { heldKeys } from "@/lib/fleet/held";
 import { blocksOf, overlaps, wallMinutes, wallText } from "@/lib/fleet/schedule";
-import { towsTrailer, vehicleModel } from "@/lib/fleet/vehicles";
+import { vehicleModel } from "@/lib/fleet/vehicles";
 import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { amsterdamToday, utcToAmsterdamParts } from "@/lib/drivers/time";
 import { dispatchBlock, type ComplianceVehicle, type DispatchBlock, type DispatchDriver } from "@/lib/drivers/compliance";
@@ -66,7 +66,9 @@ export const carRowKey = (row: { id: string; modelKey?: string | null }) => vehi
  * times, so the link is turned into wall-clock minutes first. A model that cannot tow (the Audi) never matches.
  */
 export async function trailerBookingDuring(key: string, start: Date, end: Date, tx: Tx | typeof db = db): Promise<string | null> {
-  if (!towsTrailer(key)) return null;
+  const towRows = await tx.select({ id: v.id, modelKey: v.modelKey, canTowTrailer: v.canTowTrailer }).from(v);
+  const canTow = towRows.some((row) => row.canTowTrailer && (row.id === key || row.modelKey === key || vehicleModel(row) === key));
+  if (!canTow) return null;
   const from = utcToAmsterdamParts(start);
   const to = utcToAmsterdamParts(end);
   const lo = wallMinutes(`${from.date}T${from.time}`);

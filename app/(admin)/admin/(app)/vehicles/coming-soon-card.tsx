@@ -38,7 +38,7 @@ export function ComingSoonCard({
   copy: Copy;
   onSaved?: (next: Record<string, string>) => void;
 }) {
-  const modelsKey = JSON.stringify(models.map((m) => [m.key, m.expected]));
+  const modelsKey = JSON.stringify(models.map((m) => [m.key, m.name, m.bookable !== false, m.expected]));
   const [syncedKey, setSyncedKey] = useState(modelsKey);
   const [soon, setSoon] = useState<Record<string, boolean>>(() => soonMapFromModels(models));
   const [expected, setExpected] = useState<Record<string, string>>(() => expectedMapFromModels(models));

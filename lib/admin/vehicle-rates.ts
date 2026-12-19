@@ -30,6 +30,7 @@ export function publishFleetRevalidation(fromServerAction = false) {
   revalidatePath("/[locale]/book", "page");
   revalidatePath("/[locale]/corporate-partner/account/new-booking", "page");
   revalidatePath("/admin/vehicles");
+  revalidatePath("/admin/addons");
   revalidatePath("/admin");
   revalidatePath("/api/vehicles/rates");
   revalidatePath("/api/vehicles/unavailable");

@@ -4,6 +4,8 @@ import { eq, sql } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
+import { publishFleetRevalidation } from "@/lib/admin/vehicle-rates";
+import { MAX_EXPECTED_LENGTH } from "@/lib/fleet/coming-soon";
 import { STOCKED_EXTRA_KEYS, type ExtraPick } from "@/lib/pricing/extras";
 import { parseStock, parseSupplier, UUID } from "./addon-rules";
 
@@ -14,6 +16,32 @@ type Result = { error: string } | undefined;
 async function supplierExists(id: string) {
   const [row] = await db.select({ id: schema.addonSuppliers.id }).from(schema.addonSuppliers).where(eq(schema.addonSuppliers.id, id)).limit(1);
   return Boolean(row);
+}
+
+const ADDON_STATUSES = new Set(["available", "unavailable", "coming_soon"]);
+
+export async function saveAddonAvailability(formData: FormData): Promise<Result> {
+  await requireArea("/admin/addons");
+  const key = String(formData.get("key") ?? "").trim();
+  const availability = String(formData.get("availability") ?? "").trim();
+  const expected = String(formData.get("expected") ?? "").trim().replace(/\s+/g, " ").slice(0, MAX_EXPECTED_LENGTH);
+  if (!key) return { error: "Choose an add-on." };
+  if (!ADDON_STATUSES.has(availability)) return { error: "Choose available, unavailable, or coming soon." };
+  if (String(formData.get("expected") ?? "").trim().length > MAX_EXPECTED_LENGTH) {
+    return { error: `Keep the expected date short (${MAX_EXPECTED_LENGTH} characters at most).` };
+  }
+  const [row] = await db.select({ key: schema.addons.key }).from(schema.addons).where(eq(schema.addons.key, key)).limit(1);
+  if (!row) return { error: "That add-on is not in the add-ons table." };
+  await db
+    .update(schema.addons)
+    .set({
+      availability,
+      comingSoonExpected: availability === "coming_soon" ? expected || null : null,
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.addons.key, key));
+  publishFleetRevalidation(true);
+  refresh();
 }
 
 export async function saveAddonStock(formData: FormData): Promise<Result> {

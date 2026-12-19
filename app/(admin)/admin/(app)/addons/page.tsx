@@ -7,11 +7,12 @@ import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { DEFAULT_LOCALE } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
-import { cleanExtras, STOCKED_EXTRA_KEYS, TRAILER_KEY } from "@/lib/pricing/extras";
+import { readAddonOffers } from "@/lib/addons/offers";
+import { cleanExtras, TRAILER_KEY } from "@/lib/pricing/extras";
 import type { RequestStatus } from "@/lib/quotes/constants";
 import { Card, PageBody, PageHeader, Skeleton } from "../../_components/ui";
 import { addonLabel, LOW_STOCK } from "./addon-rules";
-import { StockCard, SuppliersCard, type StockRow, type SupplierRow } from "./addons-manager";
+import { AvailabilityCard, StockCard, SuppliersCard, type AvailabilityRow, type StockRow, type SupplierRow } from "./addons-manager";
 import { BookingsCard } from "./bookings-card";
 import { ProtectionCompaniesCard } from "./protection-manager";
 
@@ -74,8 +75,9 @@ async function Addons() {
   const admin = await requireArea("/admin/addons");
   // Who protects a guest is security detail, like the security notes: only staff who can approve bookings see it
   const approver = can(admin.role, admin.permissions, "approve");
-  const [stock, suppliers, cpBookings, addonBookings, companies, companyLoad, dict] = await Promise.all([
+  const [stock, addonOffers, suppliers, cpBookings, addonBookings, companies, companyLoad, dict] = await Promise.all([
     db.select().from(schema.addonStock),
+    readAddonOffers(),
     db.select().from(schema.addonSuppliers).orderBy(asc(schema.addonSuppliers.name)),
     listedBookings(extraCondition("cp")),
     listedBookings(extraCondition("addons")),
@@ -89,10 +91,18 @@ async function Addons() {
   const companyName = new Map(companies.map((c) => [c.id, c.name]));
   const loads = new Map(companyLoad.map((row) => [row.id, row.n]));
   const byKey = new Map(stock.map((row) => [row.key, row]));
-  const rows: StockRow[] = STOCKED_EXTRA_KEYS.map((key) => {
-    const row = byKey.get(key);
-    return { key, label: addonLabel(key), onHand: row?.onHand ?? 0, supplierId: row?.supplierId ?? null };
-  });
+  const availabilityRows: AvailabilityRow[] = addonOffers.map((offer) => ({
+    key: offer.key,
+    label: offer.name,
+    availability: offer.availability,
+    expected: offer.expected,
+  }));
+  const rows: StockRow[] = addonOffers
+    .filter((offer) => offer.key !== TRAILER_KEY)
+    .map((offer) => {
+      const row = byKey.get(offer.key);
+      return { key: offer.key, label: offer.name || addonLabel(offer.key), onHand: row?.onHand ?? 0, supplierId: row?.supplierId ?? null };
+    });
   const supplierRows: SupplierRow[] = suppliers.map((supplier) => ({
     id: supplier.id,
     name: supplier.name,
@@ -132,6 +142,7 @@ async function Addons() {
           companies={companies.map((c) => ({ id: c.id, name: c.name, contactName: c.contactName, email: c.email, phone: c.phone, notes: c.notes, bookings: loads.get(c.id) ?? 0 }))}
         />
       ) : null}
+      <AvailabilityCard rows={availabilityRows} />
       <StockCard rows={rows} suppliers={supplierRows} />
       <SuppliersCard suppliers={supplierRows} addons={rows.map(({ key, label }) => ({ key, label }))} />
     </PageBody>

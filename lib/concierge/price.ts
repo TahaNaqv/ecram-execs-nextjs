@@ -4,6 +4,8 @@ import { capacityProblem } from "@/app/[locale]/_components/booking/trip";
 import type { Locale } from "@/lib/i18n/config";
 import type { Dictionary } from "@/lib/i18n/types";
 import { extraName, type ExtraNames } from "@/lib/pricing/extras";
+import { fleetCanTowTrailer } from "@/lib/fleet/catalog";
+import { draftVehiclePicks } from "@/lib/fleet/bookable";
 import { priceForRequest } from "@/lib/pricing/quote";
 import { receiptLineItems } from "@/lib/pricing/receipt-lines";
 import { amsterdamDay, planFor } from "@/lib/payments/schedule";
@@ -35,6 +37,13 @@ export async function quoteDraft(draft: Draft, booking: Dictionary["booking"], n
     if (fit.passengers || fit.luggage) return null;
   }
   try {
+    const picks = draftVehiclePicks(draft);
+    const chosen = picks.length > 0 ? picks.map((pick) => pick.key) : draft.vehicle && draft.vehicle !== "advise" ? [draft.vehicle] : [];
+    const advise = draft.vehicle === "advise" && chosen.length === 0;
+    const extras = (draft.extras ?? []).filter((extra) => extra.key !== "trailer");
+    if ((draft.extras ?? []).some((extra) => extra.key === "trailer") && (await fleetCanTowTrailer(chosen, advise))) {
+      extras.push(...(draft.extras ?? []).filter((extra) => extra.key === "trailer"));
+    }
     const price = await priceForRequest(
       {
         service: hourly ? "hourly" : draft.fromKind === "airport" || draft.toKind === "airport" ? "airport_transfer" : "point_to_point",
@@ -48,7 +57,7 @@ export async function quoteDraft(draft: Draft, booking: Dictionary["booking"], n
         luggage: draft.bags ?? 0,
         vehicle: draft.vehicle && draft.vehicle !== "advise" ? draft.vehicle : "advise",
         vehicles: draft.vehicles,
-        extras: draft.extras ?? [],
+        extras,
         closeProtectionTier: draft.closeProtection && draft.closeProtection !== "none" ? draft.closeProtection : null,
       },
       "public",

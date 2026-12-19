@@ -4,10 +4,9 @@ import { connection } from "next/server";
 import { PUBLIC_LOCALES } from "@/lib/i18n/config";
 import { currentLocale, getDict, type Dictionary } from "@/lib/i18n/get-dictionary";
 import { localizedPath, unprefixedPath } from "@/lib/i18n/pathnames";
-import { bookableFleet, comingSoon, trailerOffer } from "@/lib/fleet/catalog";
+import { bookableFleet, comingSoon } from "@/lib/fleet/catalog";
 import { publicFleetRows } from "@/lib/fleet/public-card";
 import { displayVehicleName, MAX_GALLERY_IMAGES, vehicleByKey, type Amenity } from "@/lib/fleet/vehicles";
-import { TRAILER_GALLERY, TRAILER_KEY } from "@/lib/pricing/extras";
 import { SiteFooter, SiteHeader } from "../_components/sections";
 import { LiveFleetList, type FleetCardData, type FleetRow } from "./live-fleet-list";
 
@@ -41,38 +40,20 @@ async function FleetList() {
   await connection();
   const d = await getDict();
   const locale = await currentLocale();
-  const [offers, soon, trailer] = await Promise.all([bookableFleet(), comingSoon(), trailerOffer()]);
+  const [offers, soon] = await Promise.all([bookableFleet(), comingSoon()]);
 
-  // The same registered cars the booking form and the concierge read, plus the luggage trailer.
-  const cards: FleetCardData[] = [
-    ...offers.map((offer) => {
-      const vehicle = vehicleByKey(offer.key);
-      return {
-        key: offer.key,
-        name: displayVehicleName(offer.name),
-        images: (offer.images ?? vehicle?.images ?? []).slice(0, MAX_GALLERY_IMAGES),
-        rows: specRows(offer, vehicle, d, locale),
-        // As the team set it on the vehicles page (lib/fleet/catalog.ts comingSoon), the same as the booking form
-        expected: offer.expected ?? undefined,
-        soon: Boolean(offer.soon),
-      };
-    }),
-    // The luggage trailer (the client, 26 Nov 2026): booked with a car, shown beside them. No price here, as for the cars
-    {
-      key: TRAILER_KEY,
-      name: trailer.name || d.addOns.trailer,
-      images: TRAILER_GALLERY,
-      note: d.fleetPage.trailerWith,
-      soon: trailer.soon,
-      expected: trailer.expected ?? undefined,
-      unavailable: !trailer.available && !trailer.soon,
-      rows: [
-        [d.fleetPage.trailerCapacity, d.fleetPage.trailerCapacityValue],
-        [d.fleetPage.trailerPayload, d.fleetPage.trailerPayloadValue],
-        [d.fleetPage.trailerSecurity, d.fleetPage.trailerSecurityValue],
-      ],
-    },
-  ];
+  // The same registered passenger cars the booking form and the concierge read. The luggage trailer is an add-on.
+  const cards: FleetCardData[] = offers.map((offer) => {
+    const vehicle = vehicleByKey(offer.key);
+    return {
+      key: offer.key,
+      name: displayVehicleName(offer.name),
+      images: (offer.images && offer.images.length > 0 ? offer.images : (vehicle?.images ?? [])).slice(0, MAX_GALLERY_IMAGES),
+      rows: specRows(offer, vehicle, d, locale),
+      expected: offer.expected ?? undefined,
+      soon: Boolean(offer.soon),
+    };
+  });
 
   return (
     <LiveFleetList

@@ -6,11 +6,12 @@ import { AdminModal } from "../../_components/admin-modal";
 import { AdminSelect } from "../../_components/admin-fields";
 import { MailIcon, NoteIcon, PhoneIcon, PlusIcon, TrashIcon, UsersIcon } from "../../_components/icons";
 import { btn, Card, CardHeader, EmptyState, field, fieldLabel } from "../../_components/ui";
-import { addSupplier, deleteSupplier, saveAddonStock, updateSupplier } from "./actions";
+import { addSupplier, deleteSupplier, saveAddonAvailability, saveAddonStock, updateSupplier } from "./actions";
 import { LIMITS, LOW_STOCK, PHONE_HINT, PHONE_PATTERN } from "./addon-rules";
 import { PendingSubmit } from "./pending-submit";
 
 export type StockRow = { key: string; label: string; onHand: number; supplierId: string | null };
+export type AvailabilityRow = { key: string; label: string; availability: string; expected: string | null };
 export type SupplierRow = { id: string; name: string; email: string | null; phone: string | null; notes: string | null; linked: string[] };
 
 // Inputs: 40px tall with a 20px line, so the text and caret sit in the middle.
@@ -47,6 +48,45 @@ function Actions({ onCancel, label, pendingLabel }: { onCancel: () => void; labe
       <button type="button" onClick={onCancel} className={secondary}>Cancel</button>
       <PendingSubmit label={label} pendingLabel={pendingLabel} className={primary} />
     </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Availability */
+
+export function AvailabilityCard({ rows }: { rows: AvailabilityRow[] }) {
+  return (
+    <Card className="mt-6 overflow-hidden">
+      <CardHeader
+        title="Booking form: available, unavailable, or coming soon"
+        description="Every add-on, including the luggage trailer, is stored in the add-ons table. Unavailable and coming soon stay visible on the booking form but cannot be selected."
+      />
+      <ul className="m-0 grid list-none gap-3 p-5 md:grid-cols-2">
+        {rows.map((row) => (
+          <li key={row.key} className="rounded-xl border border-zinc-200 p-3.5">
+            <ActionForm key={`${row.key}:${row.availability}:${row.expected ?? ""}`} action={saveAddonAvailability} success="Saved. The booking form shows it now." className="flex flex-col gap-2">
+              <input type="hidden" name="key" value={row.key} />
+              <p className="m-0 text-sm font-medium text-zinc-950">{row.label}</p>
+              <label className={fieldLabel} htmlFor={`addon-availability-${row.key}`}>Status</label>
+              <select id={`addon-availability-${row.key}`} name="availability" defaultValue={row.availability} className={`${field} h-10`}>
+                <option value="available">Available</option>
+                <option value="unavailable">Unavailable</option>
+                <option value="coming_soon">Coming soon</option>
+              </select>
+              <label className={fieldLabel} htmlFor={`addon-expected-${row.key}`}>Expected (optional)</label>
+              <input
+                id={`addon-expected-${row.key}`}
+                name="expected"
+                defaultValue={row.expected ?? ""}
+                maxLength={40}
+                placeholder="e.g. Q1 2027"
+                className={`${field} h-10`}
+              />
+              <PendingSubmit label="Save" pendingLabel="Saving…" className={`${btn.base} ${btn.primary} ${btn.md} w-fit`} />
+            </ActionForm>
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }
 

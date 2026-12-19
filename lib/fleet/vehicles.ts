@@ -80,6 +80,8 @@ export type OfferedVehicle = {
   expected?: string | null;
   /** True when the team marked this model coming soon. The quarter may still be empty. */
   soon?: boolean;
+  /** Tow-bar flag saved on the vehicle row. The luggage trailer needs at least one chosen car that can tow. */
+  canTowTrailer?: boolean;
 };
 
 /** Coming soon when the team set the flag, even if the quarter has not been entered yet. */
@@ -375,11 +377,42 @@ export const UPCOMING: UpcomingVehicle[] = [
   },
 ];
 
-/** Whether the luggage trailer can travel behind this car. A car listed in the admin, not printed here, can. */
-export const towsTrailer = (key: string): boolean => !vehicleByKey(key)?.noTrailer;
+/**
+ * Whether the luggage trailer can travel behind this car.
+ * Pass the tow-bar flags from the live fleet. Without them, a printed no-tow model stays blocked and any other car can tow
+ * until the server rechecks the vehicle row.
+ */
+function towFlag(key: string, canTowByKey: ReadonlyMap<string, boolean> | Record<string, boolean>): boolean | undefined {
+  const normalized = normalizeVehicleKey(key) ?? key;
+  if (typeof (canTowByKey as ReadonlyMap<string, boolean>).get === "function") {
+    const map = canTowByKey as ReadonlyMap<string, boolean>;
+    return map.get(key) ?? map.get(normalized);
+  }
+  const record = canTowByKey as Record<string, boolean>;
+  return record[key] ?? record[normalized];
+}
+
+export const towsTrailer = (key: string, canTowByKey?: ReadonlyMap<string, boolean> | Record<string, boolean>): boolean => {
+  if (!canTowByKey) return false;
+  return towFlag(key, canTowByKey) === true;
+};
 
 /** The trailer needs one car in the booking that can tow it, or the team choosing the car ("advise"). */
-export const carsTowTrailer = (keys: readonly string[], advise = false): boolean => advise || keys.some(towsTrailer);
+export const carsTowTrailer = (
+  keys: readonly string[],
+  advise = false,
+  canTowByKey?: ReadonlyMap<string, boolean> | Record<string, boolean>,
+): boolean => {
+  if (advise) {
+    if (!canTowByKey) return true;
+    const flags = typeof (canTowByKey as ReadonlyMap<string, boolean>).values === "function"
+      ? [...(canTowByKey as ReadonlyMap<string, boolean>).values()]
+      : Object.values(canTowByKey as Record<string, boolean>);
+    return flags.some((flag) => flag === true);
+  }
+  if (!canTowByKey) return keys.length > 0;
+  return keys.some((key) => towsTrailer(key, canTowByKey));
+};
 
 /** What the booking form's vehicle box accepts: a specific vehicle, or "advise me". */
 export const VEHICLE_CHOICES = [...VEHICLE_KEYS, "advise"] as const;
@@ -675,7 +708,8 @@ export type BookingVehicleNeed = {
 };
 
 /**
- * The car the booking form highlights. Every offered car stays on the list; this only picks the badge.
+ * Legacy printed-fleet highlight. The booking form and the concierge use recommendBookableVehicles,
+ * which reads live seats and bags and returns up to two cars.
  * Cars that seat the party are preferred. Among those, the smallest that takes the large suitcases wins.
  * When none seat the party, the same fit is tried on the full list (the form then suggests a mix of cars).
  */

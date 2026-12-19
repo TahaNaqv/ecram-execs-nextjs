@@ -38,6 +38,8 @@ export function ExtrasStep({
   locale,
   segment,
   trailerBlocked,
+  hideTrailer = false,
+  addonOffers = [],
   copy: t,
   names,
   onChange,
@@ -49,8 +51,11 @@ export function ExtrasStep({
   locale: Locale;
   /** Which hourly rate the trailer shows: corporate partners have their own */
   segment: Segment;
-  /** Why the trailer cannot be added (no car yet, or only the Audi, which has no tow bar); null when it can */
+  /** Why the trailer cannot be added (no car yet, or the chosen car has no tow bar); null when it can */
   trailerBlocked: string | null;
+  /** Hide the luggage trailer when the chosen cars have no tow bar. */
+  hideTrailer?: boolean;
+  addonOffers?: { key: string; name?: string; availability: string; expected: string | null; bookable: boolean }[];
   copy: BookingCopy;
   names: AddOnsCopy;
   onChange: (extras: ExtraPick[]) => void;
@@ -74,21 +79,31 @@ export function ExtrasStep({
   const subtotal = extras.filter((e) => !EXTRAS[e.key].hourly).reduce((sum, e) => sum + EXTRAS[e.key].unit * e.count, 0);
   const trailerSpec = EXTRAS[TRAILER_KEY].hourly!;
   const trailerMinimum = trailerSpec.gross[segment] * trailerSpec.minHours;
-  const trailerPicked = Boolean(picked(TRAILER_KEY));
+  const trailerPicked = Boolean(picked(TRAILER_KEY)) && !hideTrailer;
 
   const card = (key: ExtraKey) => {
     const spec = EXTRAS[key];
     const pick = picked(key);
     const count = pick?.count ?? 0;
-    const name = names[key];
+    const offer = addonOffers.find((item) => item.key === key);
+    const name = offer?.name?.trim() || names[key];
     const option = spec.options ? (pick?.option ?? chocolate) : undefined;
     const max = spec.max ?? MAX_PER_EXTRA;
     // The trailer travels behind a car that can tow it: not offered until one is chosen (or the team is asked to choose)
-    const blocked = key === TRAILER_KEY && Boolean(trailerBlocked) && count === 0;
+    const closed = offer ? !offer.bookable : addonOffers.length > 0;
+    const closedNote = closed
+      ? offer?.availability === "coming_soon"
+        ? offer.expected
+          ? `${t.carComingSoon} · ${offer.expected}`
+          : t.carComingSoon
+        : t.addonUnavailable
+      : null;
+    if (key === TRAILER_KEY && hideTrailer) return null;
+    const blocked = closed || (key === TRAILER_KEY && Boolean(trailerBlocked) && count === 0);
     return (
       <li key={key} className="flex">
         <div
-          className={`flex w-full flex-col rounded-2xl bg-white text-ink-950 ${
+          className={`flex w-full flex-col rounded-2xl bg-white text-ink-950 ${closed ? "opacity-60" : ""} ${
             count > 0 ? "border-2 border-solid border-ink-950 p-[7px] shadow-[0_12px_30px_rgba(var(--ec-black-rgb),0.12)]" : "border border-solid border-ink-225 p-2"
           }`}
         >
@@ -109,7 +124,8 @@ export function ExtrasStep({
                   })
                 : interpolate(t.extrasPrice, { price: euro(spec.unit), rate: Math.round(spec.vatRate * 100) })}
             </p>
-            {blocked && <p className="m-0 text-[13px] leading-snug font-medium text-ink-950">{trailerBlocked}</p>}
+            {closedNote && <p className="m-0 text-[13px] leading-snug font-medium text-ink-950">{closedNote}</p>}
+            {!closed && blocked && <p className="m-0 text-[13px] leading-snug font-medium text-ink-950">{trailerBlocked}</p>}
           </div>
           {spec.options ? (
             <fieldset className="m-0 mx-1.5 mt-1 grid min-h-10 min-w-0 grid-cols-2 gap-1.5 border-0 p-0">
@@ -194,7 +210,7 @@ export function ExtrasStep({
         {t.extrasTitle}
       </h2>
       <p className="m-0 mt-2 max-w-[640px] text-[14px] text-ink-600">{t.extrasIntro}</p>
-      <ul className="m-0 mt-6 grid list-none grid-cols-1 gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">{EXTRA_KEYS.map(card)}</ul>
+      <ul className="m-0 mt-6 grid list-none grid-cols-1 gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">{(addonOffers.length > 0 ? addonOffers.map((offer) => offer.key).filter((key): key is ExtraKey => (EXTRA_KEYS as readonly string[]).includes(key)) : []).map(card).filter(Boolean)}</ul>
 
       <div className="sticky bottom-0 z-10 mt-8 -mx-5 border-t border-solid border-ink-150 bg-white/95 px-5 pt-3.5 pb-[calc(14px+env(safe-area-inset-bottom,0px))] backdrop-blur md:-mx-6 md:px-6">
         <div className="flex flex-wrap items-center justify-between gap-4">

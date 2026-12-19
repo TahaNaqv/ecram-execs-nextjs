@@ -246,7 +246,7 @@
 // /**
 //  * The next question of the booking, in the same order as the manual booking flow:
 //  * service type -> pick-up -> drop-off (one-way) / hours (by the hour, no drop-off) -> date and time -> guests and bags
-//  * -> car (one recommended) -> add-ons -> details -> review. Returns null when nothing more is needed here.
+//  * -> car (two recommended) -> add-ons -> details -> review. Returns null when nothing more is needed here.
 //  */
 // function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
 //   const d = draft as Record<string, unknown>;
@@ -1098,7 +1098,7 @@
 //     const apiKey = process.env.ANTHROPIC_API_KEY;
 
 //     const cardFor = async (draft: Draft) => {
-//       const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
+//       const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers, extrasFor(draft));
 //       const pricedQuote = assessed.ready
 //         ? await quoteDraft(draft, dict.booking, dict.addOns, locale).catch(() => null)
 //         : null;
@@ -1141,7 +1141,7 @@
 //               }
 //             : {}),
 //           ...(assessed.ready && pricedQuote ? { quote: pricedQuote } : {}),
-//           ...(!assessed.ready && assessed.missing.includes("extras") ? bookingExtrasPayload(dict.addOns, locale) : {}),
+//           ...(!assessed.ready && assessed.missing.includes("extras") ? bookingExtrasPayload(dict.addOns, locale, extrasFor(draft)) : {}),
 //         },
 //       };
 //     };
@@ -1167,8 +1167,8 @@
 //           locale,
 //           minHours,
 //           lastAssistant: "",
-//           recName: null,
-//           addOnLine: addOnPriceLine(dict.addOns, locale),
+//           recNames: [],
+//           addOnLine: addOnPriceLine(dict.addOns, locale, extrasFor(draft)),
 //         });
 //         if (nextTurn) nextText = nextTurn.text;
 //       } catch {
@@ -1343,11 +1343,11 @@
 // - Use [HANDOFF_WHATSAPP] at the end when a handoff is required.
 
 // ADD-ONS:
-// ${addOnCatalog(dict.addOns, locale)}
+// ${addOnCatalog(dict.addOns, locale, addonOffers)}
 
 // BOOKING FLOW (mirrors the booking flow steps: journey -> car -> extras -> details -> review):
 // - The interface asks the next question itself. When the visitor gives booking details, record them with update_booking and reply with at most one short acknowledgement. Do not ask for the next field yourself.
-// - The order is fixed: service type (one-way or by the hour) -> pick-up -> drop-off (one-way only) or number of hours (by the hour only; by the hour has NO drop-off) -> date and time -> passengers and bags -> car (one recommended) -> add-ons -> details (mobile number, business or private, company and KVK for business) -> review.
+// - The order is fixed: service type (one-way or by the hour) -> pick-up -> drop-off (one-way only) or number of hours (by the hour only; by the hour has NO drop-off) -> date and time -> passengers and bags -> car (two recommended) -> add-ons -> details (mobile number, business or private, company and KVK for business) -> review.
 // - Never ask for a mobile number, occasion or company before the car and add-on steps are done. Never ask for the same field twice.
 // - Once name and email are confirmed the visitor is greeted and asked what you can help with; answer their question, and only start the booking flow when they want to book.
 // - Always ask for full name and email address first if not yet recorded.
@@ -1418,7 +1418,7 @@
 //     const state = (currentPicker = locationPicker) => {
 //       const bookingOpen = journeyDraft(draft);
 //       const hasBookingContext = bookingOpen || BOOKING_INTENT.test(message) || asksAddOns || asksCars;
-//       const assessed = bookingOpen ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers) : null;
+//       const assessed = bookingOpen ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers, extrasFor(draft)) : null;
 //       const currentStep = stepForDraft(draft, Boolean(assessed?.ready));
 //       const needsBookingExtras = Boolean(hasBookingContext && assessed && !assessed.ready && assessed.missing.includes("extras"));
 //       const showExtrasInfo = asksAddOns && !needsBookingExtras && draft.extras === undefined && !isExtrasSkip(message);
@@ -1450,15 +1450,15 @@
 //         ...(hasBookingContext && picker ? { picker } : {}),
 //         ...(hasBookingContext && currentPicker ? { locationPicker: currentPicker } : {}),
 //         ...(needsBookingExtras
-//           ? bookingExtrasPayload(dict.addOns, locale)
+//           ? bookingExtrasPayload(dict.addOns, locale, extrasFor(draft))
 //           : showExtrasInfo
 //             ? {
 //                 extras: true as const,
 //                 extrasInteractive: false as const,
-//                 addons: buildExtrasCarouselItems(dict.addOns, locale),
+//                 addons: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
 //                 carousel: {
 //                   type: "extras" as const,
-//                   items: buildExtrasCarouselItems(dict.addOns, locale),
+//                   items: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
 //                   interactive: false as const,
 //                 },
 //               }
@@ -1467,7 +1467,7 @@
 //     };
 
 //     const priced = async (currentPicker = locationPicker) => {
-//       const assessed = journeyDraft(draft) ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers) : null;
+//       const assessed = journeyDraft(draft) ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers, extrasFor(draft)) : null;
 //       quote = assessed?.ready
 //         ? await quoteDraft(draft, dict.booking, dict.addOns, locale).catch(() => null)
 //         : null;
@@ -1492,7 +1492,7 @@
 //           minHours,
 //           lastAssistant: lastAssistantText,
 //           recName: rec?.name ?? null,
-//           addOnLine: addOnPriceLine(dict.addOns, locale),
+//           addOnLine: addOnPriceLine(dict.addOns, locale, extrasFor(draft)),
 //         });
 //         if (!turn) return null;
 //         const ack = flowAck(startDraft, draft, locale, dict, firstNameOf(draft));
@@ -1537,7 +1537,7 @@
 //         (asksAddOns || /\b(add[\s-]?ons?|extras|extra's|mo[eë]t|bijboekingen|carousel\s+below)\b/i.test(reply));
 
 //       if (replyAboutAddons) {
-//         const prices = addOnPriceLine(dict.addOns, locale);
+//         const prices = addOnPriceLine(dict.addOns, locale, extrasFor(draft));
 //         if (!/€|\beur\b/i.test(reply)) {
 //           reply = `${reply} ${prices}.`.trim();
 //         }
@@ -1547,10 +1547,10 @@
 //         ? {
 //             extras: true as const,
 //             extrasInteractive: false as const,
-//             addons: buildExtrasCarouselItems(dict.addOns, locale),
+//             addons: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
 //             carousel: {
 //               type: "extras" as const,
-//               items: buildExtrasCarouselItems(dict.addOns, locale),
+//               items: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
 //               interactive: false as const,
 //             },
 //           }
@@ -1719,7 +1719,7 @@
 //           delete draft.name;
 //         }
 
-//         const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
+//         const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers, extrasFor(draft));
 
 //         results.push({
 //           type: "tool_result" as const,
@@ -1787,16 +1787,16 @@
 //       (asksAddOns || /\b(add[\s-]?ons?|extras|extra's|mo[eë]t|bijboekingen|carousel\s+below)\b/i.test(reply));
 
 //     const updatedReply =
-//       replyAboutAddons && !/€|\beur\b/i.test(reply) ? `${reply} ${addOnPriceLine(dict.addOns, locale)}.`.trim() : reply;
+//       replyAboutAddons && !/€|\beur\b/i.test(reply) ? `${reply} ${addOnPriceLine(dict.addOns, locale, extrasFor(draft))}.`.trim() : reply;
 
 //     const extrasPayload = replyAboutAddons
 //       ? {
 //           extras: true as const,
 //           extrasInteractive: false as const,
-//           addons: buildExtrasCarouselItems(dict.addOns, locale),
+//           addons: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
 //           carousel: {
 //             type: "extras" as const,
-//             items: buildExtrasCarouselItems(dict.addOns, locale),
+//             items: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
 //             interactive: false as const,
 //           },
 //         }
@@ -1869,21 +1869,24 @@ import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates
 import { hourlyDurations } from "@/lib/quotes/constants";
 import { applyContactTurn, isValidEmail } from "@/lib/concierge/contact";
 import { bookingByChat, siteGuide } from "@/lib/concierge/guide";
+import { bookableAddonKeys, readAddonOffers } from "@/lib/addons/offers";
 import { bookableFleet, liveRateOverrides } from "@/lib/fleet/catalog";
 import {
+  addonKeysForDraft,
   bookableVehicles,
   clearVehicleSelection,
   draftVehiclePicks,
   parseVehicleRequest,
-  recommendBookableVehicle,
+  recommendBookableVehicles,
   unbookableVehicleIds,
+  withoutUnsupportedTrailer,
   withVehiclePicks,
 } from "@/lib/fleet/bookable";
 import { fuzzyBookingIntent } from "@/lib/concierge/intent";
 import { bestMatch } from "@/lib/concierge/match";
 import { recordTurn, SESSION_ID } from "@/lib/concierge/store";
 import type { ConciergeMessageMeta } from "@/lib/db/schema";
-import { bagCapacity, FLEET, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
+import { bagCapacity, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
 import {
   dayKind,
   displayHourly,
@@ -2116,7 +2119,7 @@ type FlowCtx = {
   locale: string;
   minHours: number;
   lastAssistant: string;
-  recName: string | null;
+  recNames: string[];
   addOnLine: string;
   /** False when every bookable car is currently unavailable. */
   hasCars?: boolean;
@@ -2129,7 +2132,7 @@ const START_BOOKING =
 /**
  * The next question of the booking, in the same order as the manual booking flow:
  * service type -> pick-up -> drop-off (one-way) / hours (by the hour, no drop-off) -> date and time -> guests and bags
- * -> car (one recommended) -> add-ons -> details -> review. Returns null when nothing more is needed here.
+ * -> car (two recommended) -> add-ons -> details -> review. Returns null when nothing more is needed here.
  */
 function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
   const d = draft as Record<string, unknown>;
@@ -2234,10 +2237,14 @@ function flowTurn(draft: Draft, ctx: FlowCtx): FlowTurn | null {
     return {
       step: "car",
       cars: true,
-      text: ctx.recName
+      text: ctx.recNames.length > 0
         ? t(
-            `Here are our vehicles. For your party and luggage we recommend the ${ctx.recName}. Choose one or more cars below, or let us choose the best fit.`,
-            `Hier zijn onze auto's. Voor uw gezelschap en bagage bevelen wij de ${ctx.recName} aan. Kies hieronder een of meer auto's, of laat ons de beste keuze maken.`,
+            ctx.recNames.length === 1
+              ? `Here are our vehicles. For your party and luggage we recommend the ${ctx.recNames[0]}. Choose one or more cars below, or let us choose the best fit.`
+              : `Here are our vehicles. For your party and luggage we recommend ${ctx.recNames[0]} and ${ctx.recNames[1]}. Choose one or more cars below, or let us choose the best fit.`,
+            ctx.recNames.length === 1
+              ? `Hier zijn onze auto's. Voor uw gezelschap en bagage bevelen wij de ${ctx.recNames[0]} aan. Kies hieronder een of meer auto's, of laat ons de beste keuze maken.`
+              : `Hier zijn onze auto's. Voor uw gezelschap en bagage bevelen wij de ${ctx.recNames[0]} en de ${ctx.recNames[1]} aan. Kies hieronder een of meer auto's, of laat ons de beste keuze maken.`,
           )
         : t(
             "Here are our vehicles. Choose one or more cars below, or let us choose the best fit.",
@@ -2469,22 +2476,25 @@ function singleRecommendedCarUnsafe(
   const bags = typeof draft.bags === "number" && draft.bags >= 0 ? draft.bags : 0;
   const small = typeof draft.small === "number" && draft.small >= 0 ? draft.small : 0;
 
-  const availableOffers = bookableVehicles(offers ?? [], unavailable);
-  if (availableOffers.length === 0) return null;
-
-  const suggested = recommendBookableVehicle(availableOffers, { pax, bags });
-  const key = suggested?.key ?? null;
-  if (!key) return null;
+  const suggested = recommendBookableVehicles(offers ?? [], { pax, bags }, unavailable);
+  if (!suggested) return null;
 
   const party = guestsText(dict.booking, pax);
   const luggage = luggageLine(dict.booking, bags, small);
-  const named = availableOffers.find((offer) => offer.key === key);
+  const vehicles = suggested.vehicles.map((offer) => ({
+    key: offer.key,
+    name: offer.name ?? vehicleByKey(offer.key)?.name ?? offer.key,
+  }));
+  const first = vehicles[0];
+  if (!first) return null;
   return {
-    key,
-    name: named?.name ?? vehicleByKey(key)?.name ?? key,
+    key: first.key,
+    name: first.name,
+    names: vehicles.map((offer) => offer.name),
     badge: dict.booking.recommendedTitle,
     reason: interpolate(dict.booking.recommendedBasis, { party, bags: luggage }),
-    recommendedVehicleIds: suggested?.recommendedVehicleIds ?? [],
+    recommendedVehicleIds: suggested.recommendedVehicleIds,
+    vehicles,
   };
 }
 
@@ -2505,21 +2515,29 @@ const ADDON_QUERY =
 const CAR_QUERY =
   /\b(cars?|fleet|vehicles?|auto'?s?|wagen(park)?|vloot|voertuigen|which car|welke auto|show (me )?the cars|toon (de )?auto)\b/i;
 
-function addOnCatalog(names: ExtraNames, locale: string): string {
+function addOnCatalog(names: ExtraNames, locale: string, offers: { key: string; availability: string; expected: string | null; bookable: boolean }[] = []): string {
   const vatPct = (rate: number) => `${Math.round(rate * 100)}%`;
-  return CHAT_EXTRA_KEYS.map((key) => {
-    const spec = EXTRAS[key];
-    const label = extraName(names, { key });
+  const keys = offers.length > 0 ? offers.map((offer) => offer.key) : [...CHAT_EXTRA_KEYS];
+  return keys.flatMap((key) => {
+    if (!(CHAT_EXTRA_KEYS as readonly string[]).includes(key)) return [];
+    const spec = EXTRAS[key as (typeof CHAT_EXTRA_KEYS)[number]];
+    const label = extraName(names, { key: key as (typeof CHAT_EXTRA_KEYS)[number] });
+    const offer = offers.find((item) => item.key === key);
+    const status = offer && !offer.bookable
+      ? offer.availability === "coming_soon"
+        ? ` Coming soon${offer.expected ? ` (${offer.expected})` : ""}. Do not offer or book this add-on.`
+        : " Unavailable. Do not offer or book this add-on."
+      : "";
     if (spec.hourly) {
       const from = spec.hourly.gross.public * spec.hourly.minHours;
-      return `- ${label}: from ${formatCents(from, locale)} incl. ${vatPct(spec.vatRate)} VAT (${formatCents(spec.hourly.gross.public, locale)}/hour, min ${spec.hourly.minHours} hours)`;
+      return [`- ${label}: from ${formatCents(from, locale)} incl. ${vatPct(spec.vatRate)} VAT (${formatCents(spec.hourly.gross.public, locale)}/hour, min ${spec.hourly.minHours} hours).${status}`];
     }
-    return `- ${label}: ${formatCents(spec.unit, locale)} before ${vatPct(spec.vatRate)} VAT`;
+    return [`- ${label}: ${formatCents(spec.unit, locale)} before ${vatPct(spec.vatRate)} VAT.${status}`];
   }).join("\n");
 }
 
-function addOnPriceLine(names: ExtraNames, locale: string): string {
-  return CHAT_EXTRA_KEYS.map((key) => {
+function addOnPriceLine(names: ExtraNames, locale: string, openKeys?: ReadonlySet<string>): string {
+  return CHAT_EXTRA_KEYS.filter((key) => !openKeys || openKeys.has(key)).map((key) => {
     const spec = EXTRAS[key];
     if (spec.hourly) {
       const from = spec.hourly.gross.public * spec.hourly.minHours;
@@ -2612,6 +2630,7 @@ type LiveCar = {
   bags?: number | null;
   images?: string[];
   rates?: { weekday: number; saturday: number; sunday: number } | null;
+  canTowTrailer?: boolean;
 };
 
 function carsForDraftUnsafe(
@@ -2666,15 +2685,22 @@ function noVehiclesReply(locale: string): string {
     : "All vehicles are currently Coming Soon.";
 }
 
-function carsBrowseReply(locale: string, recName: string | null, keys: string[]): string {
+function recommendedNames(rec: { name?: string; names?: string[] } | null): string[] {
+  if (!rec) return [];
+  if (rec.names && rec.names.length > 0) return rec.names;
+  return rec.name ? [rec.name] : [];
+}
+
+function carsBrowseReply(locale: string, names: string[], keys: string[]): string {
   if (keys.length === 0) return noVehiclesReply(locale);
+  const pair = names.length > 1 ? `${names[0]}${locale === "nl" ? " en " : " and "}${names[1]}` : names[0] ?? "";
   if (locale === "nl") {
-    return recName
-      ? `Hier zijn onze auto's — voor uw gezelschap en bagage bevelen wij ${recName} aan.`
+    return pair
+      ? `Hier zijn onze auto's — voor uw gezelschap en bagage bevelen wij ${pair} aan.`
       : "Hier zijn onze auto's — kies er een in de lijst.";
   }
-  return recName
-    ? `Here are our vehicles — for your party and luggage, we recommend ${recName}.`
+  return pair
+    ? `Here are our vehicles — for your party and luggage, we recommend ${pair}.`
     : "Here are our vehicles — choose one from the list below.";
 }
 
@@ -2693,8 +2719,8 @@ export type ExtrasCarouselItem = {
   hourly?: boolean;
 };
 
-function buildExtrasCarouselItems(names: ExtraNames, locale: string): ExtrasCarouselItem[] {
-  return CHAT_EXTRA_KEYS.map((key) => {
+function buildExtrasCarouselItems(names: ExtraNames, locale: string, openKeys?: ReadonlySet<string>): ExtrasCarouselItem[] {
+  return CHAT_EXTRA_KEYS.filter((key) => !openKeys || openKeys.has(key)).map((key) => {
     const spec = EXTRAS[key];
     if (spec.hourly) {
       const fromCents = spec.hourly.gross.public * spec.hourly.minHours;
@@ -2719,13 +2745,14 @@ function buildExtrasCarouselItems(names: ExtraNames, locale: string): ExtrasCaro
   });
 }
 
-function addonPricesPayload(names: ExtraNames, locale: string, draft: Draft) {
-  const items = buildExtrasCarouselItems(names, locale);
-  const prices = addOnPriceLine(names, locale);
+function addonPricesPayload(names: ExtraNames, locale: string, draft: Draft, openKeys?: ReadonlySet<string>) {
+  const items = buildExtrasCarouselItems(names, locale, openKeys);
+  const prices = addOnPriceLine(names, locale, openKeys);
+  const trailerShown = items.some((item) => item.key === "trailer");
   const reply =
     locale === "nl"
-      ? `De bijboekingen met prijzen staan hieronder (inclusief de bagage-aanhanger): ${prices}.`
-      : `Here are the add-ons with prices below (including the luggage trailer): ${prices}.`;
+      ? `De bijboekingen met prijzen staan hieronder${trailerShown ? " (inclusief de bagage-aanhanger)" : ""}: ${prices}.`
+      : `Here are the add-ons with prices below${trailerShown ? " (including the luggage trailer)" : ""}: ${prices}.`;
   return {
     reply,
     handoff: false as const,
@@ -2738,8 +2765,8 @@ function addonPricesPayload(names: ExtraNames, locale: string, draft: Draft) {
   };
 }
 
-function bookingExtrasPayload(names: ExtraNames, locale: string) {
-  const items = buildExtrasCarouselItems(names, locale);
+function bookingExtrasPayload(names: ExtraNames, locale: string, openKeys?: ReadonlySet<string>) {
+  const items = buildExtrasCarouselItems(names, locale, openKeys);
   return {
     extras: true as const,
     extrasInteractive: true as const,
@@ -2973,14 +3000,18 @@ export async function POST(req: Request) {
     }
 
     const locale = isLocale(body?.locale) ? body.locale : DEFAULT_LOCALE;
-    const [dict, rules, rateOverrides, unavailable, cpRates, liveFleet] = await Promise.all([
+    const [dict, rules, rateOverrides, unavailable, cpRates, liveFleet, addonOffers, openAddons] = await Promise.all([
       getDictionary(locale),
       bookingRules(),
       liveRateOverrides().catch(() => ({})),
       unavailableVehicleKeys().catch(() => new Set<string>()),
       closeProtectionRateOverrides().catch(() => ({})),
       bookableFleet().catch(() => []),
+      readAddonOffers().catch(() => []),
+      bookableAddonKeys().catch(() => new Set<string>()),
     ]);
+    const openAddonKeys = openAddons;
+    const stripTrailer = (draft: Draft) => withoutUnsupportedTrailer(draft, liveOffers) as Draft;
     const liveOffers: LiveCar[] = bookableVehicles(liveFleet, unavailable).map((offer) => ({
       key: offer.key,
       name: offer.name,
@@ -2988,8 +3019,10 @@ export async function POST(req: Request) {
       bags: offer.bags,
       images: offer.images,
       rates: offer.rates,
+      canTowTrailer: offer.canTowTrailer === true,
     }));
     const liveKeys = liveOffers.map((offer) => offer.key);
+    const extrasFor = (draft: Draft) => addonKeysForDraft(openAddons, draft, liveOffers);
 
     const leadMinutes = leadMinutesFrom(rules);
     const minHours = minHoursFrom(rules);
@@ -3032,7 +3065,7 @@ export async function POST(req: Request) {
 
     let skippedExtrasStep = false;
     if (isExtrasSkip(message) && incoming.extras === undefined && journeyDraft(incoming)) {
-      const peek = assess(incoming, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
+      const peek = assess(incoming, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers, extrasFor(incoming));
       if (peek.missing.length === 1 && peek.missing[0] === "extras") {
         incoming = { ...incoming, extras: [] };
         skippedExtrasStep = true;
@@ -3081,6 +3114,8 @@ export async function POST(req: Request) {
       meta: ConciergeMessageMeta = {},
       draftNow: Draft = incoming,
     ) => {
+      draftNow = stripTrailer(draftNow);
+      payload.draft = stripTrailer((payload.draft && typeof payload.draft === "object" ? payload.draft : draftNow) as Draft);
       if (liveOffers.length === 0) draftNow = clearVehicleSelection(draftNow) as Draft;
       if (contactPreface) {
         payload = { ...payload, reply: `${contactPreface} ${payload.reply}`.replace(/[ \t]+/g, " ").trim() };
@@ -3125,7 +3160,15 @@ export async function POST(req: Request) {
         payload = { ...payload, reply: noVehiclesReply(locale), handoff: true };
         delete payload.cars;
         delete payload.recommendedCar;
-      } else if (offeredCars.length > 0 && payload.fleet == null) {
+      }
+      const recommendedPayload = payload.recommendedCar;
+      if (recommendedPayload && typeof recommendedPayload === "object") {
+        const ids = (recommendedPayload as { recommendedVehicleIds?: unknown }).recommendedVehicleIds;
+        payload.recommendedVehicleIds = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
+      } else if (payload.recommendedVehicleIds == null) {
+        payload.recommendedVehicleIds = [];
+      }
+      if (offeredCars.length > 0 && payload.fleet == null) {
         const offered = new Set(offeredCars);
         payload.fleet = liveOffers
           .filter((offer) => offered.has(offer.key) || offered.has(normalizeVehicleKey(offer.key) ?? offer.key))
@@ -3142,7 +3185,7 @@ export async function POST(req: Request) {
     const apiKey = process.env.ANTHROPIC_API_KEY;
 
     const cardFor = async (draft: Draft) => {
-      const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
+      const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers, extrasFor(draft));
       const pricedQuote = assessed.ready
         ? await quoteDraft(draft, dict.booking, dict.addOns, locale).catch(() => null)
         : null;
@@ -3201,7 +3244,7 @@ export async function POST(req: Request) {
               }
             : {}),
           ...(assessed.ready && pricedQuote ? { quote: pricedQuote } : {}),
-          ...(!assessed.ready && assessed.missing.includes("extras") ? bookingExtrasPayload(dict.addOns, locale) : {}),
+          ...(!assessed.ready && assessed.missing.includes("extras") ? bookingExtrasPayload(dict.addOns, locale, extrasFor(draft)) : {}),
         },
       };
     };
@@ -3259,7 +3302,7 @@ export async function POST(req: Request) {
               locale,
               minHours,
               lastAssistant: "",
-              recName: null,
+              recNames: [],
               addOnLine: "",
               hasCars: carsForDraft(incoming, unavailable, { liveKeys }).length > 0,
             });
@@ -3387,8 +3430,8 @@ export async function POST(req: Request) {
                 locale,
                 minHours,
                 lastAssistant: "",
-                recName: null,
-                addOnLine: addOnPriceLine(dict.addOns, locale),
+                recNames: [],
+                addOnLine: addOnPriceLine(dict.addOns, locale, extrasFor(draftNow)),
                 hasCars: carsForDraft(draftNow, unavailable, { liveKeys }).length > 0,
               });
               if (turn?.text) next = turn.text;
@@ -3545,8 +3588,8 @@ export async function POST(req: Request) {
           locale,
           minHours,
           lastAssistant: "",
-          recName: null,
-          addOnLine: addOnPriceLine(dict.addOns, locale),
+          recNames: [],
+          addOnLine: addOnPriceLine(dict.addOns, locale, extrasFor(incoming)),
           hasCars: carsForDraft(incoming, unavailable, { liveKeys }).length > 0,
         });
         if (nextTurn) nextText = nextTurn.text;
@@ -3592,7 +3635,7 @@ export async function POST(req: Request) {
             locale,
             minHours,
             lastAssistant: previousAssistant,
-            recName: null,
+            recNames: [],
             addOnLine: "",
             hasCars: carsForDraft(incoming, unavailable, { liveKeys }).length > 0,
           });
@@ -3625,7 +3668,7 @@ export async function POST(req: Request) {
       const wantsCars = wantsCarList(message, conversationHistory);
 
       if (wantsAddOns) {
-        return finish(addonPricesPayload(dict.addOns, locale, incoming), { fallback: true, ready: false, extras: true }, incoming);
+        return finish(addonPricesPayload(dict.addOns, locale, incoming, extrasFor(incoming)), { fallback: true, ready: false, extras: true }, incoming);
       }
 
       if (wantsCars) {
@@ -3633,7 +3676,7 @@ export async function POST(req: Request) {
         const rec = keys.length > 0 ? singleRecommendedCar(incoming, unavailable, dict, liveOffers) : null;
         return finish(
           {
-            reply: carsBrowseReply(locale, rec?.name ?? null, keys),
+            reply: carsBrowseReply(locale, recommendedNames(rec), keys),
             handoff: keys.length === 0,
             draft: incoming,
             ready: false,
@@ -3704,11 +3747,11 @@ Tone & Style:
 - Use [HANDOFF_WHATSAPP] at the end when a handoff is required.
 
 ADD-ONS:
-${addOnCatalog(dict.addOns, locale)}
+${addOnCatalog(dict.addOns, locale, addonOffers)}
 
 BOOKING FLOW (mirrors the booking flow steps: journey -> car -> extras -> details -> review):
 - The interface asks the next question itself. When the visitor gives booking details, record them with update_booking and reply with at most one short acknowledgement. Do not ask for the next field yourself.
-- The order is fixed: service type (one-way or by the hour) -> pick-up -> drop-off (one-way only) or number of hours (by the hour only; by the hour has NO drop-off) -> date and time -> passengers and bags -> car (one recommended) -> add-ons -> details (mobile number, business or private, company and KVK for business) -> review.
+- The order is fixed: service type (one-way or by the hour) -> pick-up -> drop-off (one-way only) or number of hours (by the hour only; by the hour has NO drop-off) -> date and time -> passengers and bags -> car (two recommended) -> add-ons -> details (mobile number, business or private, company and KVK for business) -> review.
 - Never ask for a mobile number, occasion or company before the car and add-on steps are done. Never ask for the same field twice.
 - If the visitor says one way, one-way, one way ride, or transfer, record mode as oneway. If they say hourly, by the hour, or chauffeur by the hour, record mode as hourly. Once mode is known, do not ask which service they want.
 - Each turn merges new details into the booking draft. Never clear or replace a field the visitor already gave unless they explicitly ask to change it. Ask only for fields that are still missing.
@@ -3753,7 +3796,7 @@ ${faqKnowledgeBase}
     }
 
     if (asksAddOns) {
-      return finish(addonPricesPayload(dict.addOns, locale, draft), { extras: true }, draft);
+      return finish(addonPricesPayload(dict.addOns, locale, draft, extrasFor(draft)), { extras: true }, draft);
     }
 
     if (asksCars && !journeyDraft(draft)) {
@@ -3761,7 +3804,7 @@ ${faqKnowledgeBase}
       const rec = keys.length > 0 ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
       return finish(
         {
-          reply: carsBrowseReply(locale, rec?.name ?? null, keys),
+          reply: carsBrowseReply(locale, recommendedNames(rec), keys),
           handoff: keys.length === 0,
           draft,
           ready: false,
@@ -3776,7 +3819,7 @@ ${faqKnowledgeBase}
     const state = (currentPicker = locationPicker) => {
       const bookingOpen = journeyDraft(draft);
       const hasBookingContext = bookingOpen || BOOKING_INTENT.test(message) || asksAddOns || asksCars;
-      const assessed = bookingOpen ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers) : null;
+      const assessed = bookingOpen ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers, extrasFor(draft)) : null;
       const currentStep = stepForDraft(draft, Boolean(assessed?.ready));
       const needsBookingExtras = Boolean(hasBookingContext && assessed && !assessed.ready && assessed.missing.includes("extras"));
       const showExtrasInfo = asksAddOns && !needsBookingExtras && draft.extras === undefined && !isExtrasSkip(message);
@@ -3809,15 +3852,15 @@ ${faqKnowledgeBase}
         ...(hasBookingContext && currentPicker && !guestsPicker ? { locationPicker: currentPicker } : {}),
         ...(hasBookingContext && guestsPicker ? { guestsPicker } : {}),
         ...(needsBookingExtras
-          ? bookingExtrasPayload(dict.addOns, locale)
+          ? bookingExtrasPayload(dict.addOns, locale, extrasFor(draft))
           : showExtrasInfo
             ? {
                 extras: true as const,
                 extrasInteractive: false as const,
-                addons: buildExtrasCarouselItems(dict.addOns, locale),
+                addons: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
                 carousel: {
                   type: "extras" as const,
-                  items: buildExtrasCarouselItems(dict.addOns, locale),
+                  items: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
                   interactive: false as const,
                 },
               }
@@ -3826,7 +3869,7 @@ ${faqKnowledgeBase}
     };
 
     const priced = async (currentPicker = locationPicker) => {
-      const assessed = journeyDraft(draft) ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers) : null;
+      const assessed = journeyDraft(draft) ? assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers, extrasFor(draft)) : null;
       quote = assessed?.ready
         ? await quoteDraft(draft, dict.booking, dict.addOns, locale).catch(() => null)
         : null;
@@ -3852,8 +3895,8 @@ ${faqKnowledgeBase}
           locale,
           minHours,
           lastAssistant: lastAssistantText,
-          recName: rec?.name ?? null,
-          addOnLine: addOnPriceLine(dict.addOns, locale),
+          recNames: recommendedNames(rec),
+          addOnLine: addOnPriceLine(dict.addOns, locale, extrasFor(draft)),
           hasCars: openCars.length > 0,
         });
         if (!turn) return null;
@@ -3937,7 +3980,7 @@ ${faqKnowledgeBase}
         (asksAddOns || /\b(add[\s-]?ons?|extras|extra's|mo[eë]t|bijboekingen|carousel\s+below)\b/i.test(reply));
 
       if (replyAboutAddons) {
-        const prices = addOnPriceLine(dict.addOns, locale);
+        const prices = addOnPriceLine(dict.addOns, locale, extrasFor(draft));
         if (!/€|\beur\b/i.test(reply)) {
           reply = `${reply} ${prices}.`.trim();
         }
@@ -3951,15 +3994,15 @@ ${faqKnowledgeBase}
       }
 
       const extrasPayload = flowOut?.turn.step === "extras"
-        ? bookingExtrasPayload(dict.addOns, locale)
+        ? bookingExtrasPayload(dict.addOns, locale, extrasFor(draft))
         : replyAboutAddons
         ? {
             extras: true as const,
             extrasInteractive: false as const,
-            addons: buildExtrasCarouselItems(dict.addOns, locale),
+            addons: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
             carousel: {
               type: "extras" as const,
-              items: buildExtrasCarouselItems(dict.addOns, locale),
+              items: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
               interactive: false as const,
             },
           }
@@ -4053,14 +4096,11 @@ ${faqKnowledgeBase}
           const browsing = draft.passengers == null && draft.bags == null;
           cars = browsing ? await fleetBrowseKeys(draft, liveKeys) : carsForDraft(draft, unavailable, { liveKeys });
           const rec = cars.length > 0 ? singleRecommendedCar(draft, unavailable, dict, liveOffers) : null;
-          for (const vehicle of FLEET) {
+          for (const vehicle of liveFleet) {
             if (!(browsing ? false : unavailable.has(vehicle.key))) continue;
             if (cars.includes(vehicle.key)) continue;
-            const car = vehicleByKey(vehicle.key);
-            if (!car) continue;
-            const seats = car.specs?.passengers;
-            if (seats != null && draft.passengers != null && draft.passengers > seats) excluded.push(car.name);
-            else if (draft.bags != null && draft.bags > bagCapacity(car)) excluded.push(car.name);
+            if (vehicle.seats != null && draft.passengers != null && draft.passengers > vehicle.seats) excluded.push(vehicle.name);
+            else if (draft.bags != null && vehicle.bags != null && draft.bags > vehicle.bags) excluded.push(vehicle.name);
           }
 
           const day = draft.at ? (dayKind(draft.at) ?? "weekday") : "weekday";
@@ -4129,7 +4169,7 @@ ${faqKnowledgeBase}
           delete draft.name;
         }
 
-        const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers);
+        const assessed = assess(draft, dict.forms, locale, unavailable, dict.addOns, leadMinutes, minHours, liveOffers, extrasFor(draft));
 
         results.push({
           type: "tool_result" as const,
@@ -4194,18 +4234,18 @@ ${faqKnowledgeBase}
       (asksAddOns || /\b(add[\s-]?ons?|extras|extra's|mo[eë]t|bijboekingen|carousel\s+below)\b/i.test(reply));
 
     const updatedReply =
-      replyAboutAddons && !/€|\beur\b/i.test(reply) ? `${reply} ${addOnPriceLine(dict.addOns, locale)}.`.trim() : reply;
+      replyAboutAddons && !/€|\beur\b/i.test(reply) ? `${reply} ${addOnPriceLine(dict.addOns, locale, extrasFor(draft))}.`.trim() : reply;
 
     const extrasPayload = flowOut?.turn.step === "extras"
-      ? bookingExtrasPayload(dict.addOns, locale)
+      ? bookingExtrasPayload(dict.addOns, locale, extrasFor(draft))
       : replyAboutAddons
       ? {
           extras: true as const,
           extrasInteractive: false as const,
-          addons: buildExtrasCarouselItems(dict.addOns, locale),
+          addons: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
           carousel: {
             type: "extras" as const,
-            items: buildExtrasCarouselItems(dict.addOns, locale),
+            items: buildExtrasCarouselItems(dict.addOns, locale, extrasFor(draft)),
             interactive: false as const,
           },
         }

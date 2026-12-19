@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
 import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
+import { readAddonOffers } from "@/lib/addons/offers";
 import { bookableFleet, liveRateOverrides, trailerOffer } from "@/lib/fleet/catalog";
 import { mollieConfigured } from "@/lib/mollie/config";
 import { PUBLIC_LOCALES, type Locale } from "@/lib/i18n/config";
@@ -30,12 +31,13 @@ export async function generateMetadata(): Promise<Metadata> {
 async function BookingOffer({ locale, d }: { locale: Locale; d: Dictionary }) {
   // Read when the page is asked for, not when it is built: online payment is switched on by the server's settings
   await connection();
-  const [vehicles, rules, rateOverrides, closeProtectionRates, trailer] = await Promise.all([
+  const [vehicles, rules, rateOverrides, closeProtectionRates, trailer, addonOffers] = await Promise.all([
     bookableFleet(),
     bookingRules(),
     liveRateOverrides(),
     closeProtectionRateOverrides(),
     trailerOffer(),
+    readAddonOffers(),
   ]);
   const leadMinutes = leadMinutesFrom(rules);
   const leadError = leadTooSoonMessage(rules, d.forms);
@@ -50,6 +52,7 @@ async function BookingOffer({ locale, d }: { locale: Locale; d: Dictionary }) {
       vehicleAdvise={d.quoteForm.vehicleAdvise}
       vehicles={vehicles}
       trailerBookable={trailer.available}
+      addonOffers={addonOffers}
       rateOverrides={rateOverrides}
       closeProtectionRates={closeProtectionRates}
       bookPath={localizedPath("/book", locale)}

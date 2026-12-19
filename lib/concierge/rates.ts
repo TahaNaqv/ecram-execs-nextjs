@@ -1,5 +1,4 @@
-import { FLEET } from "@/lib/fleet/vehicles";
-import { liveRateOverrides } from "@/lib/fleet/catalog";
+import { bookableFleet, liveRateOverrides } from "@/lib/fleet/catalog";
 import type { Locale } from "@/lib/i18n/config";
 import { MIN_HOURS, customerHourly, displayHourly, extraKmRate, formatCents, kmPerHour, type DayKind, type RateOverrides } from "@/lib/pricing/rates";
 
@@ -31,18 +30,19 @@ export const asksAboutBookingRules = (message: string) =>
 
 export async function publicRateCard(locale: Locale, minHours = MIN_HOURS, overrides?: RateOverrides): Promise<string> {
   const activeOverrides = overrides ?? (await liveRateOverrides());
+  const fleet = await bookableFleet();
   const minimum = locale === "nl" ? `Minimaal ${floorHours(minHours)} uur.` : `Minimum ${floorHours(minHours)} hours.`;
-  return FLEET.map((car) => {
+  return fleet.map((car) => {
     const parts = DAYS.flatMap((day) => {
-      const rate = displayHourly(car.key, "public", day, activeOverrides);
+      const rate = car.rates?.[day] ?? displayHourly(car.key, "public", day, activeOverrides);
       if (rate === null) return [];
       const per = locale === "nl" ? "per uur op" : "per hour on";
       return [`${formatCents(rate, locale)} ${per} ${dayWord(day, locale)}`];
     });
     const inclusive = customerHourly(car.key, "public", "weekday") != null;
-    const km = kmPerHour(car.key, activeOverrides);
-    const corpKm = formatCents(extraKmRate("corporate", car.key, activeOverrides), locale);
-    const pubKm = formatCents(extraKmRate("public", car.key, activeOverrides), locale);
+    const km = car.includedKmPerHour ?? kmPerHour(car.key, activeOverrides);
+    const corpKm = formatCents(car.corporateRatePerKm ?? extraKmRate("corporate", car.key, activeOverrides), locale);
+    const pubKm = formatCents(car.publicRatePerKm ?? extraKmRate("public", car.key, activeOverrides), locale);
     const allowance =
       inclusive && km != null
         ? locale === "nl"
@@ -62,17 +62,18 @@ export async function namedCarRateReply(
 ): Promise<string | null> {
   if (!asksAboutPrice(message)) return null;
   const text = message.toLowerCase();
-  const car = FLEET.find((v) => text.includes(v.name.toLowerCase()) || text.includes(v.key.replaceAll("_", " ")));
+  const fleet = await bookableFleet();
+  const car = fleet.find((offer) => text.includes(offer.name.toLowerCase()) || text.includes(offer.key.replaceAll("_", " ")));
   if (!car) return null;
   const activeOverrides = overrides ?? (await liveRateOverrides());
   const euro = (day: DayKind) => {
-    const rate = displayHourly(car.key, "public", day, activeOverrides);
+    const rate = car.rates?.[day] ?? displayHourly(car.key, "public", day, activeOverrides);
     return rate === null ? "" : formatCents(rate, locale);
   };
   const inclusive = customerHourly(car.key, "public", "weekday") != null;
-  const km = kmPerHour(car.key, activeOverrides);
-  const corpKm = formatCents(extraKmRate("corporate", car.key, activeOverrides), locale);
-  const pubKm = formatCents(extraKmRate("public", car.key, activeOverrides), locale);
+  const km = car.includedKmPerHour ?? kmPerHour(car.key, activeOverrides);
+  const corpKm = formatCents(car.corporateRatePerKm ?? extraKmRate("corporate", car.key, activeOverrides), locale);
+  const pubKm = formatCents(car.publicRatePerKm ?? extraKmRate("public", car.key, activeOverrides), locale);
   const floor = floorHours(minHours);
   const allowance =
     inclusive && km != null

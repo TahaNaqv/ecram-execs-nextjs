@@ -55,9 +55,9 @@ function isExtraKey(key: string): key is ExtraKey {
   return (CHAT_EXTRA_KEYS as readonly string[]).includes(key);
 }
 
-/** Build carousel cards from extras.ts when the API did not send items (includes the luggage trailer). */
+/** Build carousel cards from extras.ts when the API did not send items. The luggage trailer stays off this fallback: the API includes it only when the chosen car can tow. */
 export function extrasCarouselFromCatalog(names: ExtraNames, locale: Locale): ExtrasCarouselItem[] {
-  return CHAT_EXTRA_KEYS.map((key) => {
+  return CHAT_EXTRA_KEYS.filter((key) => key !== "trailer").map((key) => {
     const spec = EXTRAS[key];
     if (spec.hourly) {
       const fromCents = spec.hourly.gross.public * spec.hourly.minHours;

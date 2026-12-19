@@ -8,22 +8,17 @@ const url = process.env.DATABASE_URL_DIRECT ?? process.env.DATABASE_URL;
 test("a coming soon vehicle id is rejected against the live PostgreSQL fleet", { skip: !url }, async () => {
   const sql = postgres(url!, { max: 1, ssl: url!.includes("localhost") ? false : "require" });
   try {
-    const [setting] = await sql<{ value: unknown }[]>`select value from app_settings where key = 'coming_soon'`;
-    const soon = setting?.value && typeof setting.value === "object" && !Array.isArray(setting.value)
-      ? (setting.value as Record<string, string>)
-      : {};
-    const rows = await sql<{ id: string; model_key: string | null; name: string; status: string }[]>`
-      select id, model_key, name, status from vehicles`;
+    const rows = await sql<{ id: string; model_key: string | null; name: string; status: string; coming_soon: boolean; coming_soon_expected: string | null }[]>`
+      select id, model_key, name, status, coming_soon, coming_soon_expected from vehicles`;
     const offers = rows
       .filter((row) => row.id !== "trailer" && row.model_key !== "trailer")
       .map((row) => {
         const key = row.model_key || row.id;
-        const flagged = key in soon || row.id in soon;
         return {
           key,
           name: row.name,
-          soon: flagged,
-          expected: flagged ? soon[key] || soon[row.id] || null : null,
+          soon: row.coming_soon,
+          expected: row.coming_soon ? row.coming_soon_expected : null,
           status: row.status,
         };
       });
@@ -46,16 +41,12 @@ test("the concierge API rejects a coming soon vehicle and a multi-car draft foll
   let closedKey = "";
   const openKeys: string[] = [];
   try {
-    const [setting] = await sql<{ value: unknown }[]>`select value from app_settings where key = 'coming_soon'`;
-    const soon = setting?.value && typeof setting.value === "object" && !Array.isArray(setting.value)
-      ? (setting.value as Record<string, string>)
-      : {};
-    const rows = await sql<{ id: string; model_key: string | null; status: string }[]>`
-      select id, model_key, status from vehicles`;
+    const rows = await sql<{ id: string; model_key: string | null; status: string; coming_soon: boolean }[]>`
+      select id, model_key, status, coming_soon from vehicles`;
     for (const row of rows) {
       if (row.id === "trailer" || row.model_key === "trailer") continue;
       const key = row.model_key || row.id;
-      if (key in soon || row.id in soon || row.status !== "available") closedKey ||= key;
+      if (row.coming_soon || row.status !== "available") closedKey ||= key;
       else openKeys.push(key);
     }
   } finally {

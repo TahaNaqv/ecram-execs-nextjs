@@ -15,7 +15,6 @@ import { formatEuro, formatPickup, STATUS_STYLE } from "@/lib/admin/format";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { RequestStatus } from "@/lib/quotes/constants";
-import { FLEET } from "@/lib/fleet/vehicles";
 import { pushToast } from "../../_components/action-feedback";
 import { LIST_PAGE_SIZE, ListPagination, useListPage } from "../../_components/list-pagination";
 
@@ -97,11 +96,13 @@ export function CorporateDirectoryHub({
   copy,
   statuses,
   introducers = [],
+  fleet = [],
 }: {
   initialPartners: CorporatePartnerRow[];
   copy: HubCopy;
   statuses: Dictionary["admin"]["statuses"];
   introducers?: { id: string; name: string; active: boolean }[];
+  fleet?: { key: string; name: string }[];
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -477,7 +478,7 @@ export function CorporateDirectoryHub({
                         className="h-10 w-full cursor-pointer rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
                       >
                         <option value="">{copy.vehicleUnset}</option>
-                        {FLEET.map((vehicle) => (
+                        {fleet.map((vehicle) => (
                           <option key={vehicle.key} value={vehicle.key}>{vehicle.name}</option>
                         ))}
                       </select>

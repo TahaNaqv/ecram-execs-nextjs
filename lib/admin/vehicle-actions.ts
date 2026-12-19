@@ -2,7 +2,7 @@
 
 import { db } from "@/lib/db";
 import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
-import { appSettings, quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
+import { quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { heldKeys } from "@/lib/fleet/held";
 import { displayVehicleName, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
@@ -167,6 +167,9 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const modelKey = modelText && REGISTERABLE_MODEL_KEYS.has(modelText) ? modelText : null;
   if (modelText && !modelKey) return { ok: false, error: "model" };
   const trailer = isTrailerVehicle({ id: existingId, modelKey, name });
+  if (trailer) return { ok: false, error: "name" };
+  // An unchecked checkbox is omitted from FormData, so absence means the tow bar is off.
+  const canTowTrailer = formData.get("canTowTrailer") === "on" || formData.get("canTowTrailer") === "true";
   const rawAllowance = optionalText(formData, "includedKmPerHour");
   const includedKmPerHour = trailer || rawAllowance === "—" ? null : optionalInt(formData, "includedKmPerHour", 0, 10000);
   const rawCorpKm = optionalText(formData, "corporateRatePerKm");
@@ -327,6 +330,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     luxuryFeatures,
     luggageDescription,
     amenities,
+    canTowTrailer,
   };
 
   const writeVehicleRow = async (rowValues: Partial<typeof catalog> & Pick<typeof catalog, "name">) => {
@@ -343,7 +347,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   try {
     let row: Partial<typeof catalog> & Pick<typeof catalog, "name"> = catalog;
     let wrote = false;
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       try {
         await writeVehicleRow(row);
         wrote = true;
@@ -385,7 +389,17 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
           row = rest;
           continue;
         }
+        if (missing === "can_tow_trailer" && "canTowTrailer" in row) {
+          const { canTowTrailer: _tow, ...rest } = row;
+          row = rest;
+          continue;
+        }
         if (isMissingColumnError(error)) {
+          if ("canTowTrailer" in row) {
+            const { canTowTrailer: _tow, ...rest } = row;
+            row = rest;
+            continue;
+          }
           if ("includedKmPerHour" in row || "corporateRatePerKm" in row || "publicRatePerKm" in row) {
             const { includedKmPerHour: _km, corporateRatePerKm: _corp, publicRatePerKm: _pub, ...rest } = row;
             row = rest;
@@ -648,23 +662,11 @@ export async function deleteVehicle(formData: FormData) {
   try {
     const [row] = await db.select({ id: vehicles.id, modelKey: vehicles.modelKey, name: vehicles.name }).from(vehicles).where(eq(vehicles.id, id)).limit(1);
     if (row && isTrailerVehicle(row)) {
-      console.error("❌ Delete vehicle failed: the luggage trailer stays on the fleet");
+      console.error("❌ Delete vehicle failed: the luggage trailer is managed as an add-on");
       return;
     }
     await db.delete(vehicles).where(eq(vehicles.id, id));
     await removeFleetImages(id);
-    if (row) {
-      const [setting] = await db.select({ key: appSettings.key, value: appSettings.value }).from(appSettings).where(eq(appSettings.key, "coming_soon")).limit(1);
-      if (setting?.value && typeof setting.value === "object" && !Array.isArray(setting.value)) {
-        const next = { ...(setting.value as Record<string, string>) };
-        delete next[row.id];
-        if (row.modelKey) {
-          const [still] = await db.select({ id: vehicles.id }).from(vehicles).where(eq(vehicles.modelKey, row.modelKey)).limit(1);
-          if (!still) delete next[row.modelKey];
-        }
-        await db.update(appSettings).set({ value: next, updatedAt: new Date() }).where(eq(appSettings.key, "coming_soon"));
-      }
-    }
     console.log(`🗑 Successfully deleted vehicle: ${id}`);
   } catch (error) {
     console.error("❌ Error deleting vehicle:", error);

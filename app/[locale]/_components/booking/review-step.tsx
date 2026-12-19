@@ -5,18 +5,17 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 /** Same route asked again (back to review, or a re-render) reuses the drive already measured. */
 const routeEstimates = new Map<string, { meters: number; seconds: number }>();
 import {
-  FLEET,
   MAX_GALLERY_IMAGES,
   displayVehicleName,
   fitConvoy,
   normalizeVehicleKey,
-  recommendBookingVehicle,
   vehicleByKey,
   type ConvoyPlan,
   type FleetVehicle,
   type OfferedVehicle,
 } from "@/lib/fleet/vehicles";
 import { VehicleGallery, type GalleryCopy } from "../vehicle-gallery";
+import { recommendBookableVehicles } from "@/lib/fleet/bookable";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import type { Locale } from "@/lib/i18n/config";
@@ -180,7 +179,7 @@ const lineFor = (t: BookingCopy, picks: { key: string; count: number }[], offere
 /** Cars to draw when more than one is in play: the visitor's mix, or the tight fit we suggest. Empty for a single car. */
 export function previewCars(
   trip: Pick<Trip, "pax" | "cars">,
-  offered: readonly OfferedVehicle[] = FLEET,
+  offered: readonly OfferedVehicle[] = [],
 ): { key: string; name: string; images: string[]; count: number }[] {
   const manual = chosenPicks(trip);
   const source = manual.length > 1 || (manual[0]?.count ?? 0) > 1 ? manual : manual.length === 0 ? fitConvoy(offered, trip.pax) ?? [] : [];
@@ -304,7 +303,7 @@ function ReservedVehicleCard({
 export function selectionLabel(
   t: BookingCopy,
   trip: Pick<Trip, "pax" | "vehicle" | "cars">,
-  offered: readonly { key: string }[] = FLEET,
+  offered: readonly { key: string }[] = [],
 ): string | null {
   const picks = chosenPicks(trip);
   if (picks.length > 1 || (picks[0] && picks[0].count > 1)) return lineFor(t, picks);
@@ -317,7 +316,7 @@ export function selectionLabel(
 export function convoySentence(
   t: BookingCopy,
   trip: Pick<Trip, "pax" | "vehicle" | "cars">,
-  offered: readonly { key: string }[] = FLEET,
+  offered: readonly { key: string }[] = [],
 ): string | null {
   const label = selectionLabel(t, trip, offered);
   if (!label) return null;
@@ -326,7 +325,7 @@ export function convoySentence(
 
 export function convoyPlan(
   trip: Pick<Trip, "pax" | "vehicle" | "cars">,
-  offered: readonly { key: string }[] = FLEET,
+  offered: readonly { key: string }[] = [],
 ): ConvoyPlan | undefined {
   if (chosenPicks(trip).length > 0) return undefined;
   const plan = fitConvoy(offered, trip.pax);
@@ -455,7 +454,7 @@ export function ReviewStep({
   booker,
   lockedNotice,
   gallery,
-  vehicles = FLEET,
+  vehicles = [],
   rateOverrides,
   closeProtectionRates,
   messages,
@@ -656,7 +655,8 @@ export function ReviewStep({
   const setVehicleCount = (key: string, count: number) => {
     const others = trip.cars.filter((car) => car.key !== key);
     const cars = key === "advise" || count <= 0 ? (key === "advise" ? [] : others) : [...others, { key, count: Math.min(MAX_PER_CAR, count) }];
-    const next = normalizeTrip(cars.length > 0 ? { ...trip, cars, vehicle: cars[0].key } : { ...trip, cars: [], vehicle: "advise" });
+    const towByKey = Object.fromEntries((vehicles ?? []).map((offer) => [offer.key, offer.canTowTrailer === true]));
+    const next = normalizeTrip(cars.length > 0 ? { ...trip, cars, vehicle: cars[0].key } : { ...trip, cars: [], vehicle: "advise" }, towByKey);
     const problem = carsCapacityProblem(next.cars, next.pax, next.bags, vehicles);
     setFormErrors(
       problem.passengers || problem.luggage
@@ -878,20 +878,15 @@ export function ReviewStep({
   const mix = previewCars(trip, vehicles);
   const advised =
     trip.vehicle === "advise" && picks.length === 0
-      ? recommendBookingVehicle(
-          vehicles.map((offer) => ({ key: offer.key, seats: offer.seats })),
-          {
-            pax: trip.pax,
-            bags: trip.bags,
-            small: trip.small,
-            mode: trip.mode === "hourly" ? "hourly" : "oneway",
-            hours: trip.mode === "hourly" && trip.hours !== "" ? trip.hours : undefined,
-          },
-        )
-      : undefined;
-  const lead = picks.length > 0 ? vehicleByKey(picks[0].key) : plan?.vehicle ?? activeSingleVehicle ?? propChosen ?? advised;
-  const extra = picks[0] ? vehicles.find((item) => item.key === picks[0].key) : undefined;
-  const shownKey = picks[0]?.key || advised?.key || "";
+      ? recommendBookableVehicles(vehicles, { pax: trip.pax, bags: trip.bags })
+      : null;
+  const advisedOffer = advised ? vehicles.find((item) => item.key === advised.key) : undefined;
+  const lead =
+    picks.length > 0
+      ? vehicleByKey(picks[0].key)
+      : plan?.vehicle ?? activeSingleVehicle ?? propChosen ?? (advisedOffer ? vehicleByKey(advisedOffer.key) : undefined);
+  const extra = picks[0] ? vehicles.find((item) => item.key === picks[0].key) : advisedOffer;
+  const shownKey = picks[0]?.key || advisedOffer?.key || "";
   const name = shownKey ? bookingVehicleName(shownKey, vehicles) : vehicleAdvise;
   const photos = (extra?.images?.length ? extra.images : lead?.images ?? []).slice(0, MAX_GALLERY_IMAGES);
 

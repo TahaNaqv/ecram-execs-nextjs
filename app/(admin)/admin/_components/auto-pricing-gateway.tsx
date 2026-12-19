@@ -24,7 +24,7 @@ import {
   type CloseProtectionTierKey,
 } from "@/lib/pricing/close-protection";
 import { extraLineDisplayLabel, type ExtraNames } from "@/lib/pricing/extras";
-import { convoyTitle, FLEET, fleetPicks, suggestVehicle, vehicleByKey } from "@/lib/fleet/vehicles";
+import { convoyTitle, fleetPicks } from "@/lib/fleet/vehicles";
 import { refreshOnce } from "./refresh-once";
 import { useBookingStatus } from "./booking-status";
 import {
@@ -96,19 +96,22 @@ function esc(value: string) {
   );
 }
 
-function vehicleName(request: {
-  passengers?: number | null;
-  luggage?: number | null;
-  vehicle?: string | null;
-  vehicles?: unknown;
-}): string {
+function vehicleName(
+  request: {
+    passengers?: number | null;
+    luggage?: number | null;
+    vehicle?: string | null;
+    vehicles?: unknown;
+  },
+  fleet: { key: string; name: string }[] = [],
+): string {
   const titled = convoyTitle(request);
   if (titled) return titled;
+  const nameOf = (key: string) => fleet.find((car) => car.key === key)?.name ?? key;
   const picks = fleetPicks(request.vehicles);
-  if (picks.length === 1) return vehicleByKey(picks[0].key)?.name ?? picks[0].key;
-  if (request.vehicle && request.vehicle !== "advise") return vehicleByKey(request.vehicle)?.name ?? request.vehicle;
-  const suggested = suggestVehicle(FLEET, { pax: Math.max(1, request.passengers ?? 1), bags: request.luggage ?? 0 });
-  return suggested?.name ?? "—";
+  if (picks.length === 1) return nameOf(picks[0].key);
+  if (request.vehicle && request.vehicle !== "advise") return nameOf(request.vehicle);
+  return "—";
 }
 
 const euros = (cents: unknown) => {
@@ -389,6 +392,7 @@ export function AutoPricingGateway({
   bookingLink,
   initialCloseProtection,
   closeProtectionRates,
+  fleet = [],
   invoiceSent = false,
   paymentReceived = false,
   hasInvoicedCpCharge = false,
@@ -407,6 +411,7 @@ export function AutoPricingGateway({
   bookingLink?: string;
   initialCloseProtection?: CloseProtectionEntry[];
   closeProtectionRates?: CloseProtectionRateOverrides;
+  fleet?: { key: string; name: string }[];
   invoiceSent?: boolean;
   paymentReceived?: boolean;
   hasInvoicedCpCharge?: boolean;
@@ -866,7 +871,7 @@ export function AutoPricingGateway({
   }
 
   function printQuote() {
-    const chosenVehicle = vehicleName(request);
+    const chosenVehicle = vehicleName(request, fleet);
     const when = [pickup?.date, pickup?.time].filter(Boolean).join(" · ") || "—";
     const issued = new Intl.DateTimeFormat("en-GB", {
       timeZone: "Europe/Amsterdam",
@@ -1110,7 +1115,7 @@ export function AutoPricingGateway({
                     </p>
                     <p className="text-zinc-700">{[pickup?.date, pickup?.time].filter(Boolean).join(" · ") || "—"}</p>
                     <p className="text-zinc-700">
-                      {convoyTitle(request) ?? (request.vehicle ? (vehicleByKey(request.vehicle)?.name ?? request.vehicle) : "—")}
+                      {convoyTitle(request) ?? (request.vehicle ? (fleet.find((car) => car.key === request.vehicle)?.name ?? request.vehicle) : "—")}
                       {request.passengers != null ? ` · ${request.passengers}` : ""}
                       {request.luggage != null ? ` · ${request.luggage} large` : ""}
                       {request.handLuggage ? ` · ${request.handLuggage} small` : ""}
@@ -1618,7 +1623,7 @@ export function AutoPricingGateway({
                 <p className="flex items-center gap-1 text-[10px] font-semibold uppercase text-zinc-400">
                   <BriefcaseIcon size={12} /> {copy.vehicle}
                 </p>
-                <p className="mt-0.5 font-semibold whitespace-normal text-zinc-900">{vehicleName(request)}</p>
+                <p className="mt-0.5 font-semibold whitespace-normal text-zinc-900">{vehicleName(request, fleet)}</p>
                 {(request.vehicleCount ?? 1) > 1 &&
                 typeof request.internalNotes === "string" &&
                 request.internalNotes.trim() ? (

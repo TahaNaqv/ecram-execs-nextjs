@@ -209,6 +209,12 @@ export const vehicles = pgTable("vehicles", {
   modelKey: text("model_key"),
   /** Shown on the booking form. Operations-only cars stay off the public fleet. */
   listed: boolean("listed").notNull().default(false),
+  /** Booking form shows this car as coming soon. The quarter may be blank. */
+  comingSoon: boolean("coming_soon").notNull().default(false),
+  /** Optional window saved with coming soon, for example "Q1 2027". */
+  comingSoonExpected: text("coming_soon_expected"),
+  /** Whether this car has a tow bar for the luggage trailer. */
+  canTowTrailer: boolean("can_tow_trailer").notNull().default(true),
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow()
@@ -935,6 +941,23 @@ export const addonStock = pgTable("addon_stock", {
   onHand: integer("on_hand").notNull().default(0),
   supplierId: uuid("supplier_id").references(() => addonSuppliers.id, { onDelete: "set null" }),
 });
+
+/** Booking add-ons, including the luggage trailer. Availability is independent of stock. */
+export const addons = pgTable(
+  "addons",
+  {
+    key: text("key").primaryKey(),
+    name: text("name").notNull(),
+    /** available | unavailable | coming_soon */
+    availability: text("availability").notNull().default("available"),
+    comingSoonExpected: text("coming_soon_expected"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [check("addons_availability_known", sql`${t.availability} in ('available', 'unavailable', 'coming_soon')`)],
+);
 
 export const corporateChallenges = pgTable(
   "corporate_challenges",

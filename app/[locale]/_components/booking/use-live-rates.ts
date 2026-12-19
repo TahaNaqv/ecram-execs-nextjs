@@ -12,6 +12,7 @@ type RatesResponse = {
   closeProtectionRates?: CloseProtectionRateOverrides;
   unavailable?: string[];
   trailer?: { available?: boolean };
+  addons?: { key: string; name?: string; availability: string; expected: string | null; bookable: boolean }[];
 };
 
 const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
@@ -25,6 +26,7 @@ export function useLiveFleetRates(
   initialRateOverrides: RateOverrides | undefined,
   initialCloseProtectionRates?: CloseProtectionRateOverrides,
   initialTrailerBookable = true,
+  initialAddons: { key: string; name?: string; availability: string; expected: string | null; bookable: boolean }[] = [],
 ) {
   const [live, setLive] = useState<{
     vehicles?: OfferedVehicle[];
@@ -32,6 +34,7 @@ export function useLiveFleetRates(
     closeProtectionRates?: CloseProtectionRateOverrides;
     unavailable: ReadonlySet<string>;
     trailerBookable?: boolean;
+    addons?: { key: string; name?: string; availability: string; expected: string | null; bookable: boolean }[];
   } | null>(null);
 
   useEffect(() => {
@@ -71,6 +74,7 @@ export function useLiveFleetRates(
                 : prev?.closeProtectionRates,
             unavailable: Array.isArray(data.unavailable) ? new Set(data.unavailable) : (prev?.unavailable ?? EMPTY_UNAVAILABLE),
             trailerBookable: typeof data.trailer?.available === "boolean" ? data.trailer.available : prev?.trailerBookable,
+            addons: Array.isArray(data.addons) ? data.addons : prev?.addons,
           }));
         })
         .catch(() => {});
@@ -98,5 +102,6 @@ export function useLiveFleetRates(
     closeProtectionRates: live?.closeProtectionRates ?? initialCloseProtectionRates,
     unavailable: live?.unavailable ?? EMPTY_UNAVAILABLE,
     trailerBookable: live?.trailerBookable ?? initialTrailerBookable,
+    addonOffers: live?.addons ?? initialAddons,
   };
 }

@@ -53,6 +53,7 @@ type Props = {
   vehicleAdvise: string;
   vehicles: OfferedVehicle[];
   trailerBookable?: boolean;
+  addonOffers?: { key: string; name?: string; availability: string; expected: string | null; bookable: boolean }[];
   rateOverrides?: RateOverrides;
   closeProtectionRates?: CloseProtectionRateOverrides;
   bookPath: string;
@@ -84,7 +85,7 @@ export function PublicBooking(props: Props) {
   return <Run key={`${search}#${round}`} search={search} onAgain={() => setRound((r) => r + 1)} {...props} />;
 }
 
-function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, trailerBookable, rateOverrides, closeProtectionRates, privacyHref, homeHref, payOnline, leadMinutes, leadError, waitingMinutes, cancellationHours, minHours }: Props & { search: string; onAgain: () => void }) {
+function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fleetDict, vehicleAdvise, vehicles, trailerBookable, addonOffers, rateOverrides, closeProtectionRates, privacyHref, homeHref, payOnline, leadMinutes, leadError, waitingMinutes, cancellationHours, minHours }: Props & { search: string; onAgain: () => void }) {
   const router = useRouter();
   const [state, action, pending] = useActionState<QuoteFormState, FormData>(submitQuote, { status: "idle" });
   const trip = useMemo(() => tripFromParams(new URLSearchParams(search)), [search]);
@@ -97,7 +98,8 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
     closeProtectionRates: liveCloseProtectionRates,
     unavailable,
     trailerBookable: liveTrailerBookable,
-  } = useLiveFleetRates(vehicles, rateOverrides, closeProtectionRates, trailerBookable ?? true);
+    addonOffers: liveAddonOffers,
+  } = useLiveFleetRates(vehicles, rateOverrides, closeProtectionRates, trailerBookable ?? true, addonOffers ?? []);
 
   // Counted once per sent booking, so the booking bar on the home page and the next visit to /book start empty. Then the
   // visitor goes to the booking's own page, where they follow the review by hand (the client, 8 Nov 2026)
@@ -178,6 +180,7 @@ function Run({ search, onAgain, locale, copy, addOns, dateTimeCopy, messages, fl
       vehicleAdvise={vehicleAdvise}
       vehicles={liveVehicles.filter((v) => v.soon || v.expected != null || !unavailable.has(normalizeVehicleKey(v.key) ?? v.key))}
       trailerBookable={liveTrailerBookable}
+      addonOffers={liveAddonOffers}
       rateOverrides={liveOverrides}
       closeProtectionRates={liveCloseProtectionRates}
       initialTrip={trip}

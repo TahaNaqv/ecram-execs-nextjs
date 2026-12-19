@@ -10,9 +10,9 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { MAX_EXPECTED_LENGTH } from "@/lib/fleet/coming-soon";
 
 /**
- * Which models the booking form shows as "coming soon" instead of bookable.
- * Every registered vehicle and the luggage trailer can be marked coming soon.
- * The quarter is optional, and every model may be coming soon at once. The map is stored in app_settings.
+ * Which vehicles the booking form shows as "coming soon" instead of bookable.
+ * Every registered passenger vehicle can be marked coming soon.
+ * The quarter is optional, and every vehicle may be coming soon at once. The flag is stored on the vehicles row.
  */
 export async function saveComingSoon(formData: FormData): Promise<{ ok: true; soon: ComingSoon } | { error: string }> {
   const admin = await requireArea("/admin/vehicles");

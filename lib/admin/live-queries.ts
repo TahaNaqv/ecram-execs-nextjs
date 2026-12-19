@@ -239,6 +239,9 @@ export type VehicleRow = {
   publicRatePerKm: number | null;
   /** The printed model it was registered as (lib/fleet/vehicles.ts), or null for a car typed in by hand */
   modelKey: string | null;
+  comingSoon: boolean;
+  comingSoonExpected: string | null;
+  canTowTrailer: boolean;
   updatedAt: Date;
 };
 
@@ -283,7 +286,7 @@ export const getAllVehicles = cache(async (): Promise<VehicleRow[]> => {
       ? (settingRows[0].value as RateOverrides)
       : {};
 
-  return rows.map((row) => {
+  return rows.filter((row) => !isTrailerVehicle(row)).map((row) => {
     const ovKey = normalizeVehicleKey(row.modelKey ?? row.id) ?? row.id;
     const pubOv = overrides[ovKey]?.public;
     const corpOv = overrides[ovKey]?.corporate;
