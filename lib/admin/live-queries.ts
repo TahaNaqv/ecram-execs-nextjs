@@ -6,7 +6,7 @@ import { bookingTotalEuros, defaultExtraKmRate, defaultKmPerHour, RATE_OVERRIDES
 import { requireAdmin } from "@/lib/auth/session";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
 import { readRegisteredVehicles } from "@/lib/fleet/repository";
-import { displayVehicleName, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
+import { displayVehicleName, fleetModelKey, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
 import { db, schema } from "@/lib/db";
 const { vehicles: v, quoteRequests: q, drivers: d, requestEvents: ev, adminUsers, corporateContacts: c } = schema;
 
@@ -186,7 +186,7 @@ export type SystemCountsRow = {
 export const getSystemCounts = cache(async (): Promise<SystemCountsRow> => {
   await requireAdmin();
   const [vehicleRows, [dRow], [qRow], soon] = await Promise.all([
-    db.select({ id: v.id, modelKey: v.modelKey, status: v.status }).from(v),
+    db.select({ id: v.id, modelKey: v.modelKey, status: v.status, comingSoon: v.comingSoon }).from(v),
     db.select({ active: count() }).from(d).where(eq(d.active, true)),
     db
       .select({
@@ -287,7 +287,7 @@ export const getAllVehicles = cache(async (): Promise<VehicleRow[]> => {
       : {};
 
   return rows.filter((row) => !isTrailerVehicle(row)).map((row) => {
-    const ovKey = normalizeVehicleKey(row.modelKey ?? row.id) ?? row.id;
+    const ovKey = fleetModelKey(row);
     const pubOv = overrides[ovKey]?.public;
     const corpOv = overrides[ovKey]?.corporate;
     const kmOv = overrides[ovKey];
@@ -331,7 +331,7 @@ export async function getKmRateCardRows(): Promise<KmRateCardRow[]> {
   const firstUnitByKey = new Map<string, VehicleRow>();
   const sortedUnits = [...vehicleRows].sort((a, b) => Number(b.status === "available") - Number(a.status === "available") || b.updatedAt.getTime() - a.updatedAt.getTime());
   for (const unit of sortedUnits) {
-    const key = isTrailerVehicle(unit) ? "trailer" : (normalizeVehicleKey(unit.modelKey ?? unit.id) ?? unit.id);
+    const key = isTrailerVehicle(unit) ? "trailer" : fleetModelKey(unit);
     if (!firstUnitByKey.has(key)) firstUnitByKey.set(key, unit);
   }
 

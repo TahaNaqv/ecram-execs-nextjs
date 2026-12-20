@@ -8,7 +8,7 @@ import { saveTrailer } from "./trailer-actions";
 export type TrailerCardData = {
   availability: "available" | "unavailable" | "coming_soon";
   expected: string | null;
-  /** Hourly, VAT included, euro cents */
+  /** Hourly, before VAT, euro cents */
   publicCents: number;
   corporateCents: number;
   cars: { id: string; name: string; canTow: boolean }[];
@@ -26,7 +26,7 @@ export function TrailerCard({ data, maxExpected }: { data: TrailerCardData; maxE
     <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm">
       <h2 className="m-0 text-sm font-semibold text-zinc-950">Luggage trailer</h2>
       <p className="m-0 mt-1 text-xs text-zinc-500">
-        Booked as an add-on behind a car with a tow bar, for at least 4 hours a ride. The rates include 9% VAT and apply every day.
+        Booked as an add-on behind a car with a tow bar, for at least 4 hours a ride. The rates are before VAT; 9% VAT is added on the booking. They apply every day.
       </p>
       <ActionForm action={saveTrailer} success="Luggage trailer saved." className="mt-4 flex flex-col gap-4">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -50,11 +50,11 @@ export function TrailerCard({ data, maxExpected }: { data: TrailerCardData; maxE
             </label>
           ) : null}
           <label className="flex flex-col gap-1 text-xs font-medium text-zinc-700">
-            Public rate (€/hr, incl. VAT)
+            Public rate (€/hr, excl. VAT)
             <input name="ratePublic" inputMode="decimal" required defaultValue={euros(data.publicCents)} className={`${field} h-9`} />
           </label>
           <label className="flex flex-col gap-1 text-xs font-medium text-zinc-700">
-            Corporate rate (€/hr, incl. VAT)
+            Corporate rate (€/hr, excl. VAT)
             <input name="rateCorporate" inputMode="decimal" required defaultValue={euros(data.corporateCents)} className={`${field} h-9`} />
           </label>
         </div>

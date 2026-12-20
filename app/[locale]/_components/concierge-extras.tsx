@@ -19,7 +19,7 @@ export type ExtrasCopy = {
   label: string;
   /** "{price} excl. {rate}% BTW / VAT" */
   price: string;
-  /** Optional: "from {price} incl. {rate}% BTW / VAT" for the hourly trailer */
+  /** Optional: "from {price} excl. {rate}% BTW / VAT" for the hourly trailer */
   priceFrom?: string;
   add: string;
   added: string;
@@ -60,7 +60,7 @@ export function extrasCarouselFromCatalog(names: ExtraNames, locale: Locale): Ex
   return CHAT_EXTRA_KEYS.filter((key) => key !== "trailer").map((key) => {
     const spec = EXTRAS[key];
     if (spec.hourly) {
-      const fromCents = spec.hourly.gross.public * spec.hourly.minHours;
+      const fromCents = spec.hourly.net.public * spec.hourly.minHours;
       return {
         key,
         name: names[key],
@@ -194,7 +194,7 @@ export function ExtrasCarousel({
                 <span className="text-[14px] font-semibold leading-snug text-white">{name}</span>
                 <span className="text-[13px] font-medium text-white tabular-nums">
                   {hourly
-                    ? interpolate(copy.priceFrom || "from {price} incl. {rate}% BTW / VAT", { price: priceLabel, rate: vatPct })
+                    ? interpolate(copy.priceFrom || "from {price} excl. {rate}% BTW / VAT", { price: priceLabel, rate: vatPct })
                     : interpolate(copy.price, { price: priceLabel, rate: vatPct })}
                 </span>
                 {interactive && spec.options && (

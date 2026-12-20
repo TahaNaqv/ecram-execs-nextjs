@@ -5,7 +5,7 @@ import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
 import { quoteRequests, vehicles, vehicleServices } from "@/lib/db/schema";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { heldKeys } from "@/lib/fleet/held";
-import { displayVehicleName, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
+import { displayVehicleName, fleetModelKey, isTrailerKey, isTrailerVehicle, UPCOMING, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { revalidatePath } from "next/cache";
 import { refresh } from "next/cache";
@@ -133,6 +133,28 @@ async function rekeyBookings(tx: Pick<typeof db, "execute">, from: string, to: s
     where jsonb_typeof(vehicles) = 'array' and vehicles @> ${JSON.stringify([{ key: from }])}::jsonb`);
 }
 
+/**
+ * The model a saved car may carry: a printed or upcoming model, or (Duplicate, the client 20 Dec 2026) the id of a car of its
+ * own it is one more unit of. That car must be a first car itself (not a copy, not the trailer) and not this car; a copy
+ * keeps its model when the first car was deleted since. Null: no model (this car's own id). Undefined: refused.
+ */
+async function acceptedModelKey(modelText: string, existingId: string | null): Promise<string | null | undefined> {
+  if (REGISTERABLE_MODEL_KEYS.has(modelText)) return modelText;
+  if (modelText === existingId) return null;
+  if (isTrailerKey(modelText)) return undefined;
+  if (existingId) {
+    const [self] = await db.select({ modelKey: vehicles.modelKey }).from(vehicles).where(eq(vehicles.id, existingId)).limit(1);
+    if (self?.modelKey === modelText) return modelText;
+  }
+  const [first] = await db
+    .select({ id: vehicles.id, modelKey: vehicles.modelKey, name: vehicles.name })
+    .from(vehicles)
+    .where(eq(vehicles.id, modelText))
+    .limit(1);
+  if (!first || isTrailerVehicle(first) || vehicleModel(first) || fleetModelKey(first) !== first.id) return undefined;
+  return modelText;
+}
+
 function imageFiles(formData: FormData): File[] {
   return formData.getAll("images").filter((value): value is File => value instanceof File);
 }
@@ -164,8 +186,8 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const corpRateSunday = optionalCents(formData, "corpRateSunday");
 
   const modelText = optionalText(formData, "modelKey");
-  const modelKey = modelText && REGISTERABLE_MODEL_KEYS.has(modelText) ? modelText : null;
-  if (modelText && !modelKey) return { ok: false, error: "model" };
+  const modelKey = modelText ? await acceptedModelKey(modelText, existingId) : null;
+  if (modelText && modelKey === undefined) return { ok: false, error: "model" };
   const trailer = isTrailerVehicle({ id: existingId, modelKey, name });
   if (trailer) return { ok: false, error: "name" };
   // An unchecked checkbox is omitted from FormData, so absence means the tow bar is off.
@@ -359,7 +381,9 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     if (existingId) {
       await db.transaction(async (tx) => {
         await tx.update(vehicles).set(rowValues).where(eq(vehicles.id, existingId));
-        if (modelKey && modelKey !== existingId) await rekeyBookings(tx, existingId, modelKey);
+        // Bookings hold the model key the booking form offers (fleetModelKey), so only a change of that moves them
+        const group = fleetModelKey({ id: existingId, modelKey });
+        if (group !== existingId) await rekeyBookings(tx, existingId, group);
       });
     } else {
       await db.insert(vehicles).values({ id, status: modelKey && !copySource ? "available" : "unavailable", ...copySource, ...rowValues });
@@ -459,7 +483,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     }
     if (!wrote) return { ok: false, error: "save" };
 
-    const rateTargetKey = trailer ? "trailer" : (normalizeVehicleKey(modelKey ?? id) ?? id);
+    const rateTargetKey = trailer ? "trailer" : fleetModelKey({ id, modelKey });
     const overrides = await readStoredRateOverrides();
     applyVehicleRatePatch(overrides, rateTargetKey, "public", {
       weekday: rateWeekday,
@@ -489,6 +513,31 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     console.error("Error saving vehicle:", error);
     if (!existingId) await removeFleetImages(id);
     return { ok: false, error: "save" };
+  }
+
+  // The units of one model share its rates (the booking form offers one price per model): the model's other cars take the
+  // public hourly and km rates just saved, so the price does not depend on which unit is listed first (20 Dec 2026). Best
+  // effort: the car itself is saved, a failed sync must not undo it.
+  if (!trailer) {
+    const shared = {
+      ...(rateWeekday != null ? { rateWeekday } : {}),
+      ...(rateSaturday != null ? { rateSaturday } : {}),
+      ...(rateSunday != null ? { rateSunday } : {}),
+      ...(allowanceProvided ? { includedKmPerHour: effectiveIncludedKm } : {}),
+      ...(corpKmProvided ? { corporateRatePerKm: effectiveCorpKm } : {}),
+      ...(pubKmProvided ? { publicRatePerKm: effectivePubKm } : {}),
+    };
+    try {
+      const group = fleetModelKey({ id, modelKey });
+      const siblings = (await db.select({ id: vehicles.id, modelKey: vehicles.modelKey }).from(vehicles))
+        .filter((car) => car.id !== id && fleetModelKey(car) === group)
+        .map((car) => car.id);
+      if (siblings.length > 0 && Object.keys(shared).length > 0) {
+        await db.update(vehicles).set({ ...shared, updatedAt: new Date() }).where(inArray(vehicles.id, siblings));
+      }
+    } catch (error) {
+      console.error("Error sharing the rates with the model's other cars:", error);
+    }
   }
 
   const keepSlots = new Set(
@@ -588,7 +637,7 @@ export async function adjustOverallPricing(formData: FormData): Promise<{ ok: bo
     if (segment === "public" || segment === "all") {
       const allCars = await db.select({ id: vehicles.id, modelKey: vehicles.modelKey }).from(vehicles);
       for (const car of allCars) {
-        const key = normalizeVehicleKey(car.modelKey ?? car.id);
+        const key = vehicleModel(car);
         if (!key || !updated[key]?.public) continue;
         const wk = updated[key]!.public!.weekday ?? null;
         const sat = updated[key]!.public!.saturday ?? wk;
@@ -718,7 +767,7 @@ export async function scheduleVehicleService(formData: FormData): Promise<{ ok: 
     .onConflictDoNothing({ target: [vehicleServices.vehicleId, vehicleServices.serviceDate] })
     .returning({ id: vehicleServices.id });
   if (saved.length === 0) return { ok: false, error: "duplicate" };
-  const model = vehicleModel(car) ?? vehicleId;
+  const model = fleetModelKey(car);
   const sameDay = await db
     .select({ vehicle: quoteRequests.vehicle, vehicles: quoteRequests.vehicles, extras: quoteRequests.extras })
     .from(quoteRequests)

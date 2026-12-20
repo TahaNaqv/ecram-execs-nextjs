@@ -3,7 +3,7 @@
 export type TrailerForm = {
   availability: "available" | "unavailable" | "coming_soon";
   expected: string;
-  /** Hourly, VAT included, euro cents */
+  /** Hourly, before VAT, euro cents */
   publicCents: number;
   corporateCents: number;
   /** Ids of the cars that have a tow bar */

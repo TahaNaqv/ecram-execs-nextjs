@@ -15,7 +15,7 @@ import {
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
-import { isTrailerKey, isTrailerVehicle, normalizeVehicleKey } from "@/lib/fleet/vehicles";
+import { fleetModelKey, isTrailerKey, isTrailerVehicle, normalizeVehicleKey } from "@/lib/fleet/vehicles";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -86,7 +86,7 @@ async function handleUpdate(request: Request, { params }: Params) {
     const resolvedKey = vehicle
       ? isTrailerVehicle(vehicle)
         ? "trailer"
-        : (normalizeVehicleKey(vehicle.modelKey ?? vehicle.id) ?? vehicle.id)
+        : fleetModelKey(vehicle)
       : resolveVehicleOverrideKey(id);
     const rateCardEntry = rateCard.find((r) => r.key === resolvedKey || r.key === id) ?? null;
     if (!vehicle && !rateCardEntry) {
@@ -164,7 +164,7 @@ async function handleUpdate(request: Request, { params }: Params) {
       for (const row of allRows) {
         const rowKey = isTrailerVehicle(row)
           ? "trailer"
-          : (normalizeVehicleKey(row.modelKey ?? row.id) ?? row.id);
+          : fleetModelKey(row);
         if (rowKey !== resolvedKey) continue;
         try {
           await db

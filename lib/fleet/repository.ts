@@ -202,7 +202,3 @@ export async function readCanonicalVehicles(): Promise<CanonicalVehicleRow[]> {
   return readRegisteredVehicles();
 }
 
-/** Public list key for a registered row: the model key when the car belongs to a model, otherwise the row id. */
-export function canonicalVehicleKey(row: { id: string; modelKey?: string | null }): string {
-  return row.modelKey?.trim() || row.id;
-}

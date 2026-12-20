@@ -14,7 +14,7 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
 import { MODEL_TEMPLATES, modelTemplate, type ModelTemplate } from "@/lib/fleet/templates";
-import { displayVehicleName, isTrailerVehicle, vehicleModel } from "@/lib/fleet/vehicles";
+import { displayVehicleName, fleetModelKey, isTrailerVehicle, vehicleModel } from "@/lib/fleet/vehicles";
 import { modelTally, tallyKey } from "@/lib/fleet/tally";
 import {
   MAX_VEHICLE_PHOTO_BYTES,
@@ -492,7 +492,7 @@ function rateFigure(cents: number | null, weekday: number | null, weekend: boole
   return resolved == null ? "" : `${formatCents(resolved, "nl")}${copy.ratePerHour}`;
 }
 
-const rateKey = (car: { id: string; modelKey: string | null }) => car.modelKey ?? car.id;
+const rateKey = (car: { id: string; modelKey: string | null }) => fleetModelKey(car);
 
 function fillFromModel(form: HTMLFormElement | null, template: ModelTemplate) {
   if (!form) return;
@@ -543,12 +543,15 @@ function ModelField({
   formRef,
   onModelChange,
   copy,
+  sameAs,
 }: {
   initial: string;
   isNew: boolean;
   formRef: React.RefObject<HTMLFormElement | null>;
   onModelChange: (nextModel: string) => void;
   copy: VehicleCopy;
+  /** A car of its own this car is a further unit of (Duplicate): its id and name, offered as the model */
+  sameAs?: { key: string; name: string } | null;
 }) {
   const [model, setModel] = useState(initial);
   const [seenInitial, setSeenInitial] = useState(initial);
@@ -577,7 +580,11 @@ function ModelField({
           const template = modelTemplate(value);
           if (template) fillFromModel(formRef.current, template);
         }}
-        options={[{ value: "", label: copy.modelOther }, ...MODEL_TEMPLATES.map((template) => ({ value: template.key, label: template.name }))]}
+        options={[
+          { value: "", label: copy.modelOther },
+          ...(sameAs ? [{ value: sameAs.key, label: `Same model as ${sameAs.name}` }] : []),
+          ...MODEL_TEMPLATES.map((template) => ({ value: template.key, label: template.name })),
+        ]}
       />
       <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{chosen ? interpolate(copy.modelPriced, { model: chosen.name }) : copy.modelPickHint}</p>
     </div>
@@ -781,7 +788,7 @@ export function FleetComplianceSentinel({
   const soon = new Set(
     vehicleList
       .filter((row) => row.comingSoon)
-      .flatMap((row) => [row.id, row.modelKey].filter((key): key is string => Boolean(key))),
+      .flatMap((row) => [row.id, row.modelKey, fleetModelKey(row)].filter((key): key is string => Boolean(key))),
   );
   const tally = modelTally(vehicleList, soon);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
@@ -849,13 +856,13 @@ export function FleetComplianceSentinel({
     setIsAddModalOpen(true);
   };
 
-  // Only a car of a printed model: a second unit then counts as "2 ×" that model. A car of its own (no model) would become a
-  // second, separate card on the booking form (review of 20 Dec 2026)
-  const canDuplicate = (veh: EditableVehicleRow) => Boolean(vehicleModel(veh));
+  // Any passenger car: a copy of a printed model counts as one more of that model, and a copy of a car of its own (the Lyriq,
+  // Hongqi President, E-Class EQ) as one more of that car, its id saved as the copy's model (the client, 20 Dec 2026)
+  const canDuplicate = (veh: EditableVehicleRow) => !isTrailerVehicle(veh);
   const openDuplicate = (veh: EditableVehicleRow) => {
     setEditor(null);
     setCopyFrom(veh);
-    setDraftModelKey(vehicleModel(veh) ?? veh.modelKey ?? "");
+    setDraftModelKey(fleetModelKey(veh));
     setFormError(null);
     setIsAddModalOpen(true);
   };
@@ -949,6 +956,12 @@ export function FleetComplianceSentinel({
   const pdfRates = pdfRatePlaceholders(activeTemplate);
   /** What the form starts from: the car being edited, or the car being duplicated */
   const source = editor ?? copyFrom;
+  /** A model key that is a car of its own's id (a duplicate's model): that car, to offer as "Same model as …" */
+  const sameAsModel = (key: string) => {
+    if (!key || MODEL_TEMPLATES.some((template) => template.key === key)) return null;
+    const first = vehicleList.find((row) => row.id === key);
+    return { key, name: displayVehicleName(first?.name ?? key) };
+  };
 
   return (
     <div className="space-y-6 relative w-full">
@@ -1452,7 +1465,8 @@ export function FleetComplianceSentinel({
               {editor ? <input type="hidden" name="id" value={editor.id} /> : null}
               {copyFrom ? <input type="hidden" name="copyFrom" value={copyFrom.id} /> : null}
               <ModelField
-                initial={source ? (vehicleModel(source) ?? source.modelKey ?? "") : draftModelKey}
+                initial={copyFrom ? fleetModelKey(copyFrom) : source ? (vehicleModel(source) ?? source.modelKey ?? "") : draftModelKey}
+                sameAs={sameAsModel(copyFrom ? fleetModelKey(copyFrom) : (source?.modelKey ?? ""))}
                 isNew={!source}
                 formRef={formRef}
                 onModelChange={setDraftModelKey}

@@ -29,5 +29,11 @@ test("trailer price: the saved rates replace the rate card's, falling back when 
   const saved = trailerHourlyRates({ trailer_addon: { public: { weekday: 1000 }, corporate: { weekday: 700 } } });
   assert.deepEqual(saved, { corporate: 700, public: 1000 });
   const [line] = priceExtras([{ key: "trailer", count: 1 }], { segment: "public", legHours: [5], trailerRates: saved });
-  assert.equal(line.amount + line.vat, 5000);
+  // Before VAT (the client, 20 Dec 2026): 5 h × €10 = €50, plus 9% VAT
+  assert.equal(line.amount, 5000);
+  assert.equal(line.vat, 450);
+  assert.equal(line.unit, 1000);
+  // At least 4 hours a ride: 3 h is billed as 4 at the rate card's €9 public
+  const [short] = priceExtras([{ key: "trailer", count: 1 }], { segment: "public", legHours: [3] });
+  assert.deepEqual([short.hours, short.amount, short.vat], [4, 3600, 324]);
 });

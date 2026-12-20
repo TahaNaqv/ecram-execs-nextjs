@@ -3,8 +3,8 @@ import { eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { readAddonOffers, trailerFromOffers } from "@/lib/addons/offers";
 import { galleryImages } from "@/lib/fleet/gallery-images";
-import { canonicalVehicleKey, readCanonicalVehicles, type CanonicalVehicleRow } from "@/lib/fleet/repository";
-import { bagCapacity, displayVehicleName, FLEET, isTrailerVehicle, normalizeVehicleKey, offerIsSoon, vehicleByKey, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
+import { readCanonicalVehicles, type CanonicalVehicleRow } from "@/lib/fleet/repository";
+import { bagCapacity, displayVehicleName, FLEET, fleetModelKey, isTrailerVehicle, normalizeVehicleKey, offerIsSoon, vehicleByKey, vehicleModel, type OfferedVehicle } from "@/lib/fleet/vehicles";
 import {
   cleanComingSoon as cleanComingSoonValue,
   compareFleetOffers,
@@ -73,7 +73,7 @@ export async function liveRateOverrides(): Promise<RateOverrides> {
     const seen = new Set<string>();
     for (const row of sorted) {
       if (!row.id) continue;
-      const key = vehicleModel(row) ?? row.id;
+      const key = fleetModelKey(row);
       if (seen.has(key)) continue;
       seen.add(key);
 
@@ -154,8 +154,8 @@ export function unitIsAvailable(
   const on = row.available ?? row.status === "available";
   if (!on) return false;
   if ("comingSoon" in row && row.comingSoon) return false;
-  const model = vehicleModel(row);
-  if (soon.has(row.id) || (row.modelKey && soon.has(row.modelKey)) || (model && soon.has(model))) return false;
+  const model = fleetModelKey(row);
+  if (soon.has(row.id) || (row.modelKey && soon.has(row.modelKey)) || soon.has(model)) return false;
   return true;
 }
 
@@ -175,7 +175,7 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
   const appliedModels = new Set<string>();
   const towByModel = new Map<string, boolean>();
   for (const row of sortedRows) {
-    const key = vehicleModel(row) ?? row.id;
+    const key = fleetModelKey(row);
     if (row.status === "available" && row.canTowTrailer) towByModel.set(key, true);
     else if (!towByModel.has(key)) towByModel.set(key, false);
   }
@@ -221,11 +221,15 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
       continue;
     }
 
+    // A car of its own and its duplicates (model_key = the first car's id) are one model: one offer, from the most bookable unit
+    const group = fleetModelKey(row);
+    if (appliedModels.has(group)) continue;
+    appliedModels.add(group);
     const rates = ratesOf(row);
-    const corpOv = overrides[row.id]?.corporate;
+    const corpOv = overrides[group]?.corporate;
     const flag = { soon: Boolean(row.comingSoon), expected: row.comingSoon ? row.comingSoonExpected || null : null };
     offers.push({
-      key: row.id,
+      key: group,
       name: displayVehicleName(row.name),
       images: galleryImages(row.images),
       seats: row.seats,
@@ -246,12 +250,12 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
               sunday: corpOv.sunday ?? corpOv.weekday,
             }
           : null,
-      includedKmPerHour: row.includedKmPerHour ?? overrides[row.id]?.includedKmPerHour ?? 40,
-      corporateRatePerKm: row.corporateRatePerKm ?? overrides[row.id]?.corporateRatePerKm ?? extraKmRate("corporate", row.id, overrides),
-      publicRatePerKm: row.publicRatePerKm ?? overrides[row.id]?.publicRatePerKm ?? extraKmRate("public", row.id, overrides),
+      includedKmPerHour: row.includedKmPerHour ?? overrides[group]?.includedKmPerHour ?? 40,
+      corporateRatePerKm: row.corporateRatePerKm ?? overrides[group]?.corporateRatePerKm ?? extraKmRate("corporate", group, overrides),
+      publicRatePerKm: row.publicRatePerKm ?? overrides[group]?.publicRatePerKm ?? extraKmRate("public", group, overrides),
       soon: flag.soon,
       expected: flag.expected,
-      canTowTrailer: row.canTowTrailer,
+      canTowTrailer: towByModel.get(group) ?? row.canTowTrailer,
     });
   }
 
@@ -272,7 +276,7 @@ export async function bookableVehicleKeys(): Promise<string[]> {
   const open = new Set(
     rows
       .filter((row) => row.status === "available" && !row.comingSoon && !isTrailerVehicle(row))
-      .map((row) => vehicleModel(row) ?? canonicalVehicleKey(row)),
+      .map((row) => fleetModelKey(row)),
   );
   return offers
     .filter((offer) => !offer.soon && offer.expected == null && (open.has(offer.key) || open.has(normalizeVehicleKey(offer.key) ?? offer.key)))
@@ -296,7 +300,7 @@ export async function fleetCanTowTrailer(keys: readonly string[], advise = false
     const normalized = normalizeVehicleKey(key) ?? key;
     return rows.some((row) => {
       if (isTrailerVehicle(row) || !row.canTowTrailer) return false;
-      const rowKey = vehicleModel(row) ?? row.id;
+      const rowKey = fleetModelKey(row);
       return row.id === key || rowKey === key || rowKey === normalized || row.modelKey === key;
     });
   });
@@ -316,8 +320,8 @@ export async function fleetForAssignment(): Promise<AssignmentVehicle[]> {
   const availableModels = new Set<string>();
   const seenModels = new Set<string>();
   for (const row of rows) {
-    const model = vehicleModel(row);
-    if (!model) continue;
+    if (isTrailerVehicle(row)) continue;
+    const model = fleetModelKey(row);
     seenModels.add(model);
     if (row.status === "available") availableModels.add(model);
   }
@@ -335,8 +339,8 @@ export async function fleetForAssignment(): Promise<AssignmentVehicle[]> {
   }
 
   for (const row of rows) {
-    if (vehicleModel(row)) continue;
-    const key = row.id;
+    if (vehicleModel(row) || isTrailerVehicle(row)) continue;
+    const key = fleetModelKey(row);
     if (!key || byKey.has(key)) continue;
     byKey.set(key, {
       key,
@@ -352,10 +356,13 @@ export async function fleetForAssignment(): Promise<AssignmentVehicle[]> {
 /** Hourly rates for listed cars that are not on the printed card. */
 export async function customRates(): Promise<CustomRates> {
   const rates: CustomRates = {};
-  for (const row of await registeredRows()) {
+  const rows = [...(await registeredRows())].sort((a, b) => rowRank(b) - rowRank(a));
+  for (const row of rows) {
     const priced = ratesOf(row);
     if (vehicleModel(row) || !priced) continue;
-    rates[row.id] = priced;
+    // A duplicate prices under the first car's id, as the booking form offers it (the most bookable unit first)
+    const key = fleetModelKey(row);
+    if (!(key in rates)) rates[key] = priced;
   }
   return rates;
 }
@@ -365,7 +372,7 @@ export async function unknownFleetKeys(keys: string[]): Promise<string[]> {
   const [soon, rows] = await Promise.all([comingSoon(), registeredRows()]);
   const open = rows.filter((row) => row.status === "available" && !isTrailerVehicle(row));
   const models = new Set(open.map((row) => vehicleModel(row)).filter((key) => Boolean(key)));
-  const ids = new Set(open.map((row) => row.id));
+  const ids = new Set(open.flatMap((row) => [row.id, fleetModelKey(row)]));
   const unknown: string[] = [];
   for (const key of keys) {
     if (!key || key === "advise") continue;

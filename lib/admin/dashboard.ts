@@ -6,7 +6,7 @@ import { listedCorporatePartners } from "@/lib/admin/live-queries";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
-import { displayVehicleName, normalizeVehicleKey, vehicleModel } from "@/lib/fleet/vehicles";
+import { displayVehicleName, fleetModelKey, normalizeVehicleKey } from "@/lib/fleet/vehicles";
 
 const { quoteRequests: q, vehicles, corporateContacts: contacts, payments: pay, moneybirdInvoices: mb } = schema;
 
@@ -54,7 +54,7 @@ export const dashboardFigures = cache(async (): Promise<DashboardFigures> => {
   await connection();
   await requireAdmin();
   const [vehicleRows, todays, [partners], revenue, soon] = await Promise.all([
-    db.select({ id: vehicles.id, modelKey: vehicles.modelKey, status: vehicles.status }).from(vehicles),
+    db.select({ id: vehicles.id, modelKey: vehicles.modelKey, status: vehicles.status, comingSoon: vehicles.comingSoon }).from(vehicles),
     db
       .select({ pickupAt: q.pickupAt, returnAt: q.returnAt, status: q.status })
       .from(q)
@@ -179,6 +179,7 @@ export const fleetStatus = cache(async (): Promise<FleetRow[]> => {
         name: vehicles.name,
         modelKey: vehicles.modelKey,
         status: vehicles.status,
+        comingSoon: vehicles.comingSoon,
         batterySoC: vehicles.batterySoC,
         evRangeKm: vehicles.evRangeKm,
       })
@@ -204,7 +205,7 @@ export const fleetStatus = cache(async (): Promise<FleetRow[]> => {
     name: displayVehicleName(v.name),
     modelKey: v.modelKey,
     available: unitIsAvailable(v, soon),
-    nextAt: next.get(vehicleModel(v) ?? v.id) ?? null,
+    nextAt: next.get(fleetModelKey(v)) ?? null,
     batterySoC: v.batterySoC,
     rangeKm: v.evRangeKm ?? 0,
   }));

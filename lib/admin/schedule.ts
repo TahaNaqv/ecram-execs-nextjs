@@ -3,7 +3,7 @@ import { and, asc, inArray, or, sql } from "drizzle-orm";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { driverPairByVehicle } from "@/lib/admin/driver-board";
-import { carKey, heldKeys } from "@/lib/fleet/availability";
+import { heldKeys } from "@/lib/fleet/availability";
 import { TRAILER_KEY } from "@/lib/pricing/extras";
 
 /** The trailer's column on the day schedule (the admin is in English). */
@@ -12,7 +12,7 @@ import type { RoutedBooking } from "@/lib/fleet/route";
 import { blocksOf, overlaps, wallMinutes } from "@/lib/fleet/schedule";
 import { ROUTED_SERVICES } from "@/lib/fleet/trip";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
-import { vehicleByKey } from "@/lib/fleet/vehicles";
+import { fleetModelKey, vehicleByKey } from "@/lib/fleet/vehicles";
 import type { RequestStatus } from "@/lib/quotes/constants";
 
 const { vehicles: v, quoteRequests: q } = schema;
@@ -92,7 +92,7 @@ export async function daySchedule(date: string): Promise<DaySchedule> {
   const from = shiftDay(date, -2);
 
   const [cars, rows, pairs, soon] = await Promise.all([
-    db.select({ id: v.id, name: v.name, status: v.status, plate: v.licensePlate, modelKey: v.modelKey }).from(v).orderBy(asc(v.name)),
+    db.select({ id: v.id, name: v.name, status: v.status, plate: v.licensePlate, modelKey: v.modelKey, comingSoon: v.comingSoon }).from(v).orderBy(asc(v.name)),
     db
       .select({
         id: q.id,
@@ -136,11 +136,14 @@ export async function daySchedule(date: string): Promise<DaySchedule> {
   // does not have, then the bookings with no particular car
   const columns = new Map<string, DayColumn>();
   for (const car of cars) {
-    const key = carKey(car.id) ?? car.id;
+    // Bookings hold a model, not a unit: the units of one model (a duplicate too) share its column, available when any one is
+    const key = fleetModelKey(car);
     const label = [vehicleByKey(key)?.name ?? car.name, car.plate].filter(Boolean).join(" · ");
     // Coming-soon models are not counted as available even when the unit toggle is on.
     const state = unitIsAvailable(car, soon) ? "available" : car.status === "available" ? "unavailable" : car.status;
-    if (!columns.has(key)) columns.set(key, { key, name: label, state, blocks: [], driverLabel: pairs.get(car.id) ?? pairs.get(key) ?? null });
+    const have = columns.get(key);
+    if (!have) columns.set(key, { key, name: label, state, blocks: [], driverLabel: pairs.get(car.id) ?? pairs.get(key) ?? null });
+    else if (state === "available" && have.state !== "available") columns.set(key, { ...have, state });
   }
   const unassigned: DayColumn = { key: UNASSIGNED, name: "", state: null, blocks: [], driverLabel: null };
 

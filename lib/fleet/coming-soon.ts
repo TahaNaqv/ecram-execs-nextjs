@@ -3,7 +3,7 @@
  * A vehicle is coming soon when its row says so. The value is the optional quarter or window ("Q2 2027"); empty means no date yet.
  */
 
-import { isTrailerVehicle } from "./vehicles.ts";
+import { fleetModelKey, isTrailerVehicle } from "./vehicles.ts";
 
 export const TRAILER_SOON_KEY = "trailer";
 export const MAX_EXPECTED_LENGTH = 40;
@@ -79,23 +79,26 @@ export function fleetSoonModels(rows: SoonSourceRow[], soon: ComingSoon = {}): S
 
 type SoonStatusRow = SoonSourceRow & { status?: string | null };
 
-/** Coming-soon map derived from vehicle rows, keyed by row id. A model key is included only when no unit of that model is bookable. */
+/**
+ * Coming-soon map derived from vehicle rows, keyed by row id. A model key (fleetModelKey: a printed model, or the car a
+ * duplicate was copied from) is included only when no unit of that model is bookable, and then the first car's own id too:
+ * a bookable copy keeps its model on the booking form while the first car waits (20 Dec 2026).
+ */
 export function comingSoonFromRows(rows: SoonStatusRow[]): ComingSoon {
   const soon: ComingSoon = {};
   const bookableModels = new Set<string>();
   for (const row of rows) {
-    if (!row.id || isTrailerVehicle(row) || !row.comingSoon) {
-      if (row.id && !isTrailerVehicle(row) && (row.status == null || row.status === "available") && !row.comingSoon) {
-        bookableModels.add(row.modelKey?.trim() || row.id);
-      }
-      continue;
-    }
-    soon[row.id] = row.comingSoonExpected?.trim() ?? "";
+    if (!row.id || isTrailerVehicle(row) || row.comingSoon) continue;
+    if (row.status == null || row.status === "available") bookableModels.add(fleetModelKey(row));
   }
   for (const row of rows) {
-    if (!row.comingSoon || isTrailerVehicle(row)) continue;
-    const model = row.modelKey?.trim();
-    if (model && !bookableModels.has(model)) soon[model] = row.comingSoonExpected?.trim() ?? "";
+    if (!row.id || isTrailerVehicle(row) || !row.comingSoon) continue;
+    const expected = row.comingSoonExpected?.trim() ?? "";
+    const group = fleetModelKey(row);
+    if (!(row.id === group && bookableModels.has(group))) soon[row.id] = expected;
+    if (!bookableModels.has(group)) soon[group] = expected;
+    const raw = row.modelKey?.trim();
+    if (raw && raw !== group && !bookableModels.has(raw)) soon[raw] = expected;
   }
   return soon;
 }

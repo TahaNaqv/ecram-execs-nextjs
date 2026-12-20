@@ -11,7 +11,7 @@ import {
  * its own price before VAT and its own VAT rate: flowers carry the low rate (9%), the rest the high rate (21%).
  *
  * The luggage trailer (the client, 26 Nov 2026) comes first and is priced differently: by the hour, per ride like the cars,
- * at least `minHours` a ride, at a corporate or public rate that already includes 9% VAT. One trailer exists, so at most one
+ * at least `minHours` a ride, at a corporate or public rate before VAT, with 9% VAT added (the client, 20 Dec 2026). One trailer exists, so at most one
  * a booking, and only with a vehicle (a car, or "let us choose"). A booking with it also holds it (lib/fleet/held.ts).
  *
  * Read by the booking flow in the browser and by the server, which prices the add-ons again when a booking is sent: nothing
@@ -42,8 +42,8 @@ export type ExtraSpec = {
   options?: readonly string[];
   /** At most this many a booking (default MAX_PER_EXTRA). */
   max?: number;
-  /** Priced by the hour: the customer's hourly price including VAT, per segment, and the least hours billed per ride. */
-  hourly?: { gross: Record<Segment, number>; minHours: number };
+  /** Priced by the hour: the hourly price before VAT, per segment, and the least hours billed per ride. */
+  hourly?: { net: Record<Segment, number>; minHours: number };
 };
 /**
  * The luggage trailer's photos on the fleet page, cover first: the black Debon Roadster 255 from the client's six-photo
@@ -53,8 +53,8 @@ export type ExtraSpec = {
 export const TRAILER_GALLERY = [1, 2, 3, 4, 5, 6].map((n) => `/assets/fleet-trailer-studio-${n}.jpg`);
 
 export const EXTRAS: Record<ExtraKey, ExtraSpec> = {
-  // The client's rate card, 26 Nov 2026: €6.25 an hour corporate, €9 public, VAT included, at least 4 hours (€25 / €36)
-  trailer: { unit: 0, vatRate: 0.09, image: "/add-ons/trailer-debon-roadster-255-studio.jpg", max: 1, hourly: { gross: { corporate: 625, public: 900 }, minHours: 4 } },
+  // The client's rate card, 26 Nov 2026: €6.25 an hour corporate, €9 public, before 9% VAT (20 Dec 2026), at least 4 hours (€25 / €36 + VAT)
+  trailer: { unit: 0, vatRate: 0.09, image: "/add-ons/trailer-debon-roadster-255-studio.jpg", max: 1, hourly: { net: { corporate: 625, public: 900 }, minHours: 4 } },
   champagne: { unit: 7800, vatRate: 0.21, image: "/add-ons/champagne.webp" },
   chocolates: { unit: 4200, vatRate: 0.21, image: "/add-ons/chocolates.webp", options: CHOCOLATE_OPTIONS },
   flowers: { unit: 6600, vatRate: 0.09, image: "/add-ons/flowers.webp" },
@@ -62,7 +62,7 @@ export const EXTRAS: Record<ExtraKey, ExtraSpec> = {
 };
 
 /**
- * The trailer's hourly prices, VAT included, per segment: what the team saved on the admin Fleet page (the rate overrides
+ * The trailer's hourly prices before VAT, per segment: what the team saved on the admin Fleet page (the rate overrides
  * under TRAILER_RATE_KEY, its weekday rate; the trailer costs the same every day), else the client's rate card above. Its own
  * key, not "trailer": the old trailer vehicle row wrote car rates (before VAT) there.
  */
@@ -70,7 +70,7 @@ export const TRAILER_RATE_KEY = "trailer_addon";
 export function trailerHourlyRates(
   overrides?: Partial<Record<string, Partial<Record<Segment, Partial<Record<string, number>>>>>> | null,
 ): Record<Segment, number> {
-  const base = EXTRAS[TRAILER_KEY].hourly!.gross;
+  const base = EXTRAS[TRAILER_KEY].hourly!.net;
   const saved = overrides?.[TRAILER_RATE_KEY];
   const pick = (segment: Segment) => {
     const value = saved?.[segment]?.weekday;
@@ -86,7 +86,7 @@ export const MAX_PER_EXTRA = 5;
 export type ExtraPick = { key: ExtraKey; option?: string; count: number };
 /**
  * One add-on as priced: `unit` and `amount` before VAT, `vat` at the add-on's own rate. For the hourly trailer `hours` is
- * what was billed over all rides and `unit` the hourly price before VAT (amount / hours, rounded: amount is exact).
+ * what was billed over all rides and `unit` the hourly price before VAT (times the count).
  */
 export type ExtraLine = {
   key: ExtraKey | CloseProtectionTierKey;
@@ -149,11 +149,10 @@ export function priceExtras(
     if (hourly) {
       if (!ctx || ctx.legHours.length === 0) return [];
       const hours = hourlyExtraHours(hourly, ctx.legHours);
-      // The rate includes VAT, as the rides' customer prices do: the VAT is the part of the gross at this rate
-      const gross = (p.key === TRAILER_KEY && ctx.trailerRates ? ctx.trailerRates : hourly.gross)[ctx.segment] * hours * p.count;
-      const vat = Math.round((gross * vatRate) / (1 + vatRate));
-      const amount = gross - vat;
-      return [{ ...p, unit: Math.round(amount / hours), amount, vatRate, vat, hours }];
+      // The rate is before VAT (the client, 20 Dec 2026: 9% VAT added at the end, as on the 2027 rate card)
+      const net = (p.key === TRAILER_KEY && ctx.trailerRates ? ctx.trailerRates : hourly.net)[ctx.segment];
+      const amount = net * hours * p.count;
+      return [{ ...p, unit: net * p.count, amount, vatRate, vat: Math.round(amount * vatRate), hours }];
     }
     const amount = unit * p.count;
     return [{ ...p, unit, amount, vatRate, vat: Math.round(amount * vatRate) }];

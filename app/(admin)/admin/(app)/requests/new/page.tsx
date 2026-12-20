@@ -5,7 +5,7 @@ import { Suspense } from "react";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
-import { isTrailerVehicle } from "@/lib/fleet/vehicles";
+import { fleetModelKey, isTrailerVehicle } from "@/lib/fleet/vehicles";
 import { readRegisteredVehicles } from "@/lib/fleet/repository";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { bookingRules } from "@/lib/admin/booking-rules";
@@ -49,7 +49,7 @@ async function Form() {
   const byModel = new Map<string, { name: string; available: boolean }>();
   for (const v of dbVehicles ?? []) {
     if (isTrailerVehicle(v)) continue;
-    const key = v.modelKey?.trim() || v.id;
+    const key = fleetModelKey(v);
     const have = byModel.get(key);
     byModel.set(key, {
       name: have?.name || v.name,

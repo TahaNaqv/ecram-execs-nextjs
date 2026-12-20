@@ -3,7 +3,7 @@ import { and, inArray, ne, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { carKey, heldKeys } from "@/lib/fleet/held";
 import { comingSoonKeys } from "@/lib/fleet/catalog";
-import { fleetPicks, vehicleModel, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
+import { fleetModelKey, fleetPicks, VEHICLE_KEYS } from "@/lib/fleet/vehicles";
 import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { blocksOf, overlaps, wallText, windowBlocks, type Block, type Window } from "@/lib/fleet/schedule";
 
@@ -140,7 +140,7 @@ type SlotBooking = {
  */
 async function classCapacity(tx: Db, from: string, to: string): Promise<Map<string, number>> {
   const [rows, serviced, soon] = await Promise.all([
-    tx.select({ id: schema.vehicles.id, modelKey: schema.vehicles.modelKey, status: schema.vehicles.status }).from(schema.vehicles),
+    tx.select({ id: schema.vehicles.id, modelKey: schema.vehicles.modelKey, status: schema.vehicles.status, comingSoon: schema.vehicles.comingSoon }).from(schema.vehicles),
     tx
       .selectDistinct({ id: schema.vehicleServices.vehicleId })
       .from(schema.vehicleServices)
@@ -151,10 +151,11 @@ async function classCapacity(tx: Db, from: string, to: string): Promise<Map<stri
   const known = new Set<string>();
   const free = new Map<string, number>();
   for (const row of rows) {
-    const key = vehicleModel(row) ?? row.id;
+    const key = fleetModelKey(row);
     known.add(key);
-    // Registered units count when they are on, not coming soon and not in for service
-    if (soon.has(key) || row.status !== "available" || inService.has(row.id)) continue;
+    // Registered units count when they are on, not coming soon (the model, or this unit: a duplicate's first car may wait
+    // while its copy is bookable) and not in for service
+    if (soon.has(key) || row.comingSoon || row.status !== "available" || inService.has(row.id)) continue;
     free.set(key, (free.get(key) ?? 0) + 1);
   }
   // A printed model the site offers but with no register row yet counts as one unit (not when coming soon), so the

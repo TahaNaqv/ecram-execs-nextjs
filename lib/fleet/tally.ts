@@ -1,4 +1,4 @@
-import { vehicleModel } from "./vehicles.ts";
+import { fleetModelKey, vehicleModel } from "./vehicles.ts";
 
 /**
  * How many units of each registered model are on the fleet. Counted only from the vehicles table:
@@ -24,9 +24,8 @@ const isOn = (row: Row) => row.available ?? row.status === "available";
 export const tallyKey = (row: { id: string; modelKey?: string | null }) => {
   const model = vehicleModel(row);
   if (model) return model;
-  const modelKey = row.modelKey?.trim();
-  if (modelKey) return modelKey;
-  return `car:${row.id}`;
+  // A car of its own, with its duplicates (model_key = the first car's id): "car:<first car's id>"
+  return `car:${fleetModelKey(row)}`;
 };
 
 export function modelTally(rows: readonly Row[], comingSoonKeys: ReadonlySet<string> = new Set()): ModelTally[] {

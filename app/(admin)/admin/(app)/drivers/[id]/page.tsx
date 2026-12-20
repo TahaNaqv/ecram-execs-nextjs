@@ -7,6 +7,7 @@ import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { driverCompliance } from "@/lib/drivers/compliance";
 import { ownVehicleLabel } from "@/lib/drivers/dispatch";
+import { fleetModelKey } from "@/lib/fleet/vehicles";
 import { maySeePrivate, type DriverDocumentKind } from "@/lib/drivers/documents";
 import { amsterdamToday } from "@/lib/drivers/time";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
@@ -52,7 +53,7 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
   // What an agency driver can be authorised for: every registered passenger car, named as saved.
   const authorisable = cars
     .filter((car) => car.id !== "trailer" && car.modelKey !== "trailer")
-    .map((car) => ({ key: car.modelKey?.trim() || car.id, label: [car.name, car.plate].filter(Boolean).join(" · ") }))
+    .map((car) => ({ key: fleetModelKey(car), label: [car.name, car.plate].filter(Boolean).join(" · ") }))
     .filter((car, index, list) => list.findIndex((item) => item.key === car.key) === index);
 
   const { address, dateOfBirth, iban, ...rest } = row;

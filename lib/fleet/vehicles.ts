@@ -469,6 +469,21 @@ export function vehicleModel(row: { id: string; modelKey?: string | null }): Veh
   return normalizeVehicleKey(row.modelKey) ?? normalizeVehicleKey(row.id);
 }
 
+const UPCOMING_KEYS = new Set(UPCOMING.map((car) => car.key));
+
+/**
+ * The model a registered car counts under everywhere (booking form, capacity, rates, tally): its printed model, else the
+ * car it was duplicated from (Duplicate stores that car's id as model_key, the client 20 Dec 2026), else its own id. An
+ * upcoming model's key on a car of its own (the E-Class EQ) is not a group: the car keeps its own id, as before.
+ */
+export function fleetModelKey(row: { id: string; modelKey?: string | null }): string {
+  const printed = vehicleModel(row);
+  if (printed) return printed;
+  const own = row.modelKey?.trim();
+  if (own && !UPCOMING_KEYS.has(own) && !isTrailerKey(own)) return own;
+  return row.id;
+}
+
 /**
  * The keys the booking form must not offer, from the register: a car of its own when it is switched off, a model only when
  * none of its cars is available (several cars can share a model, 27 Nov 2026).
@@ -477,7 +492,7 @@ export function switchedOffKeys(rows: { id: string; modelKey?: string | null; st
   const available = new Set<string>();
   const off = new Set<string>();
   for (const row of rows) {
-    const key = vehicleModel(row) ?? row.id;
+    const key = fleetModelKey(row);
     if (row.status === "available") available.add(key);
     else off.add(key);
   }

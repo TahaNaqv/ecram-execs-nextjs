@@ -5,6 +5,7 @@ import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { PageBody, PageHeader } from "../../_components/ui";
 import { CorporateDirectoryHub } from "./corporate-directory";
 import { getAllVehicles, getCorporatePartners, listIntroducers } from "@/lib/admin/live-queries";
+import { fleetModelKey } from "@/lib/fleet/vehicles";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { admin } = await adminDictionary();
@@ -29,7 +30,9 @@ async function CorporateContent() {
       copy={admin.corporate.hub}
       statuses={admin.statuses}
       introducers={introducers}
-      fleet={vehicles.map((vehicle) => ({ key: vehicle.modelKey?.trim() || vehicle.id, name: vehicle.name }))}
+      fleet={vehicles
+        .map((vehicle) => ({ key: fleetModelKey(vehicle), name: vehicle.name }))
+        .filter((car, index, list) => list.findIndex((item) => item.key === car.key) === index)}
     />
   );
 }

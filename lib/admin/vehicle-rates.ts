@@ -4,7 +4,7 @@ import { isMissingColumnError } from "@/lib/db/vehicle-km-columns";
 import { appSettings, vehicles } from "@/lib/db/schema";
 import { eq, sql } from "drizzle-orm";
 import { FLEET_CACHE_TAG } from "@/lib/fleet/catalog";
-import { isTrailerKey, isTrailerVehicle, normalizeVehicleKey } from "@/lib/fleet/vehicles";
+import { fleetModelKey, isTrailerKey, isTrailerVehicle, normalizeVehicleKey } from "@/lib/fleet/vehicles";
 import { LOCALES } from "@/lib/i18n/config";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import {
@@ -159,7 +159,7 @@ export async function persistVehicleKmOverrides(
     for (const row of allVehicles) {
       const rowKey = isTrailerVehicle(row)
         ? "trailer"
-        : (normalizeVehicleKey(row.modelKey ?? row.id) ?? row.id);
+        : fleetModelKey(row);
       if (rowKey !== targetKey && row.id !== patch.key) continue;
       try {
         await db

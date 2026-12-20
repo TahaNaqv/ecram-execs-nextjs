@@ -3,7 +3,7 @@ import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { heldKeys } from "@/lib/fleet/held";
 import { blocksOf, overlaps, wallMinutes, wallText } from "@/lib/fleet/schedule";
-import { vehicleModel } from "@/lib/fleet/vehicles";
+import { fleetModelKey } from "@/lib/fleet/vehicles";
 import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { amsterdamToday, utcToAmsterdamParts } from "@/lib/drivers/time";
 import { dispatchBlock, type ComplianceVehicle, type DispatchBlock, type DispatchDriver } from "@/lib/drivers/compliance";
@@ -58,7 +58,7 @@ export async function ownVehiclesByDriver(driverIds: string[], tx: Tx | typeof d
 }
 
 /** A registered car's key for authorisation and the rules: its model, else its own id (a car of its own). */
-export const carRowKey = (row: { id: string; modelKey?: string | null }) => vehicleModel(row) ?? row.id;
+export const carRowKey = (row: { id: string; modelKey?: string | null }) => fleetModelKey(row);
 
 /**
  * The reference of a booking that wants the Debon trailer behind this car's model at some point of the link, or null.
@@ -67,7 +67,7 @@ export const carRowKey = (row: { id: string; modelKey?: string | null }) => vehi
  */
 export async function trailerBookingDuring(key: string, start: Date, end: Date, tx: Tx | typeof db = db): Promise<string | null> {
   const towRows = await tx.select({ id: v.id, modelKey: v.modelKey, canTowTrailer: v.canTowTrailer }).from(v);
-  const canTow = towRows.some((row) => row.canTowTrailer && (row.id === key || row.modelKey === key || vehicleModel(row) === key));
+  const canTow = towRows.some((row) => row.canTowTrailer && (row.id === key || row.modelKey === key || fleetModelKey(row) === key));
   if (!canTow) return null;
   const from = utcToAmsterdamParts(start);
   const to = utcToAmsterdamParts(end);
