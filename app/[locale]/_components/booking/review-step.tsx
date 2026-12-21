@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 /** Same route asked again (back to review, or a re-render) reuses the drive already measured. */
 const routeEstimates = new Map<string, { meters: number; seconds: number }>();
@@ -28,7 +28,7 @@ import { AddressField } from "./address-field";
 import { DateTimeField, type DateTimeCopy } from "@/components/date-time-field";
 import { GuestsPicker, guestsText, partyLine } from "./guests-picker";
 import { hourlyDurations } from "@/lib/quotes/constants";
-import { MAX_STOPS } from "@/lib/quotes/stops";
+import { MAX_STOPS, stopWaitOptions } from "@/lib/quotes/stops";
 import { MIN_HOURS, type Price, type RateOverrides } from "@/lib/pricing/rates";
 import { type CloseProtectionRateOverrides } from "@/lib/pricing/close-protection";
 import { formatReceiptLineLabel, receiptLineItems } from "@/lib/pricing/receipt-lines";
@@ -502,6 +502,7 @@ export function ReviewStep({
   minHours?: number;
 }) {
   const hourChoices = hourlyDurations(minHours);
+  const waitChoices = stopWaitOptions(waitingMinutes);
   const uid = useId();
   const portal = variant === "portal";
 
@@ -555,6 +556,8 @@ export function ReviewStep({
   const [draftBags, setDraftBags] = useState<number>(0);
   const [draftSmall, setDraftSmall] = useState<number>(0);
   const [draftStops, setDraftStops] = useState<Stop[]>([]);
+  const [waitOpen, setWaitOpen] = useState<number | null>(null);
+  const waitRef = useRef<HTMLDivElement>(null);
 
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [vehicleOrigin, setVehicleOrigin] = useState<Trip | null>(null);
@@ -620,6 +623,7 @@ export function ReviewStep({
     setDraftBags(Math.max(0, Number(trip.bags) || 0));
     setDraftSmall(Math.max(0, Number(trip.small) || 0));
     setDraftStops(trip.stops);
+    setWaitOpen(null);
     setEditingSection("ride");
   };
 
@@ -642,13 +646,14 @@ export function ReviewStep({
       to: draftMode === "hourly" ? trip.to : { ...draftTo, text: to },
       at: draftAt.trim(),
       hours: draftMode === "hourly" ? draftHours : trip.hours,
-      stops: draftMode === "oneway" ? draftStops.filter((stop) => stop.place.trim()) : [],
+      stops: draftMode === "oneway" ? draftStops.filter((stop) => stop.place.trim()).map((stop) => ({ place: stop.place.trim(), wait: stop.wait })) : [],
       pax: Math.max(1, draftPax),
       bags: Math.max(0, draftBags),
       small: Math.max(0, draftSmall),
       guestsSet: true,
     });
     setFormErrors({});
+    setWaitOpen(null);
     setEditingSection(null);
   };
 
@@ -727,6 +732,22 @@ export function ReviewStep({
     };
   }, [sentPayment?.guestKey, sentPayment, reference, referenceOk, paid, t.payLiveRetry]);
   const [mustAgree, setMustAgree] = useState(false);
+
+  useEffect(() => {
+    if (waitOpen === null) return;
+    const close = (event: PointerEvent) => {
+      if (!waitRef.current?.contains(event.target as Node)) setWaitOpen(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setWaitOpen(null);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [waitOpen]);
 
   const routed = trip.mode === "oneway" && trip.from.text.trim() && trip.to.text.trim();
   const stopsKey = trip.stops.map((s) => s.place.trim()).filter(Boolean).join("|");
@@ -814,6 +835,7 @@ export function ReviewStep({
     extras: trip.extras,
     hours: trip.hours,
     mode: trip.mode,
+    stops: trip.stops.map((stop) => `${stop.place.trim()}|${stop.wait}`),
     closeProtection: trip.closeProtection,
     closeProtectionTier: trip.closeProtectionTier,
   });
@@ -1210,27 +1232,73 @@ export function ReviewStep({
                   {draftMode === "oneway" && (
                     <div className="flex flex-col gap-2">
                       {draftStops.map((stop, index) => (
-                        <div key={index} className="flex flex-col gap-1 rounded-xl border border-solid border-ink-225 bg-white px-3.5 py-2.5">
-                          <span className="flex items-center justify-between gap-2 text-[12px] text-ink-600">
-                            {interpolate(t.stopLabel, { number: index + 1 })}
+                        <div key={index} className="flex min-w-0 flex-col gap-1 overflow-visible rounded-xl border border-solid border-ink-225 bg-white px-3.5 py-2.5">
+                          <span className="flex min-w-0 items-center justify-between gap-2 text-[12px] text-ink-600">
+                            <span className="min-w-0 truncate">{interpolate(t.stopLabel, { number: index + 1 })}</span>
                             <button
                               type="button"
-                              onClick={() => setDraftStops((current) => current.filter((_, j) => j !== index))}
-                              className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-ink-700"
+                              onClick={() => {
+                                setDraftStops((current) => current.filter((_, j) => j !== index));
+                                setWaitOpen(null);
+                              }}
+                              className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-ink-700"
                             >
                               {interpolate(t.removeStop, { number: index + 1 })}
                             </button>
                           </span>
-                          <AddressField
-                            id={`${uid}-stop-${index}`}
-                            value={{ text: stop.place, id: null, kind: null }}
-                            onChange={(place) => setDraftStops((current) => current.map((item, j) => (j === index ? { ...item, place: place.text } : item)))}
-                            placeholder={t.addressPlaceholder}
-                            locale={locale}
-                            copy={t}
-                            tone="light"
-                            excludePlaces={adjacentPlaceTexts({ ...trip, from: draftFrom, to: draftTo, stops: draftStops, mode: draftMode }, { kind: "stop", index })}
-                          />
+                          <span className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+                            <AddressField
+                              id={`${uid}-stop-${index}`}
+                              value={{ text: stop.place, id: null, kind: null }}
+                              onChange={(place) => setDraftStops((current) => current.map((item, j) => (j === index ? { ...item, place: place.text } : item)))}
+                              placeholder={t.addressPlaceholder}
+                              locale={locale}
+                              copy={t}
+                              tone="light"
+                              excludePlaces={adjacentPlaceTexts({ ...trip, from: draftFrom, to: draftTo, stops: draftStops, mode: draftMode }, { kind: "stop", index })}
+                            />
+                            <div ref={waitOpen === index ? waitRef : undefined} className="relative w-full sm:w-auto sm:shrink-0">
+                              <button
+                                type="button"
+                                aria-haspopup="listbox"
+                                aria-expanded={waitOpen === index}
+                                aria-controls={waitOpen === index ? `${uid}-wait-${index}` : undefined}
+                                aria-label={interpolate(t.stopWaitLabel, { number: index + 1 })}
+                                onClick={() => setWaitOpen((open) => (open === index ? null : index))}
+                                className="w-full cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] text-ink-700 outline-none sm:w-auto"
+                              >
+                                {stop.wait === 0 ? t.waitNone : interpolate(t.waitMinutes, { minutes: stop.wait })}
+                              </button>
+                              {waitOpen === index && (
+                                <ul
+                                  id={`${uid}-wait-${index}`}
+                                  role="listbox"
+                                  aria-label={interpolate(t.stopWaitLabel, { number: index + 1 })}
+                                  className="absolute top-full left-0 z-50 mt-1 box-border max-h-60 w-full min-w-0 max-w-[calc(100vw-2rem)] list-none overflow-y-auto rounded-xl border border-solid border-[#c5d4ff] bg-[#ffffff] p-1 text-[#10224f] shadow-lg [color-scheme:light] sm:left-auto sm:right-0 sm:w-auto sm:min-w-[148px]"
+                                >
+                                  {waitChoices.map((w) => {
+                                    const selected = stop.wait === w;
+                                    return (
+                                      <li key={w}>
+                                        <button
+                                          type="button"
+                                          role="option"
+                                          aria-selected={selected}
+                                          onClick={() => {
+                                            setDraftStops((current) => current.map((item, j) => (j === index ? { ...item, wait: w } : item)));
+                                            setWaitOpen(null);
+                                          }}
+                                          className={`m-0 w-full cursor-pointer rounded-lg border-0 px-3 py-2 text-left text-[13px] text-[#10224f] ${selected ? "bg-[#e8eeff] font-semibold" : "bg-[#ffffff] hover:bg-[#f4f7ff]"}`}
+                                        >
+                                          {w === 0 ? t.waitNone : interpolate(t.waitMinutes, { minutes: w })}
+                                        </button>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              )}
+                            </div>
+                          </span>
                         </div>
                       ))}
                       {draftStops.length < MAX_STOPS && (
