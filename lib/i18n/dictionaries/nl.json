@@ -1269,6 +1269,7 @@
       "extrasTrailer": "Aanhanger",
       "chipCp": "Persoonsbeveiliging",
       "chipTrailer": "Aanhanger",
+      "chipNone": "Geen",
       "extraShort": {
         "champagne": "Champagne",
         "chocolates": "Chocolade",

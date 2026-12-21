@@ -93,15 +93,23 @@ export default function RequestsPage({ searchParams }: PageProps<"/admin/request
 
 /**
  * What the booking needs besides the car, at a glance (the client, 28 Nov 2026: "I have to go into each booking and scroll
- * down"): close protection first and in red, then the trailer, then each in-car add-on. Null when there is nothing.
+ * down"): close protection first and in red, then the trailer, then each in-car add-on. A muted None pill when there is nothing.
  */
-function ExtrasChips({ request, labels }: { request: QuoteRequest; labels: { cp: string; trailer: string; short: Record<string, string> } }) {
+function ExtrasChips({ request, labels }: { request: QuoteRequest; labels: { cp: string; trailer: string; none: string; short: Record<string, string> } }) {
   const picks = cleanExtras(request.extras);
   const trailer = picks.some((p) => p.key === TRAILER_KEY);
   const inCar = picks.filter((p) => p.key !== TRAILER_KEY);
   const hasCp = requestHasCloseProtection(request);
-  if (!hasCp && !trailer && inCar.length === 0) return null;
   const chip = "inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset";
+  if (!hasCp && !trailer && inCar.length === 0) {
+    return (
+      <span className="mt-1.5 flex flex-wrap gap-1 xl:mt-0">
+        <span className="inline-flex items-center whitespace-nowrap rounded-full border border-neutral-200 bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-500">
+          {labels.none}
+        </span>
+      </span>
+    );
+  }
   return (
     <span className="mt-1.5 flex flex-wrap gap-1 xl:mt-0">
       {hasCp ? <span className={`${chip} bg-red-50 text-red-800 ring-red-200`}>{labels.cp}</span> : null}
@@ -349,7 +357,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
     { key: "cp", label: t.requests.extrasCp },
     { key: "trailer", label: t.requests.extrasTrailer },
   ];
-  const chips = (r: QuoteRequest) => <ExtrasChips request={r} labels={{ cp: t.requests.chipCp, trailer: t.requests.chipTrailer, short: t.requests.extraShort }} />;
+  const chips = (r: QuoteRequest) => <ExtrasChips request={r} labels={{ cp: t.requests.chipCp, trailer: t.requests.chipTrailer, none: t.requests.chipNone, short: t.requests.extraShort }} />;
   const from = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
   const to = Math.min(total, page * PAGE_SIZE);
 
@@ -637,7 +645,7 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
                           audience={isCorporateBooking(r) ? t.requests.segmentBusiness : t.requests.segmentPublic}
                         />
                       </td>
-                      <td className="max-w-48 px-3 py-3.5">{chips(r) ?? <span className="text-zinc-300">—</span>}</td>
+                      <td className="max-w-48 px-3 py-3.5">{chips(r)}</td>
                       <td className="whitespace-nowrap px-3 py-3.5 text-right tabular-nums text-zinc-900">
                         {amounts.get(r.id) ?? <span className="text-zinc-300">—</span>}
                       </td>

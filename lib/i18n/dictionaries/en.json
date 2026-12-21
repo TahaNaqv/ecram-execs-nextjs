@@ -1265,6 +1265,7 @@
       "extrasTrailer": "Trailer",
       "chipCp": "Close protection",
       "chipTrailer": "Trailer",
+      "chipNone": "None",
       "extraShort": {
         "champagne": "Champagne",
         "chocolates": "Chocolates",

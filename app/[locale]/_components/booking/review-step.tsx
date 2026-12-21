@@ -979,7 +979,9 @@ export function ReviewStep({
   );
 
   const inputClass =
-    "w-full rounded-lg border border-solid border-ink-225 bg-white px-3 py-1.5 text-[13px] text-ink-950 focus:border-ink-950 focus:outline-none";
+    "box-border h-9 w-full max-w-full rounded-lg border border-solid border-ink-225 bg-white px-3 py-1.5 text-[13px] text-ink-950 focus:border-ink-950 focus:outline-none";
+  const areaClass =
+    "box-border w-full max-w-full rounded-lg border border-solid border-ink-225 bg-white px-3 py-1.5 text-[13px] text-ink-950 focus:border-ink-950 focus:outline-none";
 
   return (
     <section aria-labelledby="booking-review" className="scroll-mt-6">
@@ -999,7 +1001,7 @@ export function ReviewStep({
             </div>
             <div className="flex min-h-0 flex-1 flex-col">
               {editingSection === "contact" ? (
-                <div className="flex flex-col gap-3 text-[13px]">
+                <div className="flex min-w-0 flex-col gap-3 text-[13px]">
                   {!(portal && booker) && (
                     <>
                       <label className="flex flex-col gap-1">
@@ -1044,7 +1046,7 @@ export function ReviewStep({
                       <option value="private">{t.purposePrivate}</option>
                     </select>
                   </label>
-                  <label className="flex flex-col gap-1">
+                  <label className="flex min-w-0 flex-col gap-1">
                     <span className="text-[12px] text-ink-500">{t.reviewPassenger}</span>
                     <select value={draftWho} onChange={(e) => setDraftWho(e.target.value as DetailsEntry["who"])} className={inputClass}>
                       <option value="me">{t.reviewSameAsBooker}</option>
@@ -1052,8 +1054,8 @@ export function ReviewStep({
                     </select>
                   </label>
                   {draftWho === "other" && (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <label className="flex flex-col gap-1">
+                    <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+                      <label className="flex min-w-0 flex-col gap-1">
                         <span className="text-[12px] text-ink-500">{t.passengerName}</span>
                         <input
                           type="text"
@@ -1063,7 +1065,7 @@ export function ReviewStep({
                         />
                         {formErrors.passenger && <span className="text-[12px] text-error">{formErrors.passenger}</span>}
                       </label>
-                      <label className="flex flex-col gap-1">
+                      <label className="flex min-w-0 flex-col gap-1">
                         <span className="text-[12px] text-ink-500">{t.mobile}</span>
                         <input
                           type="tel"
@@ -1074,13 +1076,13 @@ export function ReviewStep({
                       </label>
                     </div>
                   )}
-                  <label className="flex flex-col gap-1">
+                  <label className="flex min-w-0 flex-col gap-1">
                     <span className="text-[12px] text-ink-500">{t.notes}</span>
                     <textarea
                       rows={2}
                       value={draftNotes}
                       onChange={(e) => setDraftNotes(e.target.value)}
-                      className={`${inputClass} resize-y`}
+                      className={`${areaClass} resize-y`}
                     />
                   </label>
                 </div>
