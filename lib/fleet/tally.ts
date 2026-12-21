@@ -32,9 +32,12 @@ export function modelTally(rows: readonly Row[], comingSoonKeys: ReadonlySet<str
   const tally = new Map<string, ModelTally>();
   for (const row of rows) {
     const key = tallyKey(row);
+    const canonical = fleetModelKey(row);
     const entry = tally.get(key) ?? { key, name: row.name, units: 0, active: 0 };
+    // The first car of a shared model names the group, even when a duplicate is counted first.
+    if (row.id === canonical) entry.name = row.name;
     entry.units += 1;
-    const soon = comingSoonKeys.has(key) || comingSoonKeys.has(row.id);
+    const soon = comingSoonKeys.has(key) || comingSoonKeys.has(canonical) || comingSoonKeys.has(row.id);
     if (isOn(row) && !soon) entry.active += 1;
     tally.set(key, entry);
   }

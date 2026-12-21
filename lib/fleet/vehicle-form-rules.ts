@@ -41,23 +41,40 @@ function kmRate(raw: string) {
   return Number.isFinite(value) && value > 0 && value <= 10000;
 }
 
-/** Compulsory vehicle-form fields. Coming-soon quarter stays optional and is edited on its own card. */
-export function vehicleFormMissing(values: VehicleFormValues): VehicleFormField[] {
+function weekendZero(raw: string) {
+  const value = raw.trim().replace(",", ".");
+  return value === "0" || value === "0.0" || value === "0.00";
+}
+
+function rateOk(field: (typeof RATE_FIELDS)[number], raw: string) {
+  const weekend = field.endsWith("Saturday") || field.endsWith("Sunday");
+  return (weekend && weekendZero(raw)) || positiveEuros(raw);
+}
+
+/** Compulsory vehicle-form fields. Coming-soon quarter stays optional and is edited on its own card.
+ * An existing car may keep a blank legacy field; a filled field still has to be valid. */
+export function vehicleFormMissing(values: VehicleFormValues, opts?: { allowBlank?: boolean; requirePhoto?: boolean }): VehicleFormField[] {
   const missing: VehicleFormField[] = [];
+  const allowBlank = Boolean(opts?.allowBlank);
   if (!values.name.trim()) missing.push("name");
-  if (!positiveInt(values.seats, 1, 16)) missing.push("seats");
-  if (!positiveInt(values.luggage, 0, 30)) missing.push("luggage");
+  if (values.seats.trim() ? !positiveInt(values.seats, 1, 16) : !allowBlank) missing.push("seats");
+  if (values.luggage.trim() ? !positiveInt(values.luggage, 0, 30) : !allowBlank) missing.push("luggage");
   for (const field of RATE_FIELDS) {
-    const weekend = field.endsWith("Saturday") || field.endsWith("Sunday");
-    const raw = values[field].trim().replace(",", ".");
-    const zero = weekend && (raw === "0" || raw === "0.0" || raw === "0.00");
-    if (!zero && !positiveEuros(values[field])) missing.push(field);
+    const raw = values[field];
+    if (raw.trim() ? !rateOk(field, raw) : !allowBlank) missing.push(field);
   }
   const kmNotApplicable = values.includedKmPerHour.trim() === "—";
-  if (!kmNotApplicable && !positiveInt(values.includedKmPerHour, 0, 10000)) missing.push("includedKmPerHour");
-  if (!kmNotApplicable && !kmRate(values.corporateRatePerKm)) missing.push("corporateRatePerKm");
-  if (!kmNotApplicable && !kmRate(values.publicRatePerKm)) missing.push("publicRatePerKm");
-  if (values.photoCount < 1) missing.push("photoCount");
+  if (!kmNotApplicable && (values.includedKmPerHour.trim() ? !positiveInt(values.includedKmPerHour, 0, 10000) : !allowBlank)) {
+    missing.push("includedKmPerHour");
+  }
+  if (!kmNotApplicable && (values.corporateRatePerKm.trim() ? !kmRate(values.corporateRatePerKm) : !allowBlank)) {
+    missing.push("corporateRatePerKm");
+  }
+  if (!kmNotApplicable && (values.publicRatePerKm.trim() ? !kmRate(values.publicRatePerKm) : !allowBlank)) {
+    missing.push("publicRatePerKm");
+  }
+  const requirePhoto = opts?.requirePhoto ?? !allowBlank;
+  if (requirePhoto && values.photoCount < 1) missing.push("photoCount");
   return missing;
 }
 

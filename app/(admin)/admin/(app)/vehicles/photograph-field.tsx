@@ -111,24 +111,7 @@ export function PhotographField({
   const [photoNotice, setPhotoNotice] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
-  const existingKey = existing.join("\u0000");
-  const savedKey = useRef<string | null>(null);
-  const photosRef = useRef<PhotoItem[]>([]);
-
-  useEffect(() => {
-    const urls = existingKey === "" ? [] : existingKey.split("\u0000");
-    const first = savedKey.current === null;
-    if (savedKey.current === existingKey) return;
-    savedKey.current = existingKey;
-    setPhotos((prev) => {
-      if (!first) prev.forEach(revokePhoto);
-      return photosFromExisting(urls);
-    });
-    if (!first) {
-      setBrokenUrls(new Set());
-      setPhotoNotice(null);
-    }
-  }, [existingKey]);
+  const photosRef = useRef<PhotoItem[]>(photos);
 
   useEffect(() => {
     photosRef.current = photos;
@@ -150,16 +133,10 @@ export function PhotographField({
     if (!input || !replacements) return;
     const fresh = new DataTransfer();
     const replaced = new DataTransfer();
-    let newIndex = 0;
     for (const item of photos) {
-      if (item.kind === "new") {
-        fresh.items.add(item.file);
-        newIndex += 1;
-      } else if (item.replacementFile) {
-        replaced.items.add(item.replacementFile);
-      }
+      if (item.kind === "new") fresh.items.add(item.file);
+      else if (item.replacementFile) replaced.items.add(item.replacementFile);
     }
-    void newIndex;
     ignoreInputChange.current = true;
     input.files = fresh.files;
     replacements.files = replaced.files;
@@ -189,29 +166,45 @@ export function PhotographField({
       valid.push(file);
     }
 
-    const capped = valid.slice(0, Math.max(0, slotsAvailable));
-    if (valid.length > capped.length) notices.push(`Maximum of ${MAX_PHOTOS} photographs allowed per vehicle.`);
+    const room = Math.max(0, slotsAvailable);
+    const capped = valid.slice(0, room);
+    if (valid.length > capped.length) {
+      notices.push(
+        room === 0
+          ? `Maximum of ${MAX_PHOTOS} photographs allowed. Remove one first to add another.`
+          : `Only ${room} photograph slot${room === 1 ? "" : "s"} left. The extra file${valid.length - capped.length === 1 ? " was" : "s were"} not added.`,
+      );
+    }
     setPhotoNotice(notices.length > 0 ? notices.join(" ") : null);
     return capped;
   };
 
   const addMultipleFiles = async (list: FileList | File[] | null) => {
-    const slotsLeft = MAX_PHOTOS - photos.length;
+    const slotsLeft = MAX_PHOTOS - photosRef.current.length;
     if (slotsLeft <= 0) {
       setPhotoNotice(`Maximum of ${MAX_PHOTOS} photographs allowed. Remove one first to add another.`);
       return;
     }
     const accepted = await validateAndFilterFiles(list, slotsLeft);
     if (accepted.length === 0) return;
-    setPhotos((prev) => [
-      ...prev,
-      ...accepted.map((file, idx) => ({
-        id: `new:${Date.now()}-${idx}-${file.name}`,
-        kind: "new" as const,
-        file,
-        previewUrl: URL.createObjectURL(file),
-      })),
-    ]);
+    setPhotos((prev) => {
+      const room = Math.max(0, MAX_PHOTOS - prev.length);
+      const nextFiles = accepted.slice(0, room);
+      if (nextFiles.length === 0) return prev;
+      return [
+        ...prev,
+        ...nextFiles.map((file, idx) => ({
+          id: `new:${prev.length + idx}:${file.name}:${file.size}:${file.lastModified}`,
+          kind: "new" as const,
+          file,
+          previewUrl: URL.createObjectURL(file),
+        })),
+      ];
+    });
+  };
+
+  const openPicker = () => {
+    inputRef.current?.click();
   };
 
   const handleReplaceFile = async (fileList: FileList | File[] | null) => {
@@ -222,7 +215,11 @@ export function PhotographField({
     if (!replacement) return;
     setPhotos((prev) =>
       prev.map((item) => {
-        if (item.id !== id || item.kind !== "existing") return item;
+        if (item.id !== id) return item;
+        if (item.kind === "new") {
+          URL.revokeObjectURL(item.previewUrl);
+          return { ...item, file: replacement, previewUrl: URL.createObjectURL(replacement) };
+        }
         if (item.replacementPreview) URL.revokeObjectURL(item.replacementPreview);
         return { ...item, replacementFile: replacement, replacementPreview: URL.createObjectURL(replacement) };
       }),
@@ -243,6 +240,7 @@ export function PhotographField({
   };
 
   let newIndex = 0;
+  const slots = Array.from({ length: MAX_PHOTOS }, (_, index) => photos[index] ?? null);
 
   return (
     <div className="min-w-0">
@@ -275,6 +273,34 @@ export function PhotographField({
         return <input key={`order-${item.id}`} type="hidden" name="galleryOrder" value={token} />;
       })}
 
+      <input
+        ref={inputRef}
+        id="vehicle-images"
+        name="images"
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        multiple
+        className="sr-only"
+        onChange={(event) => {
+          const picked = Array.from(event.target.files ?? []);
+          event.currentTarget.value = "";
+          if (ignoreInputChange.current) return;
+          void addMultipleFiles(picked);
+        }}
+      />
+      <input ref={replacementInputRef} name="replacements" type="file" multiple className="sr-only" tabIndex={-1} aria-hidden="true" />
+      <input
+        ref={replaceInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        className="sr-only"
+        onChange={(event) => {
+          const picked = Array.from(event.target.files ?? []);
+          event.currentTarget.value = "";
+          void handleReplaceFile(picked);
+        }}
+      />
+
       <div
         onDragOver={(event) => {
           event.preventDefault();
@@ -288,55 +314,131 @@ export function PhotographField({
           if (fromId) return;
           void addMultipleFiles(event.dataTransfer.files);
         }}
-        className={`rounded-xl border border-dashed px-4 py-4 transition ${
+        className={`grid grid-cols-2 gap-2 rounded-xl border border-dashed p-2 transition sm:grid-cols-4 ${
           over ? "border-zinc-950 bg-zinc-100" : "border-zinc-300 bg-zinc-50"
         }`}
       >
-        <input
-          ref={inputRef}
-          id="vehicle-images"
-          name="images"
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          multiple
-          className="sr-only"
-          onChange={(event) => {
-            const picked = Array.from(event.target.files ?? []);
-            event.currentTarget.value = "";
-            if (ignoreInputChange.current) return;
-            void addMultipleFiles(picked);
-          }}
-        />
-        <input ref={replacementInputRef} name="replacements" type="file" multiple className="sr-only" tabIndex={-1} aria-hidden="true" />
-        <input
-          ref={replaceInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          className="sr-only"
-          onChange={(event) => {
-            const picked = Array.from(event.target.files ?? []);
-            event.currentTarget.value = "";
-            void handleReplaceFile(picked);
-          }}
-        />
+        {slots.map((item, index) => {
+          if (!item) {
+            return (
+              <button
+                key={`empty-${index}`}
+                type="button"
+                aria-label={`${choose} (${index + 1}/${MAX_PHOTOS})`}
+                onClick={() => openPicker()}
+                className="grid aspect-[4/3] cursor-pointer place-items-center rounded-xl border border-dashed border-zinc-300 bg-white text-2xl font-light text-zinc-400 hover:border-zinc-500 hover:text-zinc-700"
+              >
+                +
+              </button>
+            );
+          }
+          const activeSrc = item.kind === "new" ? item.previewUrl : (item.replacementPreview ?? stableMediaUrl(item.url));
+          const isBroken = item.kind === "existing" && !item.replacementPreview && brokenUrls.has(item.url);
+          return (
+            <div
+              key={item.id}
+              draggable
+              onDragStart={(event) => {
+                event.dataTransfer.setData(DRAG_TYPE, item.id);
+                event.dataTransfer.effectAllowed = "move";
+                setDragId(item.id);
+              }}
+              onDragEnd={() => setDragId(null)}
+              onDragOver={(event) => {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const fromId = event.dataTransfer.getData(DRAG_TYPE) || dragId;
+                if (!fromId || fromId === item.id) return;
+                setPhotos((prev) => {
+                  const from = prev.findIndex((photo) => photo.id === fromId);
+                  return moveItem(prev, from, index);
+                });
+                setDragId(null);
+              }}
+              className="relative aspect-[4/3] overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100"
+            >
+              {isBroken ? (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-1.5 text-center text-[10px] font-medium text-zinc-500">
+                  <span>Missing photo</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplacingId(item.id);
+                      replaceInputRef.current?.click();
+                    }}
+                    className="cursor-pointer rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-zinc-700"
+                  >
+                    Replace
+                  </button>
+                </div>
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={activeSrc}
+                  alt=""
+                  loading="eager"
+                  decoding="async"
+                  className="h-full w-full object-cover"
+                  onError={() => {
+                    if (item.kind === "existing") setBrokenUrls((prev) => new Set(prev).add(item.url));
+                  }}
+                />
+              )}
 
-        <button type="button" onClick={() => inputRef.current?.click()} className="flex w-full cursor-pointer items-center gap-3 text-left">
-          <span className="grid size-10 shrink-0 place-items-center rounded-full bg-white text-zinc-700 shadow-sm ring-1 ring-zinc-200">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-              <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z" />
-              <circle cx="12" cy="13" r="3" />
-            </svg>
-          </span>
-          <span className="min-w-0">
-            <span className="block text-sm font-semibold text-zinc-950">{choose}</span>
-            <span className="mt-0.5 block truncate text-[12px] leading-5 text-zinc-500">
-              {photos.some((item) => item.kind === "new")
-                ? `${photos.filter((item) => item.kind === "new").length} new file${photos.filter((item) => item.kind === "new").length > 1 ? "s" : ""} ready`
-                : drop}
-            </span>
-          </span>
-        </button>
+              {index === 0 ? (
+                <span className="absolute top-1 left-1 rounded bg-zinc-950/80 px-1.5 py-0.5 text-[9px] font-semibold text-white">Cover</span>
+              ) : null}
+
+              <div className="absolute inset-x-1 top-6 flex items-center justify-between gap-1">
+                <button
+                  type="button"
+                  aria-label="Move photograph left"
+                  disabled={index === 0}
+                  onClick={() => shift(index, -1)}
+                  className="grid size-5 cursor-pointer place-items-center rounded bg-zinc-950/80 text-[11px] font-semibold text-white disabled:cursor-default disabled:opacity-40"
+                >
+                  ←
+                </button>
+                <button
+                  type="button"
+                  aria-label="Move photograph right"
+                  disabled={index === photos.length - 1}
+                  onClick={() => shift(index, 1)}
+                  className="grid size-5 cursor-pointer place-items-center rounded bg-zinc-950/80 text-[11px] font-semibold text-white disabled:cursor-default disabled:opacity-40"
+                >
+                  →
+                </button>
+              </div>
+
+              <div className="absolute inset-x-1 bottom-1 flex items-center justify-between gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplacingId(item.id);
+                    replaceInputRef.current?.click();
+                  }}
+                  className="cursor-pointer rounded-md bg-zinc-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-zinc-950"
+                >
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  aria-label="Remove photograph"
+                  onClick={() => removeAt(item.id)}
+                  className="grid size-5 cursor-pointer place-items-center rounded-full bg-zinc-950/80 text-white hover:bg-zinc-950"
+                >
+                  <XIcon size={12} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
       </div>
+      <p className="m-0 mt-2 text-[12px] leading-5 text-zinc-500">{drop}</p>
 
       <p className="m-0 mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-5 text-emerald-800">
         {spec.includes(":") ? (
@@ -359,125 +461,6 @@ export function PhotographField({
           {error}
         </p>
       ) : null}
-
-      {photos.length > 0 && (
-        <div className="mt-3 flex gap-2.5 overflow-x-auto pb-1">
-          {photos.map((item, index) => {
-            const activeSrc = item.kind === "new" ? item.previewUrl : (item.replacementPreview ?? stableMediaUrl(item.url));
-            const isBroken = item.kind === "existing" && !item.replacementPreview && brokenUrls.has(item.url);
-            return (
-              <div
-                key={item.id}
-                draggable
-                onDragStart={(event) => {
-                  event.dataTransfer.setData(DRAG_TYPE, item.id);
-                  event.dataTransfer.effectAllowed = "move";
-                  setDragId(item.id);
-                }}
-                onDragEnd={() => setDragId(null)}
-                onDragOver={(event) => {
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const fromId = event.dataTransfer.getData(DRAG_TYPE) || dragId;
-                  if (!fromId || fromId === item.id) return;
-                  setPhotos((prev) => {
-                    const from = prev.findIndex((photo) => photo.id === fromId);
-                    return moveItem(prev, from, index);
-                  });
-                  setDragId(null);
-                }}
-                className={`group relative h-20 w-28 shrink-0 overflow-hidden rounded-xl border bg-zinc-100 ${
-                  item.kind === "new" ? "border-emerald-300" : "border-zinc-200"
-                }`}
-              >
-                {isBroken ? (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-1.5 text-center text-[10px] font-medium text-zinc-500">
-                    <span>Missing photo</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReplacingId(item.id);
-                        replaceInputRef.current?.click();
-                      }}
-                      className="cursor-pointer rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-zinc-700"
-                    >
-                      Replace
-                    </button>
-                  </div>
-                ) : (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={activeSrc}
-                    alt=""
-                    loading="eager"
-                    decoding="async"
-                    className="h-full w-full object-cover"
-                    onError={() => {
-                      if (item.kind === "existing") setBrokenUrls((prev) => new Set(prev).add(item.url));
-                    }}
-                  />
-                )}
-
-                {index === 0 ? (
-                  <span className="absolute top-1 left-1 rounded bg-zinc-950/80 px-1.5 py-0.5 text-[9px] font-semibold text-white">Cover</span>
-                ) : item.kind === "new" ? (
-                  <span className="absolute top-1 left-1 rounded bg-emerald-700/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">New</span>
-                ) : null}
-
-                <div className="absolute inset-x-1 top-6 flex items-center justify-between gap-1">
-                  <button
-                    type="button"
-                    aria-label="Move photograph left"
-                    disabled={index === 0}
-                    onClick={() => shift(index, -1)}
-                    className="grid size-5 cursor-pointer place-items-center rounded bg-zinc-950/80 text-[11px] font-semibold text-white disabled:cursor-default disabled:opacity-40"
-                  >
-                    ←
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Move photograph right"
-                    disabled={index === photos.length - 1}
-                    onClick={() => shift(index, 1)}
-                    className="grid size-5 cursor-pointer place-items-center rounded bg-zinc-950/80 text-[11px] font-semibold text-white disabled:cursor-default disabled:opacity-40"
-                  >
-                    →
-                  </button>
-                </div>
-
-                <div className="absolute inset-x-1 bottom-1 flex items-center justify-between gap-1">
-                  {item.kind === "existing" ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReplacingId(item.id);
-                        replaceInputRef.current?.click();
-                      }}
-                      className="cursor-pointer rounded-md bg-zinc-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-2xs hover:bg-zinc-950"
-                    >
-                      Replace
-                    </button>
-                  ) : (
-                    <span />
-                  )}
-                  <button
-                    type="button"
-                    aria-label="Remove photograph"
-                    onClick={() => removeAt(item.id)}
-                    className="grid size-5 cursor-pointer place-items-center rounded-full bg-rose-600 text-white shadow-xs hover:bg-rose-500"
-                  >
-                    <XIcon size={12} />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 }

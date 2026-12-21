@@ -695,6 +695,7 @@ export function ReviewStep({
   };
 
   const [agreed, setAgreed] = useState(false);
+  const [agreedFor, setAgreedFor] = useState<string | null>(null);
   const [payStatus, setPayStatus] = useState("open");
   const [payError, setPayError] = useState<string | null>(null);
   const paid = payStatus === "paid";
@@ -806,6 +807,21 @@ export function ReviewStep({
     vehicles,
     closeProtectionRates,
   );
+  const agreementKey = JSON.stringify({
+    total: price?.total ?? null,
+    vehicle: trip.vehicle,
+    cars: trip.cars,
+    extras: trip.extras,
+    hours: trip.hours,
+    mode: trip.mode,
+    closeProtection: trip.closeProtection,
+    closeProtectionTier: trip.closeProtectionTier,
+  });
+  if (agreedFor !== agreementKey) {
+    setAgreedFor(agreementKey);
+    setAgreed(false);
+    setMustAgree(false);
+  }
   const timing = payOnline && price && price.total > 0 ? launchSchedule(trip.at, amsterdamDay(), price.total, price) : null;
   const payPlan = timing?.plan ?? null;
   const payLead = leadNotice(trip.at, amsterdamDay());

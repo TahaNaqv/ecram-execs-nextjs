@@ -21,7 +21,7 @@ WHERE settings.key = 'coming_soon'
   );--> statement-breakpoint
 
 UPDATE "vehicles"
-SET "can_tow_trailer" = true, "updated_at" = now()
+SET "can_tow_trailer" = false, "updated_at" = now()
 WHERE "model_key" = 'audi' OR "id" = 'audi';--> statement-breakpoint
 
 CREATE TABLE IF NOT EXISTS "addons" (

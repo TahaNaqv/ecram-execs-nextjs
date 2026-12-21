@@ -2,7 +2,7 @@ import "server-only";
 import { and, asc, count, desc, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { cache } from "react";
 import { bookingEuros } from "@/lib/admin/queries";
-import { bookingTotalEuros, defaultExtraKmRate, defaultKmPerHour, RATE_OVERRIDES_KEY, type RateOverrides } from "@/lib/pricing/rates";
+import { bookingTotalEuros, defaultExtraKmRate, defaultKmPerHour, extraKmRate, hourlyRate, kmPerHour, RATE_OVERRIDES_KEY, type RateOverrides } from "@/lib/pricing/rates";
 import { requireAdmin } from "@/lib/auth/session";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
 import { readRegisteredVehicles } from "@/lib/fleet/repository";
@@ -305,15 +305,15 @@ export const getAllVehicles = cache(async (): Promise<VehicleRow[]> => {
       amenities: row.amenities ?? [],
       apkExpiry: asCalendarDate(row.apkExpiry),
       insuranceExpiry: asCalendarDate(row.insuranceExpiry),
-      rateWeekday: row.rateWeekday ?? pubOv?.weekday ?? null,
-      rateSaturday: row.rateSaturday ?? pubOv?.saturday ?? null,
-      rateSunday: row.rateSunday ?? pubOv?.sunday ?? null,
-      corpRateWeekday: corpOv?.weekday ?? null,
-      corpRateSaturday: corpOv?.saturday ?? null,
-      corpRateSunday: corpOv?.sunday ?? null,
-      includedKmPerHour: trailer ? null : (row.includedKmPerHour ?? kmOv?.includedKmPerHour ?? null),
-      corporateRatePerKm: row.corporateRatePerKm ?? kmOv?.corporateRatePerKm ?? null,
-      publicRatePerKm: row.publicRatePerKm ?? kmOv?.publicRatePerKm ?? null,
+      rateWeekday: row.rateWeekday ?? pubOv?.weekday ?? hourlyRate(ovKey, "public", "weekday", overrides),
+      rateSaturday: row.rateSaturday ?? pubOv?.saturday ?? hourlyRate(ovKey, "public", "saturday", overrides),
+      rateSunday: row.rateSunday ?? pubOv?.sunday ?? hourlyRate(ovKey, "public", "sunday", overrides),
+      corpRateWeekday: corpOv?.weekday ?? hourlyRate(ovKey, "corporate", "weekday", overrides),
+      corpRateSaturday: corpOv?.saturday ?? hourlyRate(ovKey, "corporate", "saturday", overrides),
+      corpRateSunday: corpOv?.sunday ?? hourlyRate(ovKey, "corporate", "sunday", overrides),
+      includedKmPerHour: trailer ? null : (row.includedKmPerHour ?? kmOv?.includedKmPerHour ?? kmPerHour(ovKey, overrides)),
+      corporateRatePerKm: row.corporateRatePerKm ?? kmOv?.corporateRatePerKm ?? (trailer ? null : extraKmRate("corporate", ovKey, overrides)),
+      publicRatePerKm: row.publicRatePerKm ?? kmOv?.publicRatePerKm ?? (trailer ? null : extraKmRate("public", ovKey, overrides)),
     };
   });
 });

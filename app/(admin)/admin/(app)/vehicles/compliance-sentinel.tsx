@@ -15,7 +15,8 @@ import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
 import { MODEL_TEMPLATES, modelTemplate, type ModelTemplate } from "@/lib/fleet/templates";
 import { displayVehicleName, fleetModelKey, isTrailerVehicle, vehicleModel } from "@/lib/fleet/vehicles";
-import { vehicleFormMissing, vehicleFormValuesFrom, type VehicleFormField } from "@/lib/fleet/vehicle-form-rules";
+import { modelTally, tallyKey } from "@/lib/fleet/tally";
+import { vehicleFormMissing, vehicleFormValuesFrom, type VehicleFormField, type VehicleFormValues } from "@/lib/fleet/vehicle-form-rules";
 import { preloadMedia } from "@/lib/fleet/preload-images";
 import { pushToast } from "../../_components/action-feedback";
 import { PhotographField } from "./photograph-field";
@@ -130,6 +131,7 @@ function ModelField({
   isNew,
   formRef,
   onModelChange,
+  onFilled,
   copy,
   sameAs,
 }: {
@@ -137,6 +139,7 @@ function ModelField({
   isNew: boolean;
   formRef: React.RefObject<HTMLFormElement | null>;
   onModelChange: (nextModel: string) => void;
+  onFilled?: () => void;
   copy: VehicleCopy;
   /** A car of its own this car is a further unit of (Duplicate): its id and name, offered as the model */
   sameAs?: { key: string; name: string } | null;
@@ -162,11 +165,12 @@ function ModelField({
         id="vehicle-model"
         name="modelKey"
         value={model}
-        onChange={(value) => {
+          onChange={(value) => {
           setModel(value);
-          onModelChange(value);
           const template = modelTemplate(value);
-          if (template) fillFromModel(formRef.current, template);
+          if (isNew && template) fillFromModel(formRef.current, template);
+          onModelChange(value);
+          onFilled?.();
         }}
         options={[
           { value: "", label: copy.modelOther },
@@ -193,14 +197,55 @@ function corporateRateLabel(id: string, day: DayKind, copy: VehicleCopy, stored?
   return interpolate(copy.rateCorporate, { price: formatCents(cents, "nl") });
 }
 
-function parseEuroToCents(raw: FormDataEntryValue | null): number | null {
+function parseEuroToCents(raw: FormDataEntryValue | null, allowZero = false): number | null {
   if (typeof raw !== "string") return null;
   const cleaned = raw.trim().replace(",", ".");
   if (!cleaned) return null;
   const parsed = Number(cleaned);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  if (!Number.isFinite(parsed) || parsed < 0 || (!allowZero && parsed <= 0)) return null;
   const cents = Math.round(parsed * 100);
-  return cents > 0 ? cents : null;
+  if (cents > 0) return cents;
+  return allowZero && parsed === 0 ? 0 : null;
+}
+
+const EMPTY_FORM: VehicleFormValues = {
+  name: "",
+  seats: "",
+  luggage: "",
+  rateWeekday: "",
+  rateSaturday: "",
+  rateSunday: "",
+  corpRateWeekday: "",
+  corpRateSaturday: "",
+  corpRateSunday: "",
+  includedKmPerHour: "",
+  corporateRatePerKm: "",
+  publicRatePerKm: "",
+  photoCount: 0,
+};
+
+function eurosValue(cents: number | null | undefined) {
+  return cents == null ? "" : (cents / 100).toFixed(2);
+}
+
+function draftFromVehicle(row: EditableVehicleRow | null, photoCount: number): VehicleFormValues {
+  if (!row) return { ...EMPTY_FORM, photoCount };
+  const template = modelTemplate(vehicleModel(row) ?? row.modelKey ?? "");
+  return {
+    name: row.name,
+    seats: row.seats != null ? String(row.seats) : template?.seats != null ? String(template.seats) : "",
+    luggage: row.luggage != null ? String(row.luggage) : template?.luggage != null ? String(template.luggage) : "",
+    rateWeekday: eurosValue(row.rateWeekday ?? template?.rates.public.weekday),
+    rateSaturday: eurosValue(row.rateSaturday ?? template?.rates.public.saturday),
+    rateSunday: eurosValue(row.rateSunday ?? template?.rates.public.sunday),
+    corpRateWeekday: eurosValue(row.corpRateWeekday ?? template?.rates.corporate.weekday),
+    corpRateSaturday: eurosValue(row.corpRateSaturday ?? template?.rates.corporate.saturday),
+    corpRateSunday: eurosValue(row.corpRateSunday ?? template?.rates.corporate.sunday),
+    includedKmPerHour: row.includedKmPerHour != null ? String(row.includedKmPerHour) : template?.includedKmPerHour != null ? String(template.includedKmPerHour) : "",
+    corporateRatePerKm: eurosValue(row.corporateRatePerKm ?? template?.corporateRatePerKm),
+    publicRatePerKm: eurosValue(row.publicRatePerKm ?? template?.publicRatePerKm),
+    photoCount,
+  };
 }
 
 function AvailabilitySwitch({ on, onClick, onLabel, offLabel }: { on: boolean; onClick: () => void; onLabel: string; offLabel: string }) {
@@ -353,7 +398,7 @@ export function FleetComplianceSentinel({
   const formRef = useRef<HTMLFormElement>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [photoCount, setPhotoCount] = useState(0);
-  const [formRevision, setFormRevision] = useState(0);
+  const [draftValues, setDraftValues] = useState<VehicleFormValues>(EMPTY_FORM);
   const [showFieldErrors, setShowFieldErrors] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
   const [isServiceModalOpen, setIsServiceModalOpen] = useState(false);
@@ -384,7 +429,11 @@ export function FleetComplianceSentinel({
       .filter((row) => row.comingSoon)
       .flatMap((row) => [row.id, row.modelKey, fleetModelKey(row)].filter((key): key is string => Boolean(key))),
   );
-  const selected = displayList.find((vehicle) => vehicle.id === selectedId) ?? displayList[0] ?? null;
+  const tally = modelTally(vehicleList, soon);
+  const [modelFilter, setModelFilter] = useState<string | null>(null);
+  const filter = modelFilter && tally.some((entry) => entry.key === modelFilter) ? modelFilter : null;
+  const shown = filter ? displayList.filter((vehicle) => tallyKey(vehicle) === filter) : displayList;
+  const selected = shown.find((vehicle) => vehicle.id === selectedId) ?? shown[0] ?? null;
 
   const handleToggle = (vehId: string, currentStatus: string) => {
     if (isCatalogPlaceholder(vehId)) return;
@@ -425,17 +474,11 @@ export function FleetComplianceSentinel({
     });
   };
 
-  useEffect(() => {
-    if (!isAddModalOpen) {
-      setShowFieldErrors(false);
-      return;
-    }
-    setShowFieldErrors(true);
-    setPhotoCount((editor ?? copyFrom)?.images.length ?? 0);
-    preloadMedia((editor ?? copyFrom)?.images ?? []);
-    const frame = requestAnimationFrame(() => setFormRevision((n) => n + 1));
-    return () => cancelAnimationFrame(frame);
-  }, [isAddModalOpen, editor, copyFrom, draftModelKey]);
+  const syncDraftFromForm = () => {
+    const form = formRef.current;
+    if (!form) return;
+    setDraftValues(vehicleFormValuesFrom(new FormData(form), photoCount));
+  };
 
   useEffect(() => {
     if (!pendingDelete) return;
@@ -455,6 +498,35 @@ export function FleetComplianceSentinel({
     setCopyFrom(null);
     setDraftModelKey(draft);
     setFormError(null);
+    setShowFieldErrors(false);
+    const editing = veh && !isCatalogPlaceholder(veh.id) ? veh : null;
+    const photos = editing?.images.length ?? 0;
+    setPhotoCount(photos);
+    if (editing) {
+      setDraftValues(draftFromVehicle(editing, photos));
+      preloadMedia(editing.images);
+    } else {
+      const template = modelTemplate(draft);
+      setDraftValues(
+        template
+          ? {
+              ...EMPTY_FORM,
+              name: template.name,
+              seats: template.seats != null ? String(template.seats) : "",
+              luggage: template.luggage != null ? String(template.luggage) : "",
+              rateWeekday: eurosValue(template.rates.public.weekday),
+              rateSaturday: eurosValue(template.rates.public.saturday),
+              rateSunday: eurosValue(template.rates.public.sunday),
+              corpRateWeekday: eurosValue(template.rates.corporate.weekday),
+              corpRateSaturday: eurosValue(template.rates.corporate.saturday),
+              corpRateSunday: eurosValue(template.rates.corporate.sunday),
+              includedKmPerHour: template.includedKmPerHour != null ? String(template.includedKmPerHour) : "",
+              corporateRatePerKm: eurosValue(template.corporateRatePerKm),
+              publicRatePerKm: eurosValue(template.publicRatePerKm),
+            }
+          : EMPTY_FORM,
+      );
+    }
     setIsAddModalOpen(true);
   };
 
@@ -466,6 +538,10 @@ export function FleetComplianceSentinel({
     setCopyFrom(veh);
     setDraftModelKey(fleetModelKey(veh));
     setFormError(null);
+    setShowFieldErrors(false);
+    setPhotoCount(veh.images.length);
+    setDraftValues(draftFromVehicle(veh, veh.images.length));
+    preloadMedia(veh.images);
     setIsAddModalOpen(true);
   };
 
@@ -558,11 +634,12 @@ export function FleetComplianceSentinel({
   const pdfRates = pdfRatePlaceholders(activeTemplate);
   /** What the form starts from: the car being edited, or the car being duplicated */
   const source = editor ?? copyFrom;
-  const missingFields =
-    isAddModalOpen && formRef.current
-      ? vehicleFormMissing(vehicleFormValuesFrom(new FormData(formRef.current), photoCount))
-      : [];
-  void formRevision;
+  const missingFields = isAddModalOpen
+    ? vehicleFormMissing(
+        { ...draftValues, photoCount },
+        { allowBlank: Boolean(editor), requirePhoto: editor ? editor.images.length > 0 : true },
+      )
+    : [];
   const fieldInvalid = (field: VehicleFormField) => showFieldErrors && missingFields.includes(field);
   /** A model key that is a car of its own's id (a duplicate's model): that car, to offer as "Same model as …" */
   const sameAsModel = (key: string) => {
@@ -644,13 +721,50 @@ export function FleetComplianceSentinel({
         </div>
       </div>
 
+      {tally.length > 0 ? (
+        <section aria-label={copy.tallyTitle}>
+          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="m-0 text-[13px] font-semibold text-zinc-950">{copy.tallyTitle}</h2>
+            <span className="text-[11px] text-zinc-500">{copy.tallyHint}</span>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {tally.map((entry) => {
+              const off = entry.units - entry.active;
+              const chosen = filter === entry.key;
+              return (
+                <button
+                  key={entry.key}
+                  type="button"
+                  aria-pressed={chosen}
+                  onClick={() => setModelFilter(chosen ? null : entry.key)}
+                  className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white px-3.5 py-2.5 text-left transition ${chosen ? "border-zinc-950 ring-1 ring-zinc-950" : "border-zinc-200 hover:border-zinc-300"}`}
+                >
+                  <span className={`text-2xl font-semibold tabular-nums ${entry.active > 0 ? "text-zinc-950" : "text-zinc-400"}`}>{entry.active}×</span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium text-zinc-950">{entry.name}</span>
+                    <span className={`block text-[11px] ${off > 0 ? "text-amber-700" : "text-zinc-500"}`}>
+                      {interpolate(off > 0 ? copy.tallySomeOff : copy.tallyAllOn, { units: entry.units, off })}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {filter ? (
+            <button type="button" onClick={() => setModelFilter(null)} className="mt-2 cursor-pointer text-xs font-semibold text-zinc-600 underline hover:text-zinc-950">
+              {copy.tallyShowAll}
+            </button>
+          ) : null}
+        </section>
+      ) : null}
+
       <div className="flex min-h-[32rem] w-full flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm">
           {displayList.length === 0 ? (
             <p className="p-8 text-center text-sm text-zinc-400">{copy.emptyFleet}</p>
           ) : view === "showcase" && selected ? (
             <div className="grid items-stretch gap-4 bg-zinc-50 p-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
               <div className="flex h-[36rem] flex-col overflow-y-auto rounded-2xl border border-zinc-200 bg-white">
-                {displayList.map((veh) => {
+                {shown.map((veh) => {
                   const on = veh.status === "available";
                   const active = veh.id === selected.id;
                   return (
@@ -705,7 +819,7 @@ export function FleetComplianceSentinel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
-                  {displayList.map((veh) => {
+                  {shown.map((veh) => {
                     const comingSoon = modelComingSoon(veh);
                     const expectedWhen = modelExpected(veh);
                     const isAvailable = veh.status === "available";
@@ -798,7 +912,7 @@ export function FleetComplianceSentinel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
-                  {displayList.map((veh) => (
+                  {shown.map((veh) => (
                     <tr key={veh.id} className="hover:bg-zinc-50/60 transition-colors">
                       <td className="px-4 py-3.5 font-medium text-zinc-950">{veh.name}</td>
                       <td className="px-3 py-3.5 font-mono text-zinc-700">{formatStoredDate(veh.apkExpiry, locale)}</td>
@@ -904,7 +1018,10 @@ export function FleetComplianceSentinel({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4">
           <div className="relative box-border max-h-[min(92svh,44rem)] w-full min-w-0 max-w-lg overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl">
             <button
-              onClick={() => setIsAddModalOpen(false)}
+              onClick={() => {
+                setShowFieldErrors(false);
+                setIsAddModalOpen(false);
+              }}
               className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-900 p-1 cursor-pointer"
             >
               <XIcon size={18} />
@@ -915,14 +1032,17 @@ export function FleetComplianceSentinel({
             ) : null}
             <form
               ref={formRef}
-              key={editor?.id ?? (copyFrom ? `copy-${copyFrom.id}` : "new")}
-              onInput={() => setFormRevision((n) => n + 1)}
-              onChange={() => setFormRevision((n) => n + 1)}
+              key={`${editor?.id ?? (copyFrom ? `copy-${copyFrom.id}` : "new")}:${String(editor?.updatedAt ?? copyFrom?.updatedAt ?? "")}`}
+              onInput={(event) => setDraftValues(vehicleFormValuesFrom(new FormData(event.currentTarget), photoCount))}
+              onChange={(event) => setDraftValues(vehicleFormValuesFrom(new FormData(event.currentTarget), photoCount))}
               onSubmit={(e) => {
                 e.preventDefault();
                 const data = new FormData(e.currentTarget);
                 const photos = data.getAll("galleryOrder").length || data.getAll("existingImages").length + data.getAll("images").filter((value) => value instanceof File && value.size > 0).length;
-                const missing = vehicleFormMissing(vehicleFormValuesFrom(data, photos));
+                const missing = vehicleFormMissing(vehicleFormValuesFrom(data, photos), {
+                  allowBlank: Boolean(editor),
+                  requirePhoto: editor ? editor.images.length > 0 : true,
+                });
                 if (missing.length > 0) {
                   setShowFieldErrors(true);
                   setFormError(missing.includes("photoCount") ? copy.photoRequired : copy.fieldRequired);
@@ -951,11 +1071,11 @@ export function FleetComplianceSentinel({
                       .map((line) => line.trim())
                       .filter(Boolean);
                     const nextWeekday = parseEuroToCents(data.get("rateWeekday"));
-                    const nextSaturday = parseEuroToCents(data.get("rateSaturday"));
-                    const nextSunday = parseEuroToCents(data.get("rateSunday"));
+                    const nextSaturday = parseEuroToCents(data.get("rateSaturday"), true);
+                    const nextSunday = parseEuroToCents(data.get("rateSunday"), true);
                     const nextCorpWeekday = parseEuroToCents(data.get("corpRateWeekday"));
-                    const nextCorpSaturday = parseEuroToCents(data.get("corpRateSaturday"));
-                    const nextCorpSunday = parseEuroToCents(data.get("corpRateSunday"));
+                    const nextCorpSaturday = parseEuroToCents(data.get("corpRateSaturday"), true);
+                    const nextCorpSunday = parseEuroToCents(data.get("corpRateSunday"), true);
                     const editorIsTrailer = isTrailerVehicle({
                       id: submittedId ?? null,
                       modelKey: String(data.get("modelKey") ?? "") || null,
@@ -1052,6 +1172,7 @@ export function FleetComplianceSentinel({
                 isNew={!source}
                 formRef={formRef}
                 onModelChange={setDraftModelKey}
+                onFilled={syncDraftFromForm}
                 copy={copy}
               />
               <div>
@@ -1062,7 +1183,7 @@ export function FleetComplianceSentinel({
                   name="name"
                   required
                   placeholder={activeTemplate?.name ?? copy.modelPlaceholder}
-                  defaultValue={source?.name ?? ""}
+                  defaultValue={draftValues.name}
                   className={fieldClass}
                 />
                 {fieldInvalid("name") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.fieldRequired}</p> : null}
@@ -1114,7 +1235,7 @@ export function FleetComplianceSentinel({
                     min={1}
                     max={16}
                     placeholder={activeTemplate ? String(activeTemplate.seats) : "7"}
-                    defaultValue={source?.seats ?? activeTemplate?.seats ?? ""}
+                    defaultValue={draftValues.seats}
                     className={fieldClass}
                   />
                   {fieldInvalid("seats") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.seatsInvalid}</p> : null}
@@ -1128,7 +1249,7 @@ export function FleetComplianceSentinel({
                     min={0}
                     max={30}
                     placeholder={activeTemplate ? String(activeTemplate.luggage) : "6"}
-                    defaultValue={source?.luggage ?? activeTemplate?.luggage ?? ""}
+                    defaultValue={draftValues.luggage}
                     className={fieldClass}
                   />
                   {fieldInvalid("luggage") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.fieldRequired}</p> : null}
@@ -1142,7 +1263,7 @@ export function FleetComplianceSentinel({
                     min={0}
                     max={2000}
                     placeholder={activeTemplate ? String(activeTemplate.rangeKm) : "450"}
-                    defaultValue={source?.evRangeKm ?? ""}
+                    defaultValue={source?.evRangeKm ?? activeTemplate?.rangeKm ?? ""}
                     className={fieldClass}
                   />
                 </div>
@@ -1161,7 +1282,7 @@ export function FleetComplianceSentinel({
                     type="text"
                     maxLength={400}
                     placeholder={copy.electricRangePlaceholder}
-                    defaultValue={source?.electricRange ?? ""}
+                    defaultValue={source?.electricRange ?? activeTemplate?.electricRange ?? ""}
                     className={fieldClass}
                   />
                 </div>
@@ -1175,7 +1296,7 @@ export function FleetComplianceSentinel({
                       min={1}
                       max={72}
                       placeholder="4"
-                      defaultValue={source?.minBookingHours ?? ""}
+                      defaultValue={source?.minBookingHours ?? activeTemplate?.minBookingHours ?? ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1188,7 +1309,7 @@ export function FleetComplianceSentinel({
                       min={1}
                       max={72}
                       placeholder="24"
-                      defaultValue={source?.maxBookingHours ?? ""}
+                      defaultValue={source?.maxBookingHours ?? activeTemplate?.maxBookingHours ?? ""}
                       className={fieldClass}
                     />
                   </div>
@@ -1213,7 +1334,7 @@ export function FleetComplianceSentinel({
                     type="text"
                     maxLength={400}
                     placeholder={copy.luggageDetailsPlaceholder}
-                    defaultValue={source?.luggageDescription ?? ""}
+                    defaultValue={source?.luggageDescription ?? activeTemplate?.luggageDescription ?? ""}
                     className={fieldClass}
                   />
                 </div>
@@ -1229,7 +1350,7 @@ export function FleetComplianceSentinel({
                       name="rateWeekday"
                       inputMode="decimal"
                       placeholder={pdfRates.public.weekday}
-                      defaultValue={source?.rateWeekday != null ? (source.rateWeekday / 100).toFixed(2) : pdfRates.public.weekday}
+                      defaultValue={draftValues.rateWeekday}
                       className={fieldClass}
                     />
                     {fieldInvalid("rateWeekday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
@@ -1241,7 +1362,7 @@ export function FleetComplianceSentinel({
                       name="rateSaturday"
                       inputMode="decimal"
                       placeholder={pdfRates.public.saturday}
-                      defaultValue={source?.rateSaturday != null ? (source.rateSaturday / 100).toFixed(2) : pdfRates.public.saturday}
+                      defaultValue={draftValues.rateSaturday}
                       className={fieldClass}
                     />
                     {fieldInvalid("rateSaturday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
@@ -1254,7 +1375,7 @@ export function FleetComplianceSentinel({
                       name="rateSunday"
                       inputMode="decimal"
                       placeholder={pdfRates.public.sunday}
-                      defaultValue={source?.rateSunday != null ? (source.rateSunday / 100).toFixed(2) : pdfRates.public.sunday}
+                      defaultValue={draftValues.rateSunday}
                       className={fieldClass}
                     />
                     {fieldInvalid("rateSunday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
@@ -1273,7 +1394,7 @@ export function FleetComplianceSentinel({
                       name="corpRateWeekday"
                       inputMode="decimal"
                       placeholder={pdfRates.corporate.weekday}
-                      defaultValue={source?.corpRateWeekday != null ? (source.corpRateWeekday / 100).toFixed(2) : pdfRates.corporate.weekday}
+                      defaultValue={draftValues.corpRateWeekday}
                       className={fieldClass}
                     />
                     {fieldInvalid("corpRateWeekday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
@@ -1285,7 +1406,7 @@ export function FleetComplianceSentinel({
                       name="corpRateSaturday"
                       inputMode="decimal"
                       placeholder={pdfRates.corporate.saturday}
-                      defaultValue={source?.corpRateSaturday != null ? (source.corpRateSaturday / 100).toFixed(2) : pdfRates.corporate.saturday}
+                      defaultValue={draftValues.corpRateSaturday}
                       className={fieldClass}
                     />
                     {fieldInvalid("corpRateSaturday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
@@ -1297,7 +1418,7 @@ export function FleetComplianceSentinel({
                       name="corpRateSunday"
                       inputMode="decimal"
                       placeholder={pdfRates.corporate.sunday}
-                      defaultValue={source?.corpRateSunday != null ? (source.corpRateSunday / 100).toFixed(2) : pdfRates.corporate.sunday}
+                      defaultValue={draftValues.corpRateSunday}
                       className={fieldClass}
                     />
                     {fieldInvalid("corpRateSunday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
@@ -1330,7 +1451,7 @@ export function FleetComplianceSentinel({
                         step={1}
                         inputMode="numeric"
                         placeholder={activeTemplate?.includedKmPerHour != null ? String(activeTemplate.includedKmPerHour) : ""}
-                        defaultValue={source?.includedKmPerHour != null ? String(source.includedKmPerHour) : ""}
+                        defaultValue={draftValues.includedKmPerHour}
                         className={fieldClass}
                       />
                     )}
@@ -1349,7 +1470,7 @@ export function FleetComplianceSentinel({
                             ? (activeTemplate.corporateRatePerKm / 100).toFixed(2)
                             : ""
                       }
-                      defaultValue={source?.corporateRatePerKm != null ? (source.corporateRatePerKm / 100).toFixed(2) : ""}
+                      defaultValue={draftValues.corporateRatePerKm}
                       className={fieldClass}
                     />
                     {fieldInvalid("corporateRatePerKm") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.kmRateInvalid}</p> : null}
@@ -1367,7 +1488,7 @@ export function FleetComplianceSentinel({
                             ? (activeTemplate.publicRatePerKm / 100).toFixed(2)
                             : ""
                       }
-                      defaultValue={source?.publicRatePerKm != null ? (source.publicRatePerKm / 100).toFixed(2) : ""}
+                      defaultValue={draftValues.publicRatePerKm}
                       className={fieldClass}
                     />
                     {fieldInvalid("publicRatePerKm") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.kmRateInvalid}</p> : null}
@@ -1390,7 +1511,10 @@ export function FleetComplianceSentinel({
               <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-4">
                 <button
                   type="button"
-                  onClick={() => setIsAddModalOpen(false)}
+                  onClick={() => {
+                    setShowFieldErrors(false);
+                    setIsAddModalOpen(false);
+                  }}
                   className={ghostButton}
                 >
                   {copy.cancel}

@@ -126,7 +126,7 @@ export function hourlyRate(key: string, segment: Segment, day: DayKind, override
   const direct = overrides[key]?.[segment]?.[day];
   const mapped = vehicle ? overrides[vehicle]?.[segment]?.[day] : undefined;
   const overridden = mapped ?? direct;
-  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden > 0) {
+  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden >= 0) {
     return Math.round(overridden);
   }
   return vehicle ? RATES[vehicle][segment][day] : null;

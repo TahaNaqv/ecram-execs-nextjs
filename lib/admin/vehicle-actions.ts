@@ -115,13 +115,14 @@ function optionalInt(formData: FormData, key: string, min: number, max: number):
   return value;
 }
 
-function optionalCents(formData: FormData, key: string): number | null {
+function optionalCents(formData: FormData, key: string, allowZero = false): number | null {
   const raw = optionalText(formData, key)?.replace(",", ".");
   if (!raw) return null;
   const euros = Number(raw);
-  if (!Number.isFinite(euros) || euros <= 0 || euros > 10000) return null;
+  if (!Number.isFinite(euros) || euros < 0 || euros > 10000) return null;
+  if (euros === 0) return allowZero ? 0 : null;
   const cents = Math.round(euros * 100);
-  return cents > 0 ? cents : null;
+  return cents > 0 ? cents : allowZero ? 0 : null;
 }
 
 async function rekeyBookings(tx: Pick<typeof db, "execute">, from: string, to: string) {
@@ -180,11 +181,11 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const seats = optionalInt(formData, "seats", 1, 16);
   const luggage = optionalInt(formData, "luggage", 0, 30);
   const rateWeekday = optionalCents(formData, "rateWeekday");
-  const rateSaturday = optionalCents(formData, "rateSaturday");
-  const rateSunday = optionalCents(formData, "rateSunday");
+  const rateSaturday = optionalCents(formData, "rateSaturday", true);
+  const rateSunday = optionalCents(formData, "rateSunday", true);
   const corpRateWeekday = optionalCents(formData, "corpRateWeekday");
-  const corpRateSaturday = optionalCents(formData, "corpRateSaturday");
-  const corpRateSunday = optionalCents(formData, "corpRateSunday");
+  const corpRateSaturday = optionalCents(formData, "corpRateSaturday", true);
+  const corpRateSunday = optionalCents(formData, "corpRateSunday", true);
 
   const modelText = optionalText(formData, "modelKey");
   const modelKey = modelText ? await acceptedModelKey(modelText, existingId) : null;
@@ -201,21 +202,29 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
 
   const evRangeKm = optionalInt(formData, "evRangeKm", 0, 2000);
   if (optionalText(formData, "evRangeKm") && evRangeKm == null) return { ok: false, error: "range" };
-  if (seats == null) return { ok: false, error: "seats" };
-  if (luggage == null) return { ok: false, error: "luggage" };
-  const weekendRate = (key: string, cents: number | null) => {
-    const raw = optionalText(formData, key);
-    if (raw === "0" || raw === "0.0" || raw === "0.00" || raw === "0,00") return 0;
-    return cents;
-  };
-  if (rateWeekday == null || weekendRate("rateSaturday", rateSaturday) == null || weekendRate("rateSunday", rateSunday) == null) {
+  const editing = Boolean(existingId);
+  const invalidFilled = (key: string, parsed: number | null) => Boolean(optionalText(formData, key)) && parsed == null;
+  if (!editing && seats == null) return { ok: false, error: "seats" };
+  if (editing && invalidFilled("seats", seats)) return { ok: false, error: "seats" };
+  if (!editing && luggage == null) return { ok: false, error: "luggage" };
+  if (editing && invalidFilled("luggage", luggage)) return { ok: false, error: "luggage" };
+  if (!editing && (rateWeekday == null || rateSaturday == null || rateSunday == null || corpRateWeekday == null || corpRateSaturday == null || corpRateSunday == null)) {
     return { ok: false, error: "rate" };
   }
-  if (corpRateWeekday == null || weekendRate("corpRateSaturday", corpRateSaturday) == null || weekendRate("corpRateSunday", corpRateSunday) == null) {
+  if (
+    editing &&
+    (invalidFilled("rateWeekday", rateWeekday) ||
+      invalidFilled("rateSaturday", rateSaturday) ||
+      invalidFilled("rateSunday", rateSunday) ||
+      invalidFilled("corpRateWeekday", corpRateWeekday) ||
+      invalidFilled("corpRateSaturday", corpRateSaturday) ||
+      invalidFilled("corpRateSunday", corpRateSunday))
+  ) {
     return { ok: false, error: "rate" };
   }
-  if (!trailer && includedKmPerHour == null) return { ok: false, error: "kmAllowance" };
-  if (!trailer && (corporateRatePerKm == null || publicRatePerKm == null)) return { ok: false, error: "kmRate" };
+  if (!editing && !trailer && includedKmPerHour == null) return { ok: false, error: "kmAllowance" };
+  if (editing && !trailer && rawAllowance && rawAllowance !== "—" && includedKmPerHour == null) return { ok: false, error: "kmAllowance" };
+  if (!editing && !trailer && (corporateRatePerKm == null || publicRatePerKm == null)) return { ok: false, error: "kmRate" };
   if (rawCorpKm && rawCorpKm !== "—" && corporateRatePerKm == null) return { ok: false, error: "kmRate" };
   if (rawPubKm && rawPubKm !== "—" && publicRatePerKm == null) return { ok: false, error: "kmRate" };
 
@@ -287,8 +296,10 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   if (order && (order.filter((token) => token.kind === "new").length !== files.length || order.filter((token) => token.kind === "replace").length !== replacementFiles.length)) {
     return { ok: false, error: "count" };
   }
-  if ((order ? order.length : kept.length + files.length) < 1) return { ok: false, error: "photo" };
-  if ((order ? order.length : kept.length + files.length) > MAX_VEHICLE_PHOTOS) return { ok: false, error: "count" };
+  const photoCount = order ? order.length : kept.length + files.length;
+  const hadPhotos = (before?.images?.length ?? 0) > 0;
+  if (photoCount < 1 && (!existingId || hadPhotos)) return { ok: false, error: "photo" };
+  if (photoCount > MAX_VEHICLE_PHOTOS) return { ok: false, error: "count" };
   let id = existingId && slug(existingId) === existingId ? existingId : slug(name);
   if (!id) return { ok: false, error: "name" };
 
@@ -303,7 +314,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     if (!existingId) await removeFleetImages(id);
     return { ok: false, error: adopted.error };
   }
-  const adoptedByOriginal = new Map(kept.map((url, index) => [url, adopted.urls[index] ?? url]));
+  const adoptedByOriginal = new Map(Object.entries(adopted.fromOriginal));
   kept = adopted.urls;
   const keptSlots = kept.map((url) => fleetImageSlot(id, url)).filter((slot): slot is number => slot != null);
   const uploads = order
@@ -328,12 +339,12 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const images = galleryImages(
     order
       ? order.map((token) => {
-          if (token.kind === "keep") return adoptedByOriginal.get(token.url) ?? token.url;
+          if (token.kind === "keep") return adoptedByOriginal.get(token.url) ?? "";
           return savedUrls.shift() ?? "";
         })
       : [...kept, ...saved.urls],
   );
-  if (images.length < 1) return { ok: false, error: "photo" };
+  if (images.length < 1 && (!existingId || hadPhotos)) return { ok: false, error: "photo" };
 
   const allowanceProvided = !trailer && rawAllowance != null && rawAllowance !== "—";
   const corpKmProvided = rawCorpKm != null && rawCorpKm !== "—";
@@ -437,7 +448,13 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
         if (group !== existingId) await rekeyBookings(tx, existingId, group);
       });
     } else {
-      await db.insert(vehicles).values({ id, status: modelKey && !copySource ? "available" : "unavailable", ...copySource, ...rowValues });
+      await db.insert(vehicles).values({
+        id,
+        status: modelKey && !copySource ? "available" : "unavailable",
+        canTowTrailer: false,
+        ...copySource,
+        ...rowValues,
+      });
     }
   };
 

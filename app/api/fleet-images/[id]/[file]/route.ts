@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFleetImage } from "@/lib/fleet/image-store";
 
-const IMAGE_CACHE = "public, max-age=3600, stale-while-revalidate=86400";
+const IMAGE_CACHE = "public, max-age=0, must-revalidate";
 
 /** A photograph uploaded for a fleet vehicle. The path is a slug and a numbered image, nothing else. */
 export async function GET(request: Request, ctx: RouteContext<"/api/fleet-images/[id]/[file]">) {

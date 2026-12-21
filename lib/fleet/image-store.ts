@@ -221,22 +221,29 @@ export async function saveFleetImages(
  * deleting or re-photographing the original never takes them away. Its own uploads and other photos (/assets) stay as they
  * are; the order is kept.
  */
-export async function adoptFleetImages(id: string, urls: readonly string[]): Promise<{ ok: true; urls: string[] } | { ok: false; error: string }> {
+export async function adoptFleetImages(
+  id: string,
+  urls: readonly string[],
+): Promise<{ ok: true; urls: string[]; fromOriginal: Record<string, string> } | { ok: false; error: string }> {
   if (!ID_RE.test(id)) return { ok: false, error: "invalid" };
   const foreign = (url: string) => {
     const match = /^\/api\/fleet-images\/([a-z0-9_]{1,64})\/([1-8]\.(?:jpg|png|webp))(?:\?.*)?$/.exec(url);
     return match && match[1] !== id ? { from: match[1], file: match[2] } : null;
   };
-  if (!urls.some((url) => foreign(url))) return { ok: true, urls: [...urls] };
+  if (!urls.some((url) => foreign(url))) {
+    return { ok: true, urls: [...urls], fromOriginal: Object.fromEntries(urls.map((url) => [url, url])) };
+  }
   const own = (url: string) => new RegExp(`^/api/fleet-images/${id}/([1-8])\\.`).exec(url)?.[1];
   const used = new Set(urls.map(own).filter(Boolean).map(Number));
   const dir = path.join(fleetImagesRoot(), id);
   await mkdir(dir, { recursive: true });
   const out: string[] = [];
+  const fromOriginal: Record<string, string> = {};
   for (const url of urls) {
     const source = foreign(url);
     if (!source) {
       out.push(url);
+      fromOriginal[url] = url;
       continue;
     }
     let slot = 0;
@@ -255,9 +262,11 @@ export async function adoptFleetImages(id: string, urls: readonly string[]): Pro
       continue;
     }
     used.add(slot);
-    out.push(fleetImageUrl(id, name));
+    const copied = fleetImageUrl(id, name);
+    out.push(copied);
+    fromOriginal[url] = copied;
   }
-  return { ok: true, urls: out };
+  return { ok: true, urls: out, fromOriginal };
 }
 
 export async function pruneFleetImages(id: string, keepSlots: ReadonlySet<number>) {

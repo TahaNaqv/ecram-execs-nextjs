@@ -327,6 +327,7 @@ export function BookingFlow({
   const idleHeading = useRef<HTMLHeadingElement>(null);
   const focused = useRef<BookingStep>(initialStep);
   const [seenSteps, setSeenSteps] = useState<BookingStep[]>([initialStep]);
+  const [stepEpoch, setStepEpoch] = useState(0);
   if (!seenSteps.includes(step)) setSeenSteps([...seenSteps, step]);
 
   useEffect(() => {
@@ -353,6 +354,8 @@ export function BookingFlow({
     setDraft(seed.current);
     setEntered(null);
     setStep("journey");
+    setSeenSteps(["journey"]);
+    setStepEpoch((n) => n + 1);
     setJourneyEdit((n) => n + 1);
     focused.current = "journey";
   }, [sealedHref, persistKey]);
@@ -375,6 +378,8 @@ export function BookingFlow({
       setDraft(fresh);
       setEntered(null);
       setStep(initialStep);
+      setSeenSteps([initialStep]);
+      setStepEpoch((n) => n + 1);
       setCarNotice(null);
       setJourneyEdit((n) => n + 1);
       focused.current = initialStep;
@@ -636,7 +641,7 @@ export function BookingFlow({
       )}
 
       {(step === "details" || seenSteps.includes("details")) && (
-        <div hidden={step !== "details"}>
+        <div hidden={step !== "details"} key={`details-${stepEpoch}`}>
         <DetailsStep
           headingRef={step === "details" ? heading : idleHeading}
           variant={variant}
@@ -668,7 +673,7 @@ export function BookingFlow({
       )}
 
       {(step === "review" || seenSteps.includes("review")) && entered && (
-        <div hidden={step !== "review"}>
+        <div hidden={step !== "review"} key={`review-${stepEpoch}`}>
         <ReviewStep
           headingRef={step === "review" ? heading : idleHeading}
           variant={variant}
