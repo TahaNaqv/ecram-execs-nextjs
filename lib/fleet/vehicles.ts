@@ -245,7 +245,7 @@ export const FLEET: FleetVehicle[] = [
   },
   {
     key: "range_rover",
-    name: "Range Rover EV",
+    name: "Range Rover EV450 HSE",
     images: [
       "/assets/fleet-range-rover-v2.jpg",
       "/assets/fleet-range-rover-gallery-2.jpg",
