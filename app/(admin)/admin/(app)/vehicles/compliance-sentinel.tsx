@@ -15,69 +15,17 @@ import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { formatCents, formatCurrency, type DayKind } from "@/lib/pricing/rates";
 import { MODEL_TEMPLATES, modelTemplate, type ModelTemplate } from "@/lib/fleet/templates";
 import { displayVehicleName, fleetModelKey, isTrailerVehicle, vehicleModel } from "@/lib/fleet/vehicles";
-import { modelTally, tallyKey } from "@/lib/fleet/tally";
-import {
-  MAX_VEHICLE_PHOTO_BYTES,
-  MAX_VEHICLE_PHOTOS,
-  VEHICLE_PHOTO_RULE,
-  VEHICLE_PHOTO_TYPES,
-  vehiclePhotoAspectOk,
-} from "@/lib/fleet/photo-rules";
+import { vehicleFormMissing, vehicleFormValuesFrom, type VehicleFormField } from "@/lib/fleet/vehicle-form-rules";
+import { preloadMedia } from "@/lib/fleet/preload-images";
 import { pushToast } from "../../_components/action-feedback";
+import { PhotographField } from "./photograph-field";
 
 type VehicleCopy = Dictionary["admin"]["vehicles"];
 type PricingTier = "all" | "public" | "corporate";
 
 type EditableVehicleRow = VehicleRow;
 
-type ExistingPhotoSlot = {
-  url: string;
-  replacementFile?: File;
-  replacementPreview?: string;
-};
-
-type NewPhotoItem = {
-  id: string;
-  file: File;
-  previewUrl: string;
-};
-
-const MAX_PHOTOS = MAX_VEHICLE_PHOTOS;
-const MAX_PHOTO_BYTES = MAX_VEHICLE_PHOTO_BYTES;
-const ALLOWED_PHOTO_TYPES = new Set<string>(VEHICLE_PHOTO_TYPES);
 const EMPTY_IMAGES: string[] = [];
-
-function photoFileAllowed(file: File) {
-  if (ALLOWED_PHOTO_TYPES.has(file.type)) return true;
-  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-  return file.type === "" && (ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "webp");
-}
-
-function readPhotoSize(file: File): Promise<{ width: number; height: number } | null> {
-  if (typeof createImageBitmap === "function") {
-    return createImageBitmap(file)
-      .then((bitmap) => {
-        const size = { width: bitmap.width, height: bitmap.height };
-        bitmap.close();
-        return size;
-      })
-      .catch(() => null);
-  }
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => {
-      const size = { width: image.naturalWidth, height: image.naturalHeight };
-      URL.revokeObjectURL(url);
-      resolve(size.width > 0 && size.height > 0 ? size : null);
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(null);
-    };
-    image.src = url;
-  });
-}
 
 function pdfRatePlaceholders(template: ModelTemplate | null | undefined) {
   const fmt = (cents: number | null | undefined) => (cents == null ? "" : (cents / 100).toFixed(2));
@@ -106,366 +54,6 @@ const ghostButton =
 const solidButton =
   "inline-flex h-10 cursor-pointer items-center justify-center rounded-full bg-zinc-950 px-5 text-sm font-semibold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50";
 
-function PhotographField({
-  label,
-  hint,
-  spec,
-  choose,
-  drop,
-  existing,
-}: {
-  label: string;
-  hint: string;
-  spec: string;
-  choose: string;
-  drop: string;
-  existing: string[];
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const replaceInputRef = useRef<HTMLInputElement>(null);
-  const [replacingIndex, setReplacingIndex] = useState<number | null>(null);
-  const [keptExisting, setKeptExisting] = useState<ExistingPhotoSlot[]>(() =>
-    existing.slice(0, MAX_PHOTOS).map((url) => ({ url })),
-  );
-  const [newItems, setNewItems] = useState<NewPhotoItem[]>([]);
-  const [brokenUrls, setBrokenUrls] = useState<Set<string>>(() => new Set());
-  const [photoNotice, setPhotoNotice] = useState<string | null>(null);
-  const [over, setOver] = useState(false);
-  const existingKey = existing.join("\u0000");
-  const savedKey = useRef<string | null>(null);
-
-  // Reset only when the vehicle's saved photos actually change. A new [] on each parent render must not drop the selection.
-  useEffect(() => {
-    const urls = existingKey === "" ? [] : existingKey.split("\u0000");
-    const first = savedKey.current === null;
-    if (savedKey.current === existingKey) return;
-    savedKey.current = existingKey;
-    setKeptExisting(urls.slice(0, MAX_PHOTOS).map((url) => ({ url })));
-    if (first) return;
-    setNewItems((prev) => {
-      prev.forEach((item) => URL.revokeObjectURL(item.previewUrl));
-      return [];
-    });
-    setBrokenUrls(new Set());
-    setPhotoNotice(null);
-  }, [existingKey]);
-
-  const newItemsRef = useRef<NewPhotoItem[]>([]);
-  const keptExistingRef = useRef<ExistingPhotoSlot[]>([]);
-  useEffect(() => {
-    newItemsRef.current = newItems;
-  }, [newItems]);
-  useEffect(() => {
-    keptExistingRef.current = keptExisting;
-  }, [keptExisting]);
-
-  useEffect(() => {
-    return () => {
-      newItemsRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
-      keptExistingRef.current.forEach((slot) => {
-        if (slot.replacementPreview) URL.revokeObjectURL(slot.replacementPreview);
-      });
-    };
-  }, []);
-
-  const ignoreInputChange = useRef(false);
-
-  useEffect(() => {
-    const input = inputRef.current;
-    if (!input) return;
-    const transfer = new DataTransfer();
-    for (const slot of keptExisting) {
-      if (slot.replacementFile) transfer.items.add(slot.replacementFile);
-    }
-    for (const item of newItems) {
-      transfer.items.add(item.file);
-    }
-    ignoreInputChange.current = true;
-    input.files = transfer.files;
-    queueMicrotask(() => {
-      ignoreInputChange.current = false;
-    });
-  }, [keptExisting, newItems]);
-
-  const validateAndFilterFiles = async (list: FileList | File[] | null, slotsAvailable: number) => {
-    const incoming = Array.from(list ?? []);
-    const rawFiles = incoming.filter((file) => file.size > 0);
-    const valid: File[] = [];
-    const notices: string[] = [];
-    if (incoming.length > 0 && rawFiles.length === 0) notices.push(VEHICLE_PHOTO_RULE);
-
-    for (const file of rawFiles) {
-      if (!photoFileAllowed(file) || file.size > MAX_PHOTO_BYTES) {
-        notices.push(`${file.name}: ${VEHICLE_PHOTO_RULE}`);
-        continue;
-      }
-      const size = await readPhotoSize(file);
-      if (!size || !vehiclePhotoAspectOk(size.width, size.height)) {
-        const measured = size ? `${file.name} is ${size.width} × ${size.height} px. ` : `${file.name}: `;
-        notices.push(`${measured}${VEHICLE_PHOTO_RULE}`);
-        continue;
-      }
-      valid.push(file);
-    }
-
-    const capped = valid.slice(0, Math.max(0, slotsAvailable));
-    if (valid.length > capped.length) notices.push(`Maximum of ${MAX_PHOTOS} photographs allowed per vehicle.`);
-    setPhotoNotice(notices.length > 0 ? notices.join(" ") : null);
-
-    return capped;
-  };
-
-  const readPickedFiles = (list: FileList | null) => {
-    const picked = Array.from(list ?? []);
-    return picked;
-  };
-
-  const addMultipleFiles = async (list: FileList | File[] | null) => {
-    const currentTotal = keptExisting.length + newItems.length;
-    const slotsLeft = MAX_PHOTOS - currentTotal;
-    if (slotsLeft <= 0) {
-      setPhotoNotice(`Maximum of ${MAX_PHOTOS} photographs allowed. Remove one first to add another.`);
-      return;
-    }
-
-    const accepted = await validateAndFilterFiles(list, slotsLeft);
-    if (accepted.length === 0) return;
-
-    const additions: NewPhotoItem[] = accepted.map((file, idx) => ({
-      id: `${Date.now()}-${idx}-${file.name}-${Math.random().toString(36).slice(2, 7)}`,
-      file,
-      previewUrl: URL.createObjectURL(file),
-    }));
-
-    setNewItems((prev) => [...prev, ...additions]);
-  };
-
-  const handleReplaceFile = async (fileList: FileList | File[] | null) => {
-    const idx = replacingIndex;
-    setReplacingIndex(null);
-    if (idx == null || idx < 0 || idx >= keptExisting.length) return;
-
-    const [replacement] = await validateAndFilterFiles(fileList, 1);
-    if (!replacement) return;
-
-    setKeptExisting((prev) =>
-      prev.map((slot, i) => {
-        if (i !== idx) return slot;
-        if (slot.replacementPreview) URL.revokeObjectURL(slot.replacementPreview);
-        return {
-          ...slot,
-          replacementFile: replacement,
-          replacementPreview: URL.createObjectURL(replacement),
-        };
-      }),
-    );
-  };
-
-  const removeExistingAt = (index: number) => {
-    setKeptExisting((prev) => {
-      const target = prev[index];
-      if (target?.replacementPreview) URL.revokeObjectURL(target.replacementPreview);
-      return prev.filter((_, i) => i !== index);
-    });
-    setPhotoNotice(null);
-  };
-
-  const removeNewAt = (id: string) => {
-    setNewItems((prev) => {
-      const target = prev.find((item) => item.id === id);
-      if (target) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((item) => item.id !== id);
-    });
-    setPhotoNotice(null);
-  };
-
-  const totalCount = keptExisting.length + newItems.length;
-
-  return (
-    <div className="min-w-0">
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="text-[13px] font-medium leading-5 text-zinc-700">{label}</span>
-        <span className="text-[11px] font-medium tabular-nums text-zinc-500">
-          {totalCount}/{MAX_PHOTOS}
-        </span>
-      </div>
-
-      {keptExisting.map((slot, index) => (
-        <div key={`${slot.url}-${index}`}>
-          <input type="hidden" name="existingImages" value={slot.url} />
-          {slot.replacementFile ? (
-            <input type="hidden" name="replacedImageUrls" value={slot.url} />
-          ) : null}
-        </div>
-      ))}
-
-      <div
-        onDragOver={(event) => {
-          event.preventDefault();
-          setOver(true);
-        }}
-        onDragLeave={() => setOver(false)}
-        onDrop={(event) => {
-          event.preventDefault();
-          setOver(false);
-          addMultipleFiles(event.dataTransfer.files);
-        }}
-        className={`rounded-xl border border-dashed px-4 py-4 transition ${
-          over ? "border-zinc-950 bg-zinc-100" : "border-zinc-300 bg-zinc-50"
-        }`}
-      >
-        <input
-          ref={inputRef}
-          id="vehicle-images"
-          name="images"
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          multiple
-          className="sr-only"
-          onChange={(event) => {
-            const picked = readPickedFiles(event.target.files);
-            event.currentTarget.value = "";
-            if (ignoreInputChange.current) return;
-            addMultipleFiles(picked);
-          }}
-        />
-        <input
-          ref={replaceInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          className="sr-only"
-          onChange={(event) => {
-            const picked = readPickedFiles(event.target.files);
-            event.currentTarget.value = "";
-            handleReplaceFile(picked);
-          }}
-        />
-
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
-          className="flex w-full cursor-pointer items-center gap-3 text-left"
-        >
-          <span className="grid size-10 shrink-0 place-items-center rounded-full bg-white text-zinc-700 shadow-sm ring-1 ring-zinc-200">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-              <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z" />
-              <circle cx="12" cy="13" r="3" />
-            </svg>
-          </span>
-          <span className="min-w-0">
-            <span className="block text-sm font-semibold text-zinc-950">{choose}</span>
-            <span className="mt-0.5 block truncate text-[12px] leading-5 text-zinc-500">
-              {newItems.length > 0
-                ? `${newItems.length} new file${newItems.length > 1 ? "s" : ""} ready: ${newItems.map((n) => n.file.name).join(", ")}`
-                : drop}
-            </span>
-          </span>
-        </button>
-      </div>
-
-      <p className="m-0 mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-5 text-emerald-800">
-        {spec.includes(":") ? (
-          <>
-            <span className="font-semibold">{spec.slice(0, spec.indexOf(":") + 1)}</span>
-            {spec.slice(spec.indexOf(":") + 1)}
-          </>
-        ) : (
-          spec
-        )}
-        {hint ? ` ${hint}` : ""}
-      </p>
-      {photoNotice ? (
-        <p role="alert" className="m-0 mt-1 text-[12px] font-medium text-amber-700">
-          {photoNotice}
-        </p>
-      ) : null}
-
-      {(keptExisting.length > 0 || newItems.length > 0) && (
-        <div className="mt-3 flex gap-2.5 overflow-x-auto pb-1">
-          {keptExisting.map((slot, index) => {
-            const activeSrc = slot.replacementPreview ?? slot.url;
-            const isBroken = !slot.replacementPreview && brokenUrls.has(slot.url);
-            return (
-              <div
-                key={`${slot.url}-${index}`}
-                className="group relative h-20 w-28 shrink-0 overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100"
-              >
-                {isBroken ? (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-1.5 text-center text-[10px] font-medium text-zinc-500">
-                    <span>Missing photo</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReplacingIndex(index);
-                        replaceInputRef.current?.click();
-                      }}
-                      className="cursor-pointer rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-zinc-700"
-                    >
-                      Replace
-                    </button>
-                  </div>
-                ) : (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={activeSrc}
-                    alt=""
-                    className="h-full w-full object-cover"
-                    onError={() => {
-                      setBrokenUrls((prev) => new Set(prev).add(slot.url));
-                    }}
-                  />
-                )}
-
-                <div className="absolute inset-x-1 bottom-1 flex items-center justify-between gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReplacingIndex(index);
-                      replaceInputRef.current?.click();
-                    }}
-                    className="cursor-pointer rounded-md bg-zinc-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-2xs hover:bg-zinc-950"
-                  >
-                    Replace
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Remove photograph"
-                    onClick={() => removeExistingAt(index)}
-                    className="grid size-5 cursor-pointer place-items-center rounded-full bg-rose-600 text-white shadow-xs hover:bg-rose-500"
-                  >
-                    <XIcon size={12} />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
-          {newItems.map((item) => (
-            <div
-              key={item.id}
-              className="group relative h-20 w-28 shrink-0 overflow-hidden rounded-xl border border-emerald-300 bg-zinc-100"
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={item.previewUrl} alt={item.file.name} className="h-full w-full object-cover" />
-              <span className="absolute top-1 left-1 rounded bg-emerald-700/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">
-                New
-              </span>
-              <button
-                type="button"
-                aria-label={`Remove ${item.file.name}`}
-                onClick={() => removeNewAt(item.id)}
-                className="absolute top-1 right-1 grid size-5 cursor-pointer place-items-center rounded-full bg-rose-600 text-white shadow-xs hover:bg-rose-500"
-              >
-                <XIcon size={12} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function initialsOf(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   const letters = parts.length > 1 ? `${parts[0][0]}${parts[1][0]}` : (parts[0]?.slice(0, 2) ?? "?");
@@ -483,7 +71,7 @@ function VehiclePhoto({ name, src, className, fit = "cover" }: { name: string; s
   }
   return (
     // eslint-disable-next-line @next/next/no-img-element
-    <img src={src} alt="" className={`bg-zinc-100 ${fit === "contain" ? "object-contain" : "object-cover"} ${className}`} onError={() => setBroken(true)} />
+    <img src={src} alt="" loading="eager" decoding="async" className={`bg-zinc-100 ${fit === "contain" ? "object-contain" : "object-cover"} ${className}`} onError={() => setBroken(true)} />
   );
 }
 
@@ -647,6 +235,9 @@ function ShowcaseStage({
 }) {
   const [index, setIndex] = useState(0);
   const photos = vehicle.images.length > 0 ? vehicle.images : [null];
+  useEffect(() => {
+    preloadMedia(vehicle.images);
+  }, [vehicle.images]);
   const current = photos[Math.min(index, photos.length - 1)];
   const key = rateKey(vehicle);
   const activeRate =
@@ -761,6 +352,9 @@ export function FleetComplianceSentinel({
   const [draftModelKey, setDraftModelKey] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [photoCount, setPhotoCount] = useState(0);
+  const [formRevision, setFormRevision] = useState(0);
+  const [showFieldErrors, setShowFieldErrors] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
   const [isServiceModalOpen, setIsServiceModalOpen] = useState(false);
   const [reportStatus, setReportStatus] = useState<string | null>(null);
@@ -790,11 +384,7 @@ export function FleetComplianceSentinel({
       .filter((row) => row.comingSoon)
       .flatMap((row) => [row.id, row.modelKey, fleetModelKey(row)].filter((key): key is string => Boolean(key))),
   );
-  const tally = modelTally(vehicleList, soon);
-  const [modelFilter, setModelFilter] = useState<string | null>(null);
-  const filter = modelFilter && tally.some((entry) => entry.key === modelFilter) ? modelFilter : null;
-  const shown = filter ? displayList.filter((vehicle) => tallyKey(vehicle) === filter) : displayList;
-  const selected = shown.find((vehicle) => vehicle.id === selectedId) ?? shown[0] ?? null;
+  const selected = displayList.find((vehicle) => vehicle.id === selectedId) ?? displayList[0] ?? null;
 
   const handleToggle = (vehId: string, currentStatus: string) => {
     if (isCatalogPlaceholder(vehId)) return;
@@ -834,6 +424,18 @@ export function FleetComplianceSentinel({
       router.refresh();
     });
   };
+
+  useEffect(() => {
+    if (!isAddModalOpen) {
+      setShowFieldErrors(false);
+      return;
+    }
+    setShowFieldErrors(true);
+    setPhotoCount((editor ?? copyFrom)?.images.length ?? 0);
+    preloadMedia((editor ?? copyFrom)?.images ?? []);
+    const frame = requestAnimationFrame(() => setFormRevision((n) => n + 1));
+    return () => cancelAnimationFrame(frame);
+  }, [isAddModalOpen, editor, copyFrom, draftModelKey]);
 
   useEffect(() => {
     if (!pendingDelete) return;
@@ -956,6 +558,12 @@ export function FleetComplianceSentinel({
   const pdfRates = pdfRatePlaceholders(activeTemplate);
   /** What the form starts from: the car being edited, or the car being duplicated */
   const source = editor ?? copyFrom;
+  const missingFields =
+    isAddModalOpen && formRef.current
+      ? vehicleFormMissing(vehicleFormValuesFrom(new FormData(formRef.current), photoCount))
+      : [];
+  void formRevision;
+  const fieldInvalid = (field: VehicleFormField) => showFieldErrors && missingFields.includes(field);
   /** A model key that is a car of its own's id (a duplicate's model): that car, to offer as "Same model as …" */
   const sameAsModel = (key: string) => {
     if (!key || MODEL_TEMPLATES.some((template) => template.key === key)) return null;
@@ -1036,51 +644,13 @@ export function FleetComplianceSentinel({
         </div>
       </div>
 
-      {tally.length > 0 ? (
-        <section aria-label={copy.tallyTitle}>
-          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="m-0 text-[13px] font-semibold text-zinc-950">{copy.tallyTitle}</h2>
-            <span className="text-[11px] text-zinc-500">{copy.tallyHint}</span>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {tally.map((entry) => {
-              const off = entry.units - entry.active;
-              const chosen = filter === entry.key;
-              return (
-                <button
-                  key={entry.key}
-                  type="button"
-                  aria-pressed={chosen}
-                  onClick={() => setModelFilter(chosen ? null : entry.key)}
-                  className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-white px-3.5 py-2.5 text-left transition ${chosen ? "border-zinc-950 ring-1 ring-zinc-950" : "border-zinc-200 hover:border-zinc-300"}`}
-                >
-                  <span className={`text-2xl font-semibold tabular-nums ${entry.active > 0 ? "text-zinc-950" : "text-zinc-400"}`}>{entry.active}×</span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-medium text-zinc-950">{entry.name}</span>
-                    <span className={`block text-[11px] ${off > 0 ? "text-amber-700" : "text-zinc-500"}`}>
-                      {interpolate(off > 0 ? copy.tallySomeOff : copy.tallyAllOn, { units: entry.units, off })}
-                      {entry.key.startsWith("car:") ? ` · ${copy.tallyOwnCar}` : ""}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {filter ? (
-            <button type="button" onClick={() => setModelFilter(null)} className="mt-2 cursor-pointer text-xs font-semibold text-zinc-600 underline hover:text-zinc-950">
-              {copy.tallyShowAll}
-            </button>
-          ) : null}
-        </section>
-      ) : null}
-
       <div className="flex min-h-[32rem] w-full flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm">
           {displayList.length === 0 ? (
             <p className="p-8 text-center text-sm text-zinc-400">{copy.emptyFleet}</p>
           ) : view === "showcase" && selected ? (
             <div className="grid items-stretch gap-4 bg-zinc-50 p-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
               <div className="flex h-[36rem] flex-col overflow-y-auto rounded-2xl border border-zinc-200 bg-white">
-                {shown.map((veh) => {
+                {displayList.map((veh) => {
                   const on = veh.status === "available";
                   const active = veh.id === selected.id;
                   return (
@@ -1135,7 +705,7 @@ export function FleetComplianceSentinel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
-                  {shown.map((veh) => {
+                  {displayList.map((veh) => {
                     const comingSoon = modelComingSoon(veh);
                     const expectedWhen = modelExpected(veh);
                     const isAvailable = veh.status === "available";
@@ -1228,7 +798,7 @@ export function FleetComplianceSentinel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
-                  {shown.map((veh) => (
+                  {displayList.map((veh) => (
                     <tr key={veh.id} className="hover:bg-zinc-50/60 transition-colors">
                       <td className="px-4 py-3.5 font-medium text-zinc-950">{veh.name}</td>
                       <td className="px-3 py-3.5 font-mono text-zinc-700">{formatStoredDate(veh.apkExpiry, locale)}</td>
@@ -1346,9 +916,18 @@ export function FleetComplianceSentinel({
             <form
               ref={formRef}
               key={editor?.id ?? (copyFrom ? `copy-${copyFrom.id}` : "new")}
+              onInput={() => setFormRevision((n) => n + 1)}
+              onChange={() => setFormRevision((n) => n + 1)}
               onSubmit={(e) => {
                 e.preventDefault();
                 const data = new FormData(e.currentTarget);
+                const photos = data.getAll("galleryOrder").length || data.getAll("existingImages").length + data.getAll("images").filter((value) => value instanceof File && value.size > 0).length;
+                const missing = vehicleFormMissing(vehicleFormValuesFrom(data, photos));
+                if (missing.length > 0) {
+                  setShowFieldErrors(true);
+                  setFormError(missing.includes("photoCount") ? copy.photoRequired : copy.fieldRequired);
+                  return;
+                }
                 const submittedId = editor?.id;
                 startTransition(async () => {
                   const result = await addVehicle(data);
@@ -1389,10 +968,12 @@ export function FleetComplianceSentinel({
                     const rawPubKm = String(data.get("publicRatePerKm") ?? "").trim();
                     const nextCorpKm = rawCorpKm && rawCorpKm !== "—" ? parseEuroToCents(rawCorpKm) : null;
                     const nextPubKm = rawPubKm && rawPubKm !== "—" ? parseEuroToCents(rawPubKm) : null;
+                    const orderedUrls = data
+                      .getAll("galleryOrder")
+                      .map((value) => String(value))
+                      .flatMap((value) => (value.startsWith("keep:") ? [value.slice(5)] : []));
                     const replacedUrls = new Set(data.getAll("replacedImageUrls").map((v) => String(v)));
-                    const keptUrls = data
-                      .getAll("existingImages")
-                      .map((v) => String(v))
+                    const keptUrls = (orderedUrls.length > 0 ? orderedUrls : data.getAll("existingImages").map((v) => String(v)))
                       .filter((url) => url.startsWith("/") && !url.startsWith("//") && !replacedUrls.has(url));
 
                     if (submittedId) {
@@ -1430,7 +1011,6 @@ export function FleetComplianceSentinel({
                                 publicRatePerKm: nextPubKm ?? row.publicRatePerKm,
                                 images: keptUrls,
                                 modelKey: String(data.get("modelKey") ?? row.modelKey ?? "") || row.modelKey,
-                                canTowTrailer: data.get("canTowTrailer") === "on",
                               }
                             : row,
                         ),
@@ -1450,6 +1030,8 @@ export function FleetComplianceSentinel({
                       : result.error === "kmAllowance" ? copy.kmAllowanceInvalid
                       : result.error === "kmRate" ? copy.kmRateInvalid
                       : result.error === "seats" || result.error === "luggage" ? copy.seatsInvalid
+                      : result.error === "photo" ? copy.photoRequired
+                      : result.error === "required" ? copy.fieldRequired
                       : result.error === "range" ? copy.rangeInvalid
                       : result.error === "hours" ? copy.bookingHoursInvalid
                       : result.error === "apk-past" ? copy.apkPast
@@ -1483,6 +1065,7 @@ export function FleetComplianceSentinel({
                   defaultValue={source?.name ?? ""}
                   className={fieldClass}
                 />
+                {fieldInvalid("name") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.fieldRequired}</p> : null}
               </div>
               <div className="min-w-0">
                 <label className={labelClass} htmlFor="vehicle-plate">{copy.labelPlate}</label>
@@ -1531,9 +1114,10 @@ export function FleetComplianceSentinel({
                     min={1}
                     max={16}
                     placeholder={activeTemplate ? String(activeTemplate.seats) : "7"}
-                    defaultValue={source?.seats ?? ""}
+                    defaultValue={source?.seats ?? activeTemplate?.seats ?? ""}
                     className={fieldClass}
                   />
+                  {fieldInvalid("seats") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.seatsInvalid}</p> : null}
                 </div>
                 <div className="min-w-0">
                   <label className={labelClass} htmlFor="vehicle-luggage">{copy.labelLuggage}</label>
@@ -1544,9 +1128,10 @@ export function FleetComplianceSentinel({
                     min={0}
                     max={30}
                     placeholder={activeTemplate ? String(activeTemplate.luggage) : "6"}
-                    defaultValue={source?.luggage ?? ""}
+                    defaultValue={source?.luggage ?? activeTemplate?.luggage ?? ""}
                     className={fieldClass}
                   />
+                  {fieldInvalid("luggage") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.fieldRequired}</p> : null}
                 </div>
                 <div className="min-w-0">
                   <label className={labelClass} htmlFor="vehicle-range">{copy.labelRange}</label>
@@ -1562,16 +1147,6 @@ export function FleetComplianceSentinel({
                   />
                 </div>
               </div>
-
-              <label className="flex items-center gap-2 text-sm text-zinc-800">
-                <input
-                  type="checkbox"
-                  name="canTowTrailer"
-                  defaultChecked={source?.canTowTrailer !== false}
-                  className="size-4 rounded border-zinc-300"
-                />
-                {copy.labelTowBar}
-              </label>
 
               <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-3.5">
                 <div>
@@ -1654,9 +1229,10 @@ export function FleetComplianceSentinel({
                       name="rateWeekday"
                       inputMode="decimal"
                       placeholder={pdfRates.public.weekday}
-                      defaultValue={source?.rateWeekday != null ? (source.rateWeekday / 100).toFixed(2) : ""}
+                      defaultValue={source?.rateWeekday != null ? (source.rateWeekday / 100).toFixed(2) : pdfRates.public.weekday}
                       className={fieldClass}
                     />
+                    {fieldInvalid("rateWeekday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
                   </div>
                   <div className="min-w-0">
                     <label className={labelClass} htmlFor="vehicle-rate-saturday">{copy.labelRateSaturday}</label>
@@ -1665,9 +1241,10 @@ export function FleetComplianceSentinel({
                       name="rateSaturday"
                       inputMode="decimal"
                       placeholder={pdfRates.public.saturday}
-                      defaultValue={source?.rateSaturday != null ? (source.rateSaturday / 100).toFixed(2) : ""}
+                      defaultValue={source?.rateSaturday != null ? (source.rateSaturday / 100).toFixed(2) : pdfRates.public.saturday}
                       className={fieldClass}
                     />
+                    {fieldInvalid("rateSaturday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
                     <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{copy.rateHint}</p>
                   </div>
                   <div className="min-w-0">
@@ -1677,9 +1254,10 @@ export function FleetComplianceSentinel({
                       name="rateSunday"
                       inputMode="decimal"
                       placeholder={pdfRates.public.sunday}
-                      defaultValue={source?.rateSunday != null ? (source.rateSunday / 100).toFixed(2) : ""}
+                      defaultValue={source?.rateSunday != null ? (source.rateSunday / 100).toFixed(2) : pdfRates.public.sunday}
                       className={fieldClass}
                     />
+                    {fieldInvalid("rateSunday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
                     <p className="m-0 mt-1.5 text-[12px] leading-4 text-zinc-600">{copy.rateHint}</p>
                   </div>
                 </div>
@@ -1695,9 +1273,10 @@ export function FleetComplianceSentinel({
                       name="corpRateWeekday"
                       inputMode="decimal"
                       placeholder={pdfRates.corporate.weekday}
-                      defaultValue={source?.corpRateWeekday != null ? (source.corpRateWeekday / 100).toFixed(2) : ""}
+                      defaultValue={source?.corpRateWeekday != null ? (source.corpRateWeekday / 100).toFixed(2) : pdfRates.corporate.weekday}
                       className={fieldClass}
                     />
+                    {fieldInvalid("corpRateWeekday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
                   </div>
                   <div className="min-w-0">
                     <label className={labelClass} htmlFor="vehicle-corp-rate-saturday">{copy.labelRateSaturday}</label>
@@ -1706,9 +1285,10 @@ export function FleetComplianceSentinel({
                       name="corpRateSaturday"
                       inputMode="decimal"
                       placeholder={pdfRates.corporate.saturday}
-                      defaultValue={source?.corpRateSaturday != null ? (source.corpRateSaturday / 100).toFixed(2) : ""}
+                      defaultValue={source?.corpRateSaturday != null ? (source.corpRateSaturday / 100).toFixed(2) : pdfRates.corporate.saturday}
                       className={fieldClass}
                     />
+                    {fieldInvalid("corpRateSaturday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
                   </div>
                   <div className="min-w-0">
                     <label className={labelClass} htmlFor="vehicle-corp-rate-sunday">{copy.labelRateSunday}</label>
@@ -1717,9 +1297,10 @@ export function FleetComplianceSentinel({
                       name="corpRateSunday"
                       inputMode="decimal"
                       placeholder={pdfRates.corporate.sunday}
-                      defaultValue={source?.corpRateSunday != null ? (source.corpRateSunday / 100).toFixed(2) : ""}
+                      defaultValue={source?.corpRateSunday != null ? (source.corpRateSunday / 100).toFixed(2) : pdfRates.corporate.sunday}
                       className={fieldClass}
                     />
+                    {fieldInvalid("corpRateSunday") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.rateInvalid}</p> : null}
                   </div>
                 </div>
               </div>
@@ -1753,6 +1334,7 @@ export function FleetComplianceSentinel({
                         className={fieldClass}
                       />
                     )}
+                    {fieldInvalid("includedKmPerHour") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.kmAllowanceInvalid}</p> : null}
                   </div>
                   <div className="flex min-w-0 flex-col justify-end">
                     <label className={labelClass} htmlFor="vehicle-corp-rate-km">{copy.kmCorporateLabel}</label>
@@ -1770,6 +1352,7 @@ export function FleetComplianceSentinel({
                       defaultValue={source?.corporateRatePerKm != null ? (source.corporateRatePerKm / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
+                    {fieldInvalid("corporateRatePerKm") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.kmRateInvalid}</p> : null}
                   </div>
                   <div className="flex min-w-0 flex-col justify-end">
                     <label className={labelClass} htmlFor="vehicle-pub-rate-km">{copy.kmPublicLabel}</label>
@@ -1787,6 +1370,7 @@ export function FleetComplianceSentinel({
                       defaultValue={source?.publicRatePerKm != null ? (source.publicRatePerKm / 100).toFixed(2) : ""}
                       className={fieldClass}
                     />
+                    {fieldInvalid("publicRatePerKm") ? <p className="m-0 mt-1 text-[12px] font-medium text-rose-700">{copy.kmRateInvalid}</p> : null}
                   </div>
                 </div>
                 <p className="m-0 text-[12px] leading-4 text-zinc-600">{copy.kmAllowanceHint}</p>
@@ -1799,6 +1383,8 @@ export function FleetComplianceSentinel({
                 choose={copy.photosChoose}
                 drop={copy.photosDrop}
                 existing={source?.images ?? EMPTY_IMAGES}
+                error={fieldInvalid("photoCount") ? copy.photoRequired : null}
+                onCountChange={setPhotoCount}
               />
               {formError ? <p className="m-0 text-[12px] text-rose-700">{formError}</p> : null}
               <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-4">
@@ -1811,7 +1397,7 @@ export function FleetComplianceSentinel({
                 </button>
                 <button
                   type="submit"
-                  disabled={isPending}
+                  disabled={isPending || missingFields.length > 0}
                   className={solidButton}
                 >
                   {isPending ? copy.saving : editor ? copy.saveChanges : copy.registerCta}

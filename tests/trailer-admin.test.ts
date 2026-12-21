@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { euroCents, parseTrailerForm } from "../app/(admin)/admin/(app)/vehicles/trailer-rules.ts";
+import { groupTowModels } from "../lib/fleet/vehicles.ts";
 import { priceExtras, trailerHourlyRates } from "../lib/pricing/extras.ts";
 
 const form = (fields: Record<string, string | string[]>) => ({
@@ -13,6 +14,18 @@ test("trailer rates: euros typed with a comma or point become cents", () => {
   assert.equal(euroCents("€ 9.00"), 900);
   assert.equal(euroCents("0"), null);
   assert.equal(euroCents("abc"), null);
+});
+
+test("tow-bar list: duplicate rows of one model appear once", () => {
+  const models = groupTowModels([
+    { id: "audi", modelKey: "audi", name: "Audi A6 Sportback e-tron S edition", canTowTrailer: false },
+    { id: "audi_e_tron_gt", modelKey: "audi", name: "Audi A6 Sportback e-tron S edition", canTowTrailer: true },
+    { id: "hongqi_e_hs9", modelKey: "hongqi_e_hs9", name: "Hongqi E-HS9 President", canTowTrailer: true },
+  ]);
+  assert.deepEqual(models, [
+    { id: "audi", name: "Audi A6 Sportback e-tron S edition", canTow: true },
+    { id: "hongqi_e_hs9", name: "Hongqi E-HS9 President", canTow: true },
+  ]);
 });
 
 test("trailer form: status, both rates and the towing cars", () => {

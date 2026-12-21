@@ -1299,7 +1299,7 @@ export function ReviewStep({
                       <button type="button" aria-pressed={selected} onClick={() => setVehicleCount(item.key, selected ? 0 : 1)} className="flex w-full cursor-pointer flex-col gap-2 border-0 bg-transparent p-1 text-left">
                         {item.images?.[0] ? (
                           // eslint-disable-next-line @next/next/no-img-element
-                          <img src={item.images[0]} alt="" className="aspect-[16/10] w-full rounded-lg object-cover" />
+                          <img src={item.images[0]} alt="" loading="eager" decoding="async" className="aspect-[16/10] w-full rounded-lg object-cover" />
                         ) : (
                           <span className="block aspect-[16/10] w-full rounded-lg bg-ink-100" />
                         )}

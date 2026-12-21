@@ -5,6 +5,7 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
 import { formatCents, type Segment } from "@/lib/pricing/rates";
 import { CHOCOLATE_OPTIONS, cleanExtras, EXTRA_KEYS, EXTRAS, MAX_PER_EXTRA, TRAILER_KEY, type ExtraKey, type ExtraPick } from "@/lib/pricing/extras";
+import { stableMediaUrl } from "@/lib/fleet/preload-images";
 import type { AddOnsCopy, BookingCopy } from "./copy";
 import { Check } from "./parts";
 
@@ -113,7 +114,7 @@ export function ExtrasStep({
         >
           <div className="relative aspect-[4/3] w-full overflow-hidden rounded-[11px] bg-[#ffffff]">
             {/* eslint-disable-next-line @next/next/no-img-element -- small product photo from /public; next/image would need sizes per breakpoint for no gain here */}
-            <img src={spec.image} alt="" className={`absolute inset-0 h-full w-full object-contain ${PHOTO_SCALE[key] ?? ""}`} />
+            <img src={stableMediaUrl(spec.image)} alt="" loading="eager" decoding="async" className={`absolute inset-0 h-full w-full object-contain ${PHOTO_SCALE[key] ?? ""}`} />
           </div>
           <div className="flex flex-1 flex-col gap-1.5 px-1.5 pt-3 pb-1.5">
             <h3 className="m-0 text-[15px] leading-snug font-semibold">{name}</h3>

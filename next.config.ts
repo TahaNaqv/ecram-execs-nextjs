@@ -100,6 +100,10 @@ const nextConfig: NextConfig = {
         // Asset filenames are not content-hashed, so keep this short enough for replacements to show up
         headers: [{ key: "Cache-Control", value: "public, max-age=604800, stale-while-revalidate=86400" }],
       },
+      {
+        source: "/add-ons/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=604800, stale-while-revalidate=86400" }],
+      },
     ];
   },
 };

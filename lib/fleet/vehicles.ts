@@ -471,6 +471,30 @@ export function vehicleModel(row: { id: string; modelKey?: string | null }): Veh
 
 const UPCOMING_KEYS = new Set(UPCOMING.map((car) => car.key));
 
+/** One tow-bar choice per model. Duplicate vehicle rows of the same model share the choice. */
+export function groupTowModels(
+  rows: readonly { id: string; modelKey?: string | null; name: string; canTowTrailer: boolean }[],
+): { id: string; name: string; canTow: boolean }[] {
+  const groups = new Map<string, { id: string; name: string; canTow: boolean; namedFromModel: boolean }>();
+  for (const row of rows) {
+    const key = fleetModelKey(row);
+    const name = displayVehicleName(row.name);
+    const current = groups.get(key);
+    if (!current) {
+      groups.set(key, { id: key, name, canTow: row.canTowTrailer, namedFromModel: row.id === key });
+      continue;
+    }
+    if (row.canTowTrailer) current.canTow = true;
+    if (row.id === key && !current.namedFromModel) {
+      current.name = name;
+      current.namedFromModel = true;
+    }
+  }
+  return [...groups.values()]
+    .map(({ id, name, canTow }) => ({ id, name, canTow }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /**
  * The model a registered car counts under everywhere (booking form, capacity, rates, tally): its printed model, else the
  * car it was duplicated from (Duplicate stores that car's id as model_key, the client 20 Dec 2026), else its own id. An

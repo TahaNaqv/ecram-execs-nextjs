@@ -12,6 +12,7 @@ import { refresh } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { galleryImages, fleetImageSlot } from "@/lib/fleet/gallery-images";
+import { parseGalleryOrder } from "@/lib/fleet/gallery-order";
 import { MAX_VEHICLE_PHOTOS } from "@/lib/fleet/photo-rules";
 import { adoptFleetImages, pruneFleetImages, removeFleetImages, saveFleetImages } from "@/lib/fleet/image-store";
 import {
@@ -190,8 +191,7 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   if (modelText && modelKey === undefined) return { ok: false, error: "model" };
   const trailer = isTrailerVehicle({ id: existingId, modelKey, name });
   if (trailer) return { ok: false, error: "name" };
-  // An unchecked checkbox is omitted from FormData, so absence means the tow bar is off.
-  const canTowTrailer = formData.get("canTowTrailer") === "on" || formData.get("canTowTrailer") === "true";
+  // Tow bars are set on the luggage trailer card. A vehicle save leaves an existing flag alone.
   const rawAllowance = optionalText(formData, "includedKmPerHour");
   const includedKmPerHour = trailer || rawAllowance === "—" ? null : optionalInt(formData, "includedKmPerHour", 0, 10000);
   const rawCorpKm = optionalText(formData, "corporateRatePerKm");
@@ -201,15 +201,21 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
 
   const evRangeKm = optionalInt(formData, "evRangeKm", 0, 2000);
   if (optionalText(formData, "evRangeKm") && evRangeKm == null) return { ok: false, error: "range" };
-  if (optionalText(formData, "seats") && seats == null) return { ok: false, error: "seats" };
-  if (optionalText(formData, "luggage") && luggage == null) return { ok: false, error: "luggage" };
-  if (optionalText(formData, "rateWeekday") && rateWeekday == null) return { ok: false, error: "rate" };
-  if (optionalText(formData, "rateSaturday") && rateSaturday == null) return { ok: false, error: "rate" };
-  if (optionalText(formData, "rateSunday") && rateSunday == null) return { ok: false, error: "rate" };
-  if (optionalText(formData, "corpRateWeekday") && corpRateWeekday == null) return { ok: false, error: "rate" };
-  if (optionalText(formData, "corpRateSaturday") && corpRateSaturday == null) return { ok: false, error: "rate" };
-  if (optionalText(formData, "corpRateSunday") && corpRateSunday == null) return { ok: false, error: "rate" };
-  if (!trailer && rawAllowance && rawAllowance !== "—" && includedKmPerHour == null) return { ok: false, error: "kmAllowance" };
+  if (seats == null) return { ok: false, error: "seats" };
+  if (luggage == null) return { ok: false, error: "luggage" };
+  const weekendRate = (key: string, cents: number | null) => {
+    const raw = optionalText(formData, key);
+    if (raw === "0" || raw === "0.0" || raw === "0.00" || raw === "0,00") return 0;
+    return cents;
+  };
+  if (rateWeekday == null || weekendRate("rateSaturday", rateSaturday) == null || weekendRate("rateSunday", rateSunday) == null) {
+    return { ok: false, error: "rate" };
+  }
+  if (corpRateWeekday == null || weekendRate("corpRateSaturday", corpRateSaturday) == null || weekendRate("corpRateSunday", corpRateSunday) == null) {
+    return { ok: false, error: "rate" };
+  }
+  if (!trailer && includedKmPerHour == null) return { ok: false, error: "kmAllowance" };
+  if (!trailer && (corporateRatePerKm == null || publicRatePerKm == null)) return { ok: false, error: "kmRate" };
   if (rawCorpKm && rawCorpKm !== "—" && corporateRatePerKm == null) return { ok: false, error: "kmRate" };
   if (rawPubKm && rawPubKm !== "—" && publicRatePerKm == null) return { ok: false, error: "kmRate" };
 
@@ -267,9 +273,22 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   if (insurance && insurance < today && insurance !== before?.insuranceExpiry) return { ok: false, error: "insurance-past" };
 
   const files = imageFiles(formData).filter((file) => file.size > 0);
+  const replacementFiles = formData.getAll("replacements").filter((value): value is File => value instanceof File && value.size > 0);
+  const order = parseGalleryOrder(formData.getAll("galleryOrder").map(String));
   const replaced = new Set(formData.getAll("replacedImageUrls").map(String));
-  let kept = galleryImages(formData.getAll("existingImages").map(String).filter((url) => !replaced.has(url)));
-  if (kept.length + files.length > MAX_VEHICLE_PHOTOS) return { ok: false, error: "count" };
+  let kept = galleryImages(
+    order
+      ? order.flatMap((token) => (token.kind === "keep" ? [token.url] : []))
+      : formData.getAll("existingImages").map(String).filter((url) => !replaced.has(url)),
+  );
+  const uploadCount = order
+    ? order.filter((token) => token.kind === "replace" || token.kind === "new").length
+    : files.length;
+  if (order && (order.filter((token) => token.kind === "new").length !== files.length || order.filter((token) => token.kind === "replace").length !== replacementFiles.length)) {
+    return { ok: false, error: "count" };
+  }
+  if ((order ? order.length : kept.length + files.length) < 1) return { ok: false, error: "photo" };
+  if ((order ? order.length : kept.length + files.length) > MAX_VEHICLE_PHOTOS) return { ok: false, error: "count" };
   let id = existingId && slug(existingId) === existingId ? existingId : slug(name);
   if (!id) return { ok: false, error: "name" };
 
@@ -284,14 +303,37 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     if (!existingId) await removeFleetImages(id);
     return { ok: false, error: adopted.error };
   }
+  const adoptedByOriginal = new Map(kept.map((url, index) => [url, adopted.urls[index] ?? url]));
   kept = adopted.urls;
   const keptSlots = kept.map((url) => fleetImageSlot(id, url)).filter((slot): slot is number => slot != null);
-  const saved = await saveFleetImages(id, files, { replace: keptSlots.length === 0, reserved: keptSlots });
+  const uploads = order
+    ? order.flatMap((token) => {
+        if (token.kind === "replace") {
+          const file = replacementFiles.shift();
+          return file ? [file] : [];
+        }
+        if (token.kind === "new") {
+          const file = files.shift();
+          return file ? [file] : [];
+        }
+        return [];
+      })
+    : files;
+  const saved = await saveFleetImages(id, uploads, { replace: keptSlots.length === 0, reserved: keptSlots });
   if (!saved.ok) {
     if (!existingId) await removeFleetImages(id);
     return { ok: false, error: saved.error };
   }
-  const images = galleryImages([...kept, ...saved.urls]);
+  const savedUrls = [...saved.urls];
+  const images = galleryImages(
+    order
+      ? order.map((token) => {
+          if (token.kind === "keep") return adoptedByOriginal.get(token.url) ?? token.url;
+          return savedUrls.shift() ?? "";
+        })
+      : [...kept, ...saved.urls],
+  );
+  if (images.length < 1) return { ok: false, error: "photo" };
 
   const allowanceProvided = !trailer && rawAllowance != null && rawAllowance !== "—";
   const corpKmProvided = rawCorpKm != null && rawCorpKm !== "—";
@@ -362,7 +404,6 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
     luxuryFeatures,
     luggageDescription,
     amenities,
-    canTowTrailer,
   };
 
   // Duplicate (admin Fleet page): the new car starts switched off and keeps the original's coming-soon state, so a model that
@@ -370,12 +411,22 @@ export async function addVehicle(formData: FormData): Promise<{ ok: boolean; err
   const copyFromId = existingId ? null : optionalText(formData, "copyFrom");
   const [copySourceRow] = copyFromId
     ? await db
-        .select({ comingSoon: vehicles.comingSoon, comingSoonExpected: vehicles.comingSoonExpected })
+        .select({
+          comingSoon: vehicles.comingSoon,
+          comingSoonExpected: vehicles.comingSoonExpected,
+          canTowTrailer: vehicles.canTowTrailer,
+        })
         .from(vehicles)
         .where(eq(vehicles.id, copyFromId))
         .limit(1)
     : [];
-  const copySource = copySourceRow ? { comingSoon: copySourceRow.comingSoon, comingSoonExpected: copySourceRow.comingSoonExpected } : null;
+  const copySource = copySourceRow
+    ? {
+        comingSoon: copySourceRow.comingSoon,
+        comingSoonExpected: copySourceRow.comingSoonExpected,
+        canTowTrailer: copySourceRow.canTowTrailer,
+      }
+    : null;
 
   const writeVehicleRow = async (rowValues: Partial<typeof catalog> & Pick<typeof catalog, "name">) => {
     if (existingId) {

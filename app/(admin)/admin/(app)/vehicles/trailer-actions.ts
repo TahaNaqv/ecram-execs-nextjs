@@ -6,7 +6,7 @@ import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { publishFleetRevalidation, readStoredRateOverrides, writeStoredRateOverrides } from "@/lib/admin/vehicle-rates";
 import { MAX_EXPECTED_LENGTH } from "@/lib/fleet/coming-soon";
-import { isTrailerVehicle } from "@/lib/fleet/vehicles";
+import { fleetModelKey, isTrailerVehicle } from "@/lib/fleet/vehicles";
 import { TRAILER_KEY, TRAILER_RATE_KEY } from "@/lib/pricing/extras";
 import { parseTrailerForm } from "./trailer-rules";
 
@@ -21,10 +21,12 @@ export async function saveTrailer(formData: FormData): Promise<{ ok: true } | { 
   if ("error" in parsed) return parsed;
 
   const rows = await db.select({ id: schema.vehicles.id, modelKey: schema.vehicles.modelKey, name: schema.vehicles.name }).from(schema.vehicles);
-  // Only the cars the form showed: one added since the page loaded keeps its own tow-bar setting
+  // Only the models the form showed: a model added since the page loaded keeps its own tow-bar setting.
+  // Every vehicle row of a shown model takes the same tow-bar flag.
   const shown = new Set(formData.getAll("shown").map(String));
-  const cars = rows.filter((row) => !isTrailerVehicle(row) && shown.has(row.id));
-  const unknown = parsed.tow.filter((id) => !cars.some((car) => car.id === id));
+  const cars = rows.filter((row) => !isTrailerVehicle(row) && shown.has(fleetModelKey(row)));
+  const shownModels = new Set(cars.map((car) => fleetModelKey(car)));
+  const unknown = parsed.tow.filter((id) => !shownModels.has(id));
   if (unknown.length > 0) return { error: "A chosen car is no longer in the fleet. Reload the page and try again." };
 
   const overrides = await readStoredRateOverrides();
@@ -40,7 +42,7 @@ export async function saveTrailer(formData: FormData): Promise<{ ok: true } | { 
     if (addon) await tx.update(schema.addons).set(values).where(eq(schema.addons.key, TRAILER_KEY));
     else await tx.insert(schema.addons).values({ key: TRAILER_KEY, name: "Luggage trailer", ...values });
     for (const car of cars) {
-      await tx.update(schema.vehicles).set({ canTowTrailer: parsed.tow.includes(car.id) }).where(eq(schema.vehicles.id, car.id));
+      await tx.update(schema.vehicles).set({ canTowTrailer: parsed.tow.includes(fleetModelKey(car)) }).where(eq(schema.vehicles.id, car.id));
     }
   });
   await writeStoredRateOverrides(admin.id, overrides);

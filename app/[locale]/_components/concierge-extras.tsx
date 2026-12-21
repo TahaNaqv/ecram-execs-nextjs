@@ -185,7 +185,8 @@ export function ExtrasCarousel({
                 <img
                   src={item.image || spec.image}
                   alt=""
-                  loading="lazy"
+                  loading="eager"
+                  decoding="async"
                   draggable={false}
                   className="absolute inset-0 h-full w-full object-contain"
                 />

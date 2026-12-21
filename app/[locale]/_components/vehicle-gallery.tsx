@@ -1,9 +1,10 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { galleryImages } from "@/lib/fleet/gallery-images";
+import { preloadMedia, stableMediaUrl } from "@/lib/fleet/preload-images";
 import { interpolate } from "@/lib/i18n/interpolate";
 
 export type GalleryCopy = {
@@ -27,7 +28,7 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
 );
 
 export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes = "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw", showIndex = false }: { name: string; images: string[]; alt: string; copy: GalleryCopy; fit?: "cover" | "contain"; /** How wide the photo shows, for the image optimiser. */ sizes?: string; /** Keep the "1 / N" pill visible even when there is only one photo. */ showIndex?: boolean }) {
-  const photos = galleryImages(images);
+  const photos = useMemo(() => galleryImages(images).map(stableMediaUrl), [images]);
   const photoKey = photos.join("|");
   const [index, setIndex] = useState(0);
   const [failed, setFailed] = useState<string[]>([]);
@@ -61,6 +62,9 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
 
   const gliding = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(gliding.current), []);
+  useEffect(() => {
+    preloadMedia(photoKey ? photoKey.split("|") : []);
+  }, [photoKey]);
 
   const go = (to: number, event?: { preventDefault(): void; stopPropagation(): void }) => {
     event?.preventDefault();
@@ -154,6 +158,8 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
               alt={many ? `${alt} (${i + 1}/${shown.length})` : alt}
               fill
               sizes={sizes}
+              loading="eager"
+              fetchPriority={i === 0 ? "high" : "low"}
               unoptimized={src.startsWith("/api/fleet-images/")}
               onError={() => drop(src)}
             />
@@ -221,6 +227,7 @@ export function VehicleGallery({ name, images, alt, copy, fit = "cover", sizes =
                   alt={alt}
                   fill
                   sizes="96vw"
+                  loading="eager"
                   unoptimized={shown[safeIndex].startsWith("/api/fleet-images/")}
                   onError={() => drop(shown[safeIndex])}
                 />

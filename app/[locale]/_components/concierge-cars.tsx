@@ -173,7 +173,7 @@ export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose
               <div className="relative aspect-[16/10] w-full overflow-hidden bg-ink-900">
                 {car.image ? (
                   // eslint-disable-next-line @next/next/no-img-element -- a small cover photo from /public, as in the booking flow's car step
-                  <img src={car.image} alt="" loading="lazy" draggable={false} className="h-full w-full object-contain" />
+                  <img src={car.image} alt="" loading="eager" decoding="async" draggable={false} className="h-full w-full object-contain" />
                 ) : (
                   <span className="grid h-full place-items-center px-4 text-center text-sm font-semibold text-white">{car.name}</span>
                 )}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fleetModelKey, switchedOffKeys } from "../lib/fleet/vehicles.ts";
+import { fleetModelKey, groupTowModels, switchedOffKeys } from "../lib/fleet/vehicles.ts";
 import { comingSoonFromRows } from "../lib/fleet/coming-soon.ts";
 import { modelTally, tallyKey } from "../lib/fleet/tally.ts";
 
@@ -21,6 +21,21 @@ test("fleetModelKey: printed model, the first car of a duplicate, else the car's
   // The E-Class keeps its own id (its model_key is an upcoming model's, not a group); its copy joins it
   assert.equal(fleetModelKey(eClass), eClass.id);
   assert.equal(fleetModelKey(eClassCopy), eClass.id);
+});
+
+test("the luggage trailer tow list shows one row per model", () => {
+  assert.deepEqual(
+    groupTowModels([
+      { id: "audi", modelKey: "audi", name: "Audi A6 Sportback e-tron S edition", canTowTrailer: false },
+      { id: "audi_a6_2", modelKey: "audi", name: "Audi A6 Sportback e-tron S edition", canTowTrailer: true },
+      { ...lyriq, canTowTrailer: true },
+      { ...lyriqCopy, canTowTrailer: false },
+    ]),
+    [
+      { id: "audi", name: "Audi A6 Sportback e-tron S edition", canTow: true },
+      { id: lyriq.id, name: lyriq.name, canTow: true },
+    ],
+  );
 });
 
 test("a duplicate counts with its first car in the tally", () => {

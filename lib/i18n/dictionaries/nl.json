@@ -1784,6 +1784,8 @@
       "imageCount": "Maximaal 8 foto's per voertuig.",
       "rateInvalid": "Vul het uurtarief in euro's in.",
       "seatsInvalid": "Vul het aantal zitplaatsen in.",
+      "fieldRequired": "Dit veld is verplicht.",
+      "photoRequired": "Voeg minstens één foto toe.",
       "formError": "Het voertuig kon niet worden opgeslagen. Controleer de gegevens en probeer het opnieuw.",
       "serviceTitle": "Onderhoud inplannen",
       "serviceNote": "Plan een APK en accudiagnose voor voertuigen op de standplaats.",

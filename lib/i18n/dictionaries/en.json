@@ -1950,6 +1950,8 @@
       "imageCount": "Maximum of 8 photographs allowed per vehicle.",
       "rateInvalid": "Enter the hourly rate in euros.",
       "seatsInvalid": "Enter the number of seats.",
+      "fieldRequired": "This field is required.",
+      "photoRequired": "Add at least one photograph.",
       "formError": "The vehicle could not be saved. Check the details and try again.",
       "serviceTitle": "Schedule Maintenance Service",
       "serviceNote": "Book routine APK and battery diagnostics for depot vehicles.",

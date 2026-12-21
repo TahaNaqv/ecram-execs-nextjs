@@ -6,7 +6,8 @@ import { bookingTotalEuros, defaultExtraKmRate, defaultKmPerHour, RATE_OVERRIDES
 import { requireAdmin } from "@/lib/auth/session";
 import { comingSoonKeys, unitIsAvailable } from "@/lib/fleet/catalog";
 import { readRegisteredVehicles } from "@/lib/fleet/repository";
-import { displayVehicleName, fleetModelKey, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
+import { galleryImages } from "@/lib/fleet/gallery-images";
+import { displayVehicleName, fleetModelKey, isTrailerKey, isTrailerVehicle, normalizeVehicleKey, vehicleByKey, vehicleModel } from "@/lib/fleet/vehicles";
 import { db, schema } from "@/lib/db";
 const { vehicles: v, quoteRequests: q, drivers: d, requestEvents: ev, adminUsers, corporateContacts: c } = schema;
 
@@ -295,7 +296,12 @@ export const getAllVehicles = cache(async (): Promise<VehicleRow[]> => {
     return {
       ...row,
       name: displayVehicleName(row.name),
-      images: row.images ?? [],
+      images: (() => {
+        const stored = galleryImages(row.images);
+        if (stored.length > 0) return stored;
+        const printed = vehicleModel(row);
+        return printed ? galleryImages(vehicleByKey(printed)?.images ?? []) : [];
+      })(),
       amenities: row.amenities ?? [],
       apkExpiry: asCalendarDate(row.apkExpiry),
       insuranceExpiry: asCalendarDate(row.insuranceExpiry),

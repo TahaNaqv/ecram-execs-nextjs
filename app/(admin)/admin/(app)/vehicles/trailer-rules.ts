@@ -6,7 +6,7 @@ export type TrailerForm = {
   /** Hourly, before VAT, euro cents */
   publicCents: number;
   corporateCents: number;
-  /** Ids of the cars that have a tow bar */
+  /** Model keys (fleetModelKey) of the cars that have a tow bar */
   tow: string[];
 };
 

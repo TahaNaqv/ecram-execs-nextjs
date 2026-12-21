@@ -4,14 +4,10 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { getAllVehicles, getFleetUsage, getUpcomingServices } from "@/lib/admin/live-queries";
-import { formatStamp } from "@/lib/corporate/format";
-import { fleetBaseSetting } from "@/lib/fleet/base-store";
-import { interpolate } from "@/lib/i18n/interpolate";
-import { FleetBaseCard } from "./base-card";
 import { VehiclesComingSoonSync } from "./vehicles-coming-soon-sync";
 import { fleetSoonModels, liveRateOverrides, MAX_EXPECTED_LENGTH } from "@/lib/fleet/catalog";
 import { readAddonOffers } from "@/lib/addons/offers";
-import { displayVehicleName, isTrailerVehicle } from "@/lib/fleet/vehicles";
+import { groupTowModels, isTrailerVehicle } from "@/lib/fleet/vehicles";
 import { TRAILER_KEY, trailerHourlyRates } from "@/lib/pricing/extras";
 import { TrailerCard, type TrailerCardData } from "./trailer-card";
 
@@ -37,9 +33,8 @@ async function VehiclesContent() {
     description:
       "Manage luxury electric vehicle inventory, ILT compliance telemetry, and automated driver credential blocks.",
   };
-  const [vehicles, base, usage, services, addonOffers, overrides] = await Promise.all([
+  const [vehicles, usage, services, addonOffers, overrides] = await Promise.all([
     getAllVehicles(),
-    fleetBaseSetting(),
     getFleetUsage(),
     getUpcomingServices(),
     readAddonOffers(),
@@ -52,29 +47,12 @@ async function VehiclesContent() {
     expected: trailerAddon?.expected ?? null,
     publicCents: trailerRates.public,
     corporateCents: trailerRates.corporate,
-    cars: vehicles
-      .filter((row) => !isTrailerVehicle(row))
-      .map((row) => ({ id: row.id, name: displayVehicleName(row.name), canTow: row.canTowTrailer }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
+    cars: groupTowModels(vehicles.filter((row) => !isTrailerVehicle(row))),
   };
-  const saved = base.updatedAt
-    ? interpolate(base.updatedBy ? admin.vehicles.baseSavedBy : admin.vehicles.baseSavedAt, {
-        name: base.updatedBy ?? "",
-        when: formatStamp(base.updatedAt, me.locale),
-      })
-    : null;
 
   return (
     <div className="w-full space-y-8 p-6 md:p-8">
       <h1 className="text-2xl font-semibold tracking-tight text-zinc-950">{t.title}</h1>
-
-      <FleetBaseCard
-        key={`${base.base?.address ?? ""}|${base.base?.placeId ?? ""}`}
-        base={base.base}
-        saved={saved}
-        locale={me.locale}
-        copy={admin.vehicles}
-      />
 
       <TrailerCard data={trailer} maxExpected={MAX_EXPECTED_LENGTH} />
 
