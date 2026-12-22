@@ -78,7 +78,7 @@ test("the account page is behind sign-in, and the sign-in screens stay out of se
 
   const sitemap = await (await request.get("/sitemap.xml")).text();
   expect(sitemap).toContain("/en/corporate-partner</loc>");
-  for (const hidden of ["corporate-partner/login", "corporate-partner/signup", "corporate-partner/forgot-password", "corporate-partner/account", "zakelijke-partner/inloggen"]) {
+  for (const hidden of ["corporate-partner/login", "corporate-partner/signup", "corporate-partner/forgot-password", "corporate-partner/setup-password", "corporate-partner/account", "zakelijke-partner/inloggen"]) {
     expect(sitemap).not.toContain(hidden);
   }
 });

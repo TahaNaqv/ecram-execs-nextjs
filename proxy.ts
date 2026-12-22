@@ -35,6 +35,33 @@ export function proxy(request: NextRequest) {
   // and would otherwise be redirected under a locale prefix.
   if (/\.[^/]+$/.test(pathname)) return;
 
+  // Older unprefixed corporate portal URLs now live under the localized Corporate Partner routes.
+  if (pathname === "/corporate" || pathname.startsWith("/corporate/")) {
+    const locale = detectLocale(request);
+    const booking = pathname.match(/^\/corporate\/bookings\/(EE-[A-Z0-9]{6})$/);
+    const target =
+      pathname === "/corporate/login" ? localizedPath("/corporate-partner/login", locale)
+      : pathname === "/corporate/setup-password" ? localizedPath("/corporate-partner/setup-password", locale)
+      : pathname === "/corporate/bookings/new" ? localizedPath("/corporate-partner/account/new-booking", locale)
+      : pathname === "/corporate/billing" ? localizedPath("/corporate-partner/account/billing", locale)
+      : booking ? `${localizedPath("/corporate-partner/account/booking", locale)}?ref=${booking[1]}`
+      : localizedPath("/corporate-partner/account", locale);
+    const url = new URL(target, request.url);
+    if (!booking) url.search = request.nextUrl.search;
+    return rememberLocale(NextResponse.redirect(url), request, locale);
+  }
+
+  // Introducer portal: never locale-prefixed. The setup link and login stay public; every other page re-checks the session.
+  if (pathname === "/introducer" || pathname.startsWith("/introducer/")) {
+    if (pathname === "/introducer/login" || pathname === "/introducer/setup-password") return;
+    if (!request.cookies.has("ee_introducer_session")) {
+      const url = new URL("/introducer/login", request.url);
+      url.searchParams.set("next", pathname);
+      return NextResponse.redirect(url);
+    }
+    return NextResponse.next();
+  }
+
   // ── Admin: never locale-prefixed; locale comes from admin_users.locale instead.
   if (pathname === "/admin" || pathname.startsWith("/admin/")) {
     // Signed out by nature: the login, and the password reset (request a link, then the link's page). Without these two

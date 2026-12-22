@@ -75,6 +75,7 @@ export async function saveBilling(contactId: string, input: BillingInput): Promi
       billingCountry: input.country,
       vatNumber: input.vatNumber,
       invoiceEmail: input.invoiceEmail,
+      billingEmail: input.invoiceEmail,
       updatedAt: new Date(),
     })
     .where(eq(c.id, contactId))

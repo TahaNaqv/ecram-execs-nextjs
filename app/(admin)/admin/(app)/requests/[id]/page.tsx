@@ -123,6 +123,8 @@ async function RequestDetail({ params, fromEnquiries }: Pick<PageProps<"/admin/r
  * Null only when there is no payment plan and nothing has been received (old quote flow).
  */
 async function payState(r: QuoteRequest, totalCents: number): Promise<PayState> {
+  // Corporate credit accounts are invoiced. The card-at-booking prompt does not apply.
+  if (r.invoiceTermsDays) return null;
   const paid = await bookingReceivedCents(r.id, mollieConfig()?.mode);
   if (paid <= 0) {
     // No plan and no receipt: hide the fee/full review chrome; badge still uses OPEN/PENDING.
@@ -214,8 +216,9 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           : r.paymentStatus;
   const bookedOn = amsterdamDay(r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt));
   const notice = leadNotice(r.pickupAt, bookedOn);
-  const leadCopy =
-    notice === "short"
+  const leadCopy = r.invoiceTermsDays
+    ? null
+    : notice === "short"
       ? d.admin.review.windowShort
       : notice === "month"
         ? d.admin.review.windowMonth

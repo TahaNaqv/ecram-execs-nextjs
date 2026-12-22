@@ -141,9 +141,9 @@ export function upfrontCents(plan: PaymentPlan, totalCents: number, price: Pick<
   return plan === "C" ? totalCents : Math.min(totalCents, serviceFeeCents(price));
 }
 
-/** A corporate partner's invoice window, or null when they pay the balance by card. */
-export function invoiceTerms(days: number | null | undefined): 7 | 14 | 30 | null {
-  return days === 7 || days === 14 || days === 30 ? days : null;
+/** A corporate partner's invoice window, or null when they pay the balance by card. 14 and 30 remain readable on older bookings. */
+export function invoiceTerms(days: number | null | undefined): 3 | 7 | 14 | 30 | null {
+  return days === 3 || days === 7 || days === 14 || days === 30 ? days : null;
 }
 
 export type LaunchSchedule = {

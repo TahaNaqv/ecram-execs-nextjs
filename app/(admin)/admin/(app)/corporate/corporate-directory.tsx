@@ -1,16 +1,14 @@
 "use client";
 
-import { useEffect, useState, useTransition, type FormEvent } from "react";
+import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { SearchIcon, PlusIcon, XIcon, BriefcaseIcon } from "../../_components/icons";
 import type { CorporatePartnerRow } from "@/lib/admin/live-queries";
-import { addCorporatePartner, deleteCorporatePartner, updateCorporatePartner } from "@/lib/admin/corporate-actions";
-import { normalizePassword, passwordStrong } from "@/lib/corporate/validation";
+import { deleteCorporatePartner } from "@/lib/admin/corporate-actions";
 import { refreshOnce } from "@/lib/nav/refresh-once";
-import { cleanPhoneInput, phoneLengthOk } from "@/lib/phone";
-
-const ADMIN_PASSWORD_MIN = 8;
+import { E164, corporateVatLiveError, kvkLiveError, maskCorporateVat, maskCountry, maskKvk } from "@/lib/validation/partner-fields";
+import { AdminPhoneField } from "../../_components/admin-phone-field";
 import { formatEuro, formatPickup, STATUS_STYLE } from "@/lib/admin/format";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -23,43 +21,7 @@ type HubCopy = Dictionary["admin"]["corporate"]["hub"];
 /** A plain text box. Chromium will not move a caret through type=email, and overflow on the input stops arrow keys from scrolling the value. */
 const emailField =
   "box-border w-full min-w-0 max-w-full bg-white text-zinc-900 [text-overflow:clip] focus:outline-none focus:ring-2 focus:ring-black/5";
-const phoneField =
-  "box-border min-w-0 max-w-full flex-1 border-0 bg-transparent px-3 font-mono text-sm text-zinc-900 outline-none [text-overflow:clip]";
-
-const phoneError = "Enter a phone number with 8 to 15 digits for the selected country.";
-
-function keepPartnerPhone(event: FormEvent<HTMLInputElement>) {
-  const input = event.currentTarget;
-  const code = (input.form?.elements.namedItem("countryCode") as HTMLSelectElement | null)?.value ?? "+31";
-  const next = cleanPhoneInput(input.value, code);
-  if (input.value !== next) input.value = next;
-}
-const countryField =
-  "w-[6.75rem] shrink-0 cursor-pointer border-0 border-r border-zinc-200 bg-transparent px-2 text-xs font-mono text-zinc-700 outline-none";
-
-const COUNTRY_CODES = [
-  { code: "+31", label: "NL +31" },
-  { code: "+92", label: "PK +92" },
-  { code: "+32", label: "BE +32" },
-  { code: "+49", label: "DE +49" },
-  { code: "+33", label: "FR +33" },
-  { code: "+44", label: "GB +44" },
-  { code: "+41", label: "CH +41" },
-  { code: "+43", label: "AT +43" },
-  { code: "+34", label: "ES +34" },
-  { code: "+39", label: "IT +39" },
-  { code: "+352", label: "LU +352" },
-  { code: "+351", label: "PT +351" },
-  { code: "+353", label: "IE +353" },
-  { code: "+45", label: "DK +45" },
-  { code: "+46", label: "SE +46" },
-  { code: "+47", label: "NO +47" },
-  { code: "+358", label: "FI +358" },
-  { code: "+354", label: "IS +354" },
-  { code: "+1", label: "US/CA +1" },
-  { code: "+971", label: "AE +971" },
-  { code: "+966", label: "SA +966" },
-];
+const phoneError = "Enter the phone in international format, starting with + and the country code.";
 
 function BillingPanel({ partner, copy }: { partner: CorporatePartnerRow; copy: HubCopy }) {
   const billing = partner.billing;
@@ -118,8 +80,11 @@ export function CorporateDirectoryHub({
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
-  const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [confirmPasswordError, setConfirmPasswordError] = useState<string | null>(null);
+  const [addKvk, setAddKvk] = useState("");
+  const [addVat, setAddVat] = useState("");
+  const [addCountry, setAddCountry] = useState("NL");
+  const [editKvk, setEditKvk] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [partnerToDelete, setPartnerToDelete] = useState<CorporatePartnerRow | null>(null);
 
   if (initialPartners !== partnerSource) {
@@ -146,49 +111,31 @@ export function CorporateDirectoryHub({
   const handleAddPartner = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setAddError(null);
-    setPasswordError(null);
-    setConfirmPasswordError(null);
     const formElement = e.currentTarget;
     const formData = new FormData(formElement);
 
-    // Combine country code and phone number
-    const countryCode = (formData.get("countryCode") as string) || "+31";
-    const rawPhone = cleanPhoneInput((formData.get("phoneRaw") as string) || "", countryCode);
-    if (!phoneLengthOk(countryCode, rawPhone)) {
+    const phone = String(formData.get("phone") ?? "");
+    if (!E164.test(phone)) {
       setAddError(phoneError);
       return;
     }
-    formData.set("phone", `${countryCode} ${rawPhone}`);
-
-    const password = normalizePassword(String(formData.get("password") ?? ""));
-    const confirmPassword = normalizePassword(String(formData.get("confirmPassword") ?? ""));
-    formData.set("password", password);
-    formData.set("confirmPassword", confirmPassword);
-    if (password.length < ADMIN_PASSWORD_MIN) {
-      setPasswordError(`Password must be at least ${ADMIN_PASSWORD_MIN} characters.`);
+    const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), "NL");
+    const vatIssue = corporateVatLiveError(maskCorporateVat(String(formData.get("vatNumber") ?? "")));
+    if (kvkIssue || vatIssue) {
+      setFieldErrors({ kvk: kvkIssue, vatNumber: vatIssue });
+      setAddError(kvkIssue || vatIssue);
       return;
     }
-    if (!passwordStrong(password)) {
-      setPasswordError("Password needs an uppercase letter, a lowercase letter, a number, and a special character.");
-      return;
-    }
-    if (password !== confirmPassword) {
-      setConfirmPasswordError("The two passwords do not match.");
-      return;
-    }
-
     startTransition(async () => {
-      const res = await addCorporatePartner(formData);
-      if (res && !res.ok) {
-        if (res.field === "password") setPasswordError(res.error || copy.createFailed);
-        else if (res.field === "confirmPassword") setConfirmPasswordError(res.error || copy.createFailed);
-        else setAddError(res.error || copy.createFailed);
+      const response = await fetch("/api/admin/corporate", { method: "POST", body: formData });
+      const res = await response.json().catch(() => ({ error: copy.createFailed })) as { error?: string; warning?: string; fields?: Record<string, string> };
+      if (!response.ok) {
+        setFieldErrors(res.fields ?? {});
+        setAddError(res.error || copy.createFailed);
         return;
       }
       setIsAddModalOpen(false);
-      setPasswordError(null);
-      setConfirmPasswordError(null);
-      pushToast("Partner account created and active.");
+      pushToast(res && "warning" in res && res.warning ? res.warning : "Account created. The setup link was emailed.");
       refreshOnce(router, true);
     });
   };
@@ -215,14 +162,22 @@ export function CorporateDirectoryHub({
     const formData = new FormData(formElement);
     formData.set("id", selectedPartner.id);
 
-    const countryCode = (formData.get("countryCode") as string) || "+31";
-    const rawPhone = cleanPhoneInput((formData.get("phoneRaw") as string) || "", countryCode);
-    if (!phoneLengthOk(countryCode, rawPhone)) return;
-    formData.set("phone", `${countryCode} ${rawPhone}`);
-
+    const phone = String(formData.get("phone") ?? "");
+    if (!E164.test(phone)) {
+      pushToast(phoneError, false);
+      return;
+    }
+    const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), "NL");
+    const terms = String(formData.get("paymentTermsDays") ?? "");
+    if (kvkIssue || (terms !== "3" && terms !== "7")) {
+      setFieldErrors({ kvk: kvkIssue, paymentTermsDays: terms !== "3" && terms !== "7" ? "Payment terms must be 3 or 7 days." : "" });
+      pushToast(kvkIssue || "Payment terms must be 3 or 7 days.", false);
+      return;
+    }
     startTransition(async () => {
-      const res = await updateCorporatePartner(formData);
-      if (res && !res.ok) {
+      const response = await fetch(`/api/admin/corporate/${selectedPartner.id}`, { method: "PATCH", body: formData });
+      const res = await response.json().catch(() => ({ error: "Changes were not saved." })) as { error?: string };
+      if (!response.ok) {
         pushToast(res.error || "Changes were not saved.", false);
         return;
       }
@@ -258,8 +213,6 @@ export function CorporateDirectoryHub({
               type="button"
               onClick={() => {
                 setAddError(null);
-                setPasswordError(null);
-                setConfirmPasswordError(null);
                 setIsAddModalOpen(true);
               }}
               className="bg-black hover:bg-zinc-800 text-white font-semibold text-xs px-4 py-2.5 rounded-xl transition shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
@@ -295,6 +248,8 @@ export function CorporateDirectoryHub({
                     key={partner.id}
                     onClick={() => {
                       setSelectedPartner(partner);
+                      setEditKvk(maskKvk(partner.kvk === "—" ? "" : partner.kvk, "NL"));
+                      setFieldErrors({});
                       setActiveTabDrawer("edit");
                     }}
                     className="hover:bg-zinc-50/80 transition-colors cursor-pointer group"
@@ -366,7 +321,11 @@ export function CorporateDirectoryHub({
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => setActiveTabDrawer(activeTabDrawer === "edit" ? null : "edit")}
+                  onClick={() => {
+                    if (selectedPartner) setEditKvk(maskKvk(selectedPartner.kvk === "—" ? "" : selectedPartner.kvk, "NL"));
+                    setFieldErrors({});
+                    setActiveTabDrawer(activeTabDrawer === "edit" ? null : "edit");
+                  }}
                   className={`rounded-full border px-4 py-2 text-xs font-semibold transition-colors ${
                     activeTabDrawer === "edit"
                       ? "border-zinc-950 bg-zinc-950 text-white"
@@ -463,12 +422,18 @@ export function CorporateDirectoryHub({
                         type="text"
                         name="kvk"
                         maxLength={8}
-                        minLength={8}
-                        pattern="\d{8}"
-                        title="Chamber of Commerce (KvK) number must be exactly 8 digits"
-                        defaultValue={selectedPartner.kvk === "—" ? "" : selectedPartner.kvk}
-                        className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
+                        inputMode="numeric"
+                        title="KvK number must be exactly 8 digits"
+                        value={editKvk}
+                        onChange={(event) => {
+                          const next = maskKvk(event.target.value, "NL");
+                          setEditKvk(next);
+                          setFieldErrors((current) => ({ ...current, kvk: kvkLiveError(next, "NL") }));
+                        }}
+                        aria-invalid={Boolean(fieldErrors.kvk || kvkLiveError(editKvk, "NL"))}
+                        className={`h-10 w-full rounded-lg border bg-white px-3 font-mono text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${fieldErrors.kvk || kvkLiveError(editKvk, "NL") ? "border-red-500" : "border-zinc-200"}`}
                       />
+                      {fieldErrors.kvk || kvkLiveError(editKvk, "NL") ? <p className="mt-1 text-xs text-red-600">{fieldErrors.kvk || kvkLiveError(editKvk, "NL")}</p> : null}
                     </div>
                     <div>
                       <label className="mb-1.5 block font-medium text-zinc-800">{copy.preferredVehicle}</label>
@@ -516,13 +481,13 @@ export function CorporateDirectoryHub({
                       <label className="mb-1.5 block font-medium text-zinc-800">{copy.paymentWindow}</label>
                       <select
                         name="paymentTermsDays"
-                        defaultValue={selectedPartner.paymentTermsDays ?? ""}
+                        defaultValue={selectedPartner.paymentTermsDays === 3 || selectedPartner.paymentTermsDays === 7 ? String(selectedPartner.paymentTermsDays) : ""}
+                        required
                         className="h-10 w-full cursor-pointer rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
                       >
-                        <option value="">{copy.notSet}</option>
+                        <option value="" disabled>Choose 3 or 7 days</option>
+                        <option value="3">{copy.days3}</option>
                         <option value="7">{copy.days7}</option>
-                        <option value="14">{copy.days14}</option>
-                        <option value="30">{copy.days30}</option>
                       </select>
                       {selectedPartner.requestedPaymentTermsDays && !selectedPartner.paymentTermsDays ? (
                         <p className="m-0 mt-1.5 text-xs font-medium text-amber-800">{interpolate(copy.requestedWindow, { days: selectedPartner.requestedPaymentTermsDays })}</p>
@@ -566,34 +531,7 @@ export function CorporateDirectoryHub({
                     </div>
                     <div className="min-w-0">
                       <label className="mb-1.5 block font-medium text-zinc-800">{copy.phone} *</label>
-                      <div className="flex h-10 min-w-0 w-full overflow-hidden rounded-lg border border-zinc-200 bg-white focus-within:ring-2 focus-within:ring-black/5">
-                        <select
-                          name="countryCode"
-                          defaultValue={selectedPartner.phone && selectedPartner.phone.startsWith("+") ? selectedPartner.phone.split(" ")[0] : "+31"}
-                          className={countryField}
-                        >
-                          {COUNTRY_CODES.map((c) => (
-                            <option key={c.code} value={c.code}>{c.label}</option>
-                          ))}
-                        </select>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          autoComplete="tel-national"
-                          spellCheck={false}
-                          name="phoneRaw"
-                          required
-                          onInput={keepPartnerPhone}
-                          placeholder="3349440201"
-                          defaultValue={
-                            selectedPartner.phone && selectedPartner.phone !== "—"
-                              ? selectedPartner.phone.replace(/^\+\d+\s*/, "")
-                              : ""
-                          }
-                          className={phoneField}
-                        />
-                      </div>
+                      <AdminPhoneField key={selectedPartner.id} stored={selectedPartner.phone} required />
                     </div>
                   </div>
 
@@ -607,7 +545,7 @@ export function CorporateDirectoryHub({
                     </button>
                     <button
                       type="submit"
-                      disabled={isPending}
+                      disabled={isPending || Boolean(kvkLiveError(editKvk, "NL"))}
                       className="rounded-lg bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50"
                     >
                       {copy.save}
@@ -657,7 +595,7 @@ export function CorporateDirectoryHub({
                       <div className="flex justify-between gap-4">
                         <span className="text-zinc-500">{copy.paymentWindow}</span>
                         <span className="font-semibold text-zinc-900">
-                          {selectedPartner.paymentTermsDays === 7 ? copy.days7 : selectedPartner.paymentTermsDays === 14 ? copy.days14 : selectedPartner.paymentTermsDays === 30 ? copy.days30 : copy.notSet}
+                          {selectedPartner.paymentTermsDays === 3 ? copy.days3 : selectedPartner.paymentTermsDays === 7 ? copy.days7 : copy.notSet}
                         </span>
                       </div>
                       <div className="flex justify-between gap-4">
@@ -731,8 +669,6 @@ export function CorporateDirectoryHub({
               onClick={() => {
                 setIsAddModalOpen(false);
                 setAddError(null);
-                setPasswordError(null);
-                setConfirmPasswordError(null);
               }}
               className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-900 p-1 cursor-pointer"
             >
@@ -765,12 +701,19 @@ export function CorporateDirectoryHub({
                     name="kvk"
                     type="text"
                     maxLength={8}
-                    minLength={8}
-                    pattern="\d{8}"
-                    title="Chamber of Commerce (KvK) number must be exactly 8 digits"
+                    inputMode="numeric"
+                    title="KvK number must be exactly 8 digits"
                     placeholder={copy.kvkPlaceholder}
-                    className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 font-mono text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
+                    value={addKvk}
+                    onChange={(event) => {
+                      const next = maskKvk(event.target.value, "NL");
+                      setAddKvk(next);
+                      setFieldErrors((current) => ({ ...current, kvk: kvkLiveError(next, "NL") }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.kvk || kvkLiveError(addKvk, "NL"))}
+                    className={`w-full bg-white border rounded-xl px-3.5 py-2.5 font-mono text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${fieldErrors.kvk || kvkLiveError(addKvk, "NL") ? "border-red-500" : "border-zinc-200"}`}
                   />
+                  {fieldErrors.kvk || kvkLiveError(addKvk, "NL") ? <p className="mt-1 text-xs text-red-600">{fieldErrors.kvk || kvkLiveError(addKvk, "NL")}</p> : null}
                 </div>
                 <div>
                   <label className="block font-medium text-zinc-700 mb-1">{copy.bookerRoleTitle}</label>
@@ -809,71 +752,16 @@ export function CorporateDirectoryHub({
               </div>
               <div className="min-w-0">
                 <label className="block font-medium text-zinc-700 mb-1">Direct Phone *</label>
-                <div className="flex h-10 min-w-0 w-full overflow-hidden rounded-xl border border-zinc-200 bg-white focus-within:ring-2 focus-within:ring-black/5">
-                  <select
-                    name="countryCode"
-                    defaultValue="+31"
-                    className={countryField}
-                  >
-                    {COUNTRY_CODES.map((c) => (
-                      <option key={c.code} value={c.code}>{c.label}</option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    autoComplete="tel-national"
-                    spellCheck={false}
-                    name="phoneRaw"
-                    required
-                    onInput={keepPartnerPhone}
-                    placeholder="3349440201"
-                    className={phoneField}
-                  />
-                </div>
+                <AdminPhoneField required rounded="xl" />
               </div>
 
               <div className="grid grid-cols-1 gap-3 border-t border-zinc-100 pt-3 sm:grid-cols-2">
-                <div>
-                  <label className="block font-medium text-zinc-700 mb-1">Password *</label>
-                  <input
-                    name="password"
-                    type="password"
-                    required
-                    minLength={ADMIN_PASSWORD_MIN}
-                    autoComplete="new-password"
-                    placeholder={`Min. ${ADMIN_PASSWORD_MIN} characters`}
-                    aria-invalid={passwordError ? true : undefined}
-                    aria-describedby={passwordError ? "add-partner-password-error" : "add-partner-password-hint"}
-                    className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${passwordError ? "border-rose-400" : "border-zinc-200"}`}
-                  />
-                  <p id="add-partner-password-hint" className="mt-1 text-[11px] text-zinc-500">
-                    At least {ADMIN_PASSWORD_MIN} characters, with uppercase, lowercase, a number, and a special character.
-                  </p>
-                  {passwordError && (
-                    <p id="add-partner-password-error" role="alert" className="mt-1 text-[11px] text-rose-700">
-                      {passwordError}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label className="block font-medium text-zinc-700 mb-1">Confirm password *</label>
-                  <input
-                    name="confirmPassword"
-                    type="password"
-                    required
-                    minLength={ADMIN_PASSWORD_MIN}
-                    autoComplete="new-password"
-                    aria-invalid={confirmPasswordError ? true : undefined}
-                    aria-describedby={confirmPasswordError ? "add-partner-confirm-error" : undefined}
-                    className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${confirmPasswordError ? "border-rose-400" : "border-zinc-200"}`}
-                  />
-                  {confirmPasswordError && (
-                    <p id="add-partner-confirm-error" role="alert" className="mt-1 text-[11px] text-rose-700">
-                      {confirmPasswordError}
-                    </p>
-                  )}
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-zinc-700 mb-1">{copy.paymentWindow}</label>
+                  <select name="paymentTermsDays" defaultValue="7" required className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900">
+                    <option value="3">{copy.days3}</option>
+                    <option value="7">{copy.days7}</option>
+                  </select>
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-zinc-700 mb-1">{copy.billingStreet}</label>
@@ -889,15 +777,37 @@ export function CorporateDirectoryHub({
                 </div>
                 <div>
                   <label className="block font-medium text-zinc-700 mb-1">{copy.billingCountry}</label>
-                  <input name="billingCountry" type="text" required maxLength={2} defaultValue="NL" className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 uppercase text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5" />
+                  <input
+                    name="billingCountry"
+                    type="text"
+                    required
+                    maxLength={2}
+                    value={addCountry}
+                    onChange={(event) => setAddCountry(maskCountry(event.target.value))}
+                    className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 uppercase text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
+                  />
                 </div>
                 <div>
                   <label className="block font-medium text-zinc-700 mb-1">{copy.billingVatNumber}</label>
-                  <input name="vatNumber" type="text" maxLength={30} className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5" />
+                  <input
+                    name="vatNumber"
+                    type="text"
+                    maxLength={16}
+                    placeholder="NL123456789B01"
+                    value={addVat}
+                    onChange={(event) => {
+                      const next = maskCorporateVat(event.target.value);
+                      setAddVat(next);
+                      setFieldErrors((current) => ({ ...current, vatNumber: corporateVatLiveError(next) }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.vatNumber || corporateVatLiveError(addVat))}
+                    className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${fieldErrors.vatNumber || corporateVatLiveError(addVat) ? "border-red-500" : "border-zinc-200"}`}
+                  />
+                  {fieldErrors.vatNumber || corporateVatLiveError(addVat) ? <p className="mt-1 text-xs text-red-600">{fieldErrors.vatNumber || corporateVatLiveError(addVat)}</p> : null}
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-zinc-700 mb-1">{copy.billingEmail}</label>
-                  <input name="invoiceEmail" type="text" inputMode="email" maxLength={254} className={`${emailField} rounded-xl border border-zinc-200 px-3.5 py-2.5`} />
+                  <input name="billingEmail" type="email" required maxLength={255} className={`${emailField} rounded-xl border border-zinc-200 px-3.5 py-2.5`} />
                 </div>
               </div>
 
@@ -907,8 +817,6 @@ export function CorporateDirectoryHub({
                   onClick={() => {
                     setIsAddModalOpen(false);
                     setAddError(null);
-                    setPasswordError(null);
-                    setConfirmPasswordError(null);
                   }}
                   className="bg-zinc-100 hover:bg-zinc-200 text-zinc-800 font-semibold px-4 py-2 rounded-xl cursor-pointer"
                 >
@@ -916,7 +824,7 @@ export function CorporateDirectoryHub({
                 </button>
                 <button
                   type="submit"
-                  disabled={isPending}
+                  disabled={isPending || Boolean(kvkLiveError(addKvk, "NL") || corporateVatLiveError(addVat))}
                   className="bg-black hover:bg-zinc-800 text-white font-semibold px-5 py-2 rounded-xl cursor-pointer disabled:opacity-50"
                 >
                   {isPending ? copy.registering : copy.registerPartner}

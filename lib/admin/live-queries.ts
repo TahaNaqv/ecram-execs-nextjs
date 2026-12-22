@@ -438,7 +438,7 @@ export type CorporatePartnerRow = {
   preferredVehicle: string;
   preferredVehicleKey: string | null;
   preferredContact: "email" | "phone" | "whatsapp" | null;
-  paymentTermsDays: 7 | 14 | 30 | null;
+  paymentTermsDays: 3 | 7 | null;
   /** What the partner asked for at sign-up; the team decides paymentTermsDays */
   requestedPaymentTermsDays: number | null;
   introducerId: string | null;
@@ -500,11 +500,12 @@ function asBookingSummary(row: {
 }
 
 /**
- * Partners the directory lists: a verified account that can sign in, not locked, and not archived.
+ * Partners the directory lists: a verified account, not locked, and not archived.
+ * A newly added account stays listed while its authorised user is still choosing a password.
  * The dashboard's corporate-partner figure uses the same predicate, so the two counts stay equal.
  */
 export function listedCorporatePartners() {
-  return and(isNotNull(c.verifiedAt), isNotNull(c.passwordHash), or(isNull(c.lockedUntil), lt(c.lockedUntil, new Date())), isNull(c.archivedAt));
+  return and(isNotNull(c.verifiedAt), or(isNull(c.lockedUntil), lt(c.lockedUntil, new Date())), isNull(c.archivedAt));
 }
 
 export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[]> => {
@@ -585,7 +586,7 @@ export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[
       preferredVehicle,
       preferredVehicleKey,
       preferredContact: contact.preferredContact === "email" || contact.preferredContact === "phone" || contact.preferredContact === "whatsapp" ? contact.preferredContact : null,
-      paymentTermsDays: contact.paymentTermsDays === 7 || contact.paymentTermsDays === 14 || contact.paymentTermsDays === 30 ? contact.paymentTermsDays : null,
+      paymentTermsDays: contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : null,
       requestedPaymentTermsDays: contact.requestedPaymentTermsDays ?? null,
       introducerId: contact.introducerId,
       introducerName: contact.introducerId ? (introducerNames.get(contact.introducerId) ?? null) : null,
@@ -615,7 +616,7 @@ export type CorporatePartnerDetail = {
 export const getCorporatePartnerDetail = cache(async (id: string): Promise<CorporatePartnerDetail | null> => {
   await requireAdmin();
   const [contact] = await db.select().from(c).where(eq(c.id, id)).limit(1);
-  if (!contact?.verifiedAt || !contact.passwordHash) return null;
+  if (!contact?.verifiedAt) return null;
 
   const bookings = await db.select().from(q).where(eq(q.corporateContactId, id)).orderBy(desc(q.createdAt));
   const totalSpend = bookings.reduce((sum, b) => sum + (b.status === "cancelled" ? 0 : bookingEurosOf(b)), 0);
@@ -633,7 +634,7 @@ export const getCorporatePartnerDetail = cache(async (id: string): Promise<Corpo
     preferredVehicle: contact.preferredVehicle && vehicleByKey(contact.preferredVehicle) ? (vehicleByKey(contact.preferredVehicle)?.name ?? contact.preferredVehicle) : "—",
     preferredVehicleKey: contact.preferredVehicle && vehicleByKey(contact.preferredVehicle) ? contact.preferredVehicle : null,
     preferredContact: contact.preferredContact === "email" || contact.preferredContact === "phone" || contact.preferredContact === "whatsapp" ? contact.preferredContact : null,
-    paymentTermsDays: contact.paymentTermsDays === 7 || contact.paymentTermsDays === 14 || contact.paymentTermsDays === 30 ? contact.paymentTermsDays : null,
+    paymentTermsDays: contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : null,
     requestedPaymentTermsDays: contact.requestedPaymentTermsDays ?? null,
     introducerId: contact.introducerId,
     introducerName: contact.introducerId

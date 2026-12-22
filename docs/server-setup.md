@@ -310,6 +310,13 @@ and follows refunds:
 
 ```bash
 (sudo crontab -u ecram -l 2>/dev/null; echo '*/10 * * * * cd /srv/ecram-execs && curl -fsS -X POST -H "Authorization: Bearer $(grep ^CRON_SECRET= .env | cut -d= -f2-)" http://127.0.0.1:3000/api/cron/payments >> /home/ecram/payments.log 2>&1') | sudo crontab -u ecram -
+
+Introducer self-billing drafts are generated on the 1st, and pending invoices are released after the 48-hour review:
+
+```bash
+(sudo crontab -u ecram -l 2>/dev/null; echo '20 6 1 * * cd /srv/ecram-execs && curl -fsS -X POST -H "Authorization: Bearer $(grep ^CRON_SECRET= .env | cut -d= -f2-)" http://127.0.0.1:3000/api/cron/generate-introducer-invoices >> /home/ecram/introducer-invoices.log 2>&1') | sudo crontab -u ecram -
+(sudo crontab -u ecram -l 2>/dev/null; echo '*/15 * * * * cd /srv/ecram-execs && curl -fsS -X POST -H "Authorization: Bearer $(grep ^CRON_SECRET= .env | cut -d= -f2-)" http://127.0.0.1:3000/api/cron/auto-release-introducer-invoices >> /home/ecram/introducer-release.log 2>&1') | sudo crontab -u ecram -
+```
 ```
 
 Nginx logs requests without query strings (`/var/log/nginx/ecram.access.log`), so the signed tokens in document links

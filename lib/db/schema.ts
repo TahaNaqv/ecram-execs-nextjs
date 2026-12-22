@@ -31,6 +31,31 @@ export const applicationStatus = pgEnum("application_status", APPLICATION_STATUS
 export const serviceKind = pgEnum("service_kind", SERVICES);
 export const contentLocale = pgEnum("content_locale", LOCALES);
 
+export const INTRODUCER_TYPES = ["individual", "company"] as const;
+export const INTRODUCER_VAT_STATUSES = ["nl_21", "eu_reverse_charge", "non_vat"] as const;
+export const INTRODUCER_STATUSES = ["active", "terminated"] as const;
+export const INTRODUCER_INVOICE_STATUSES = ["in_progress", "pending_review", "discrepancy_reported", "approved", "paid"] as const;
+export type IntroducerType = (typeof INTRODUCER_TYPES)[number];
+export type IntroducerVatStatus = (typeof INTRODUCER_VAT_STATUSES)[number];
+export type IntroducerStatus = (typeof INTRODUCER_STATUSES)[number];
+export type IntroducerInvoiceStatus = (typeof INTRODUCER_INVOICE_STATUSES)[number];
+export const introducerType = pgEnum("introducer_type", INTRODUCER_TYPES);
+export const introducerVatStatus = pgEnum("introducer_vat_status", INTRODUCER_VAT_STATUSES);
+export const introducerAccountStatus = pgEnum("introducer_account_status", INTRODUCER_STATUSES);
+export const introducerInvoiceStatus = pgEnum("introducer_invoice_status", INTRODUCER_INVOICE_STATUSES);
+
+/** One aggregated commission or prior-period credit on a self-billing invoice. No passenger or trip detail. */
+export type IntroducerInvoiceLine = {
+  kind: "commission" | "adjustment";
+  corporateAccountId: string;
+  companyName: string;
+  accountYear: number;
+  rateBp: number;
+  netPaidCents: number;
+  commissionCents: number;
+  note?: string;
+};
+
 export const quoteRequests = pgTable(
   "quote_requests",
   {
@@ -73,6 +98,10 @@ export const quoteRequests = pgTable(
     // The add-ons chosen (lib/pricing/extras.ts), each with how many. Null when none, or for a booking stored before add-ons.
     extras: jsonb("extras").$type<ExtraPick[]>(),
     corporateContactId: uuid("corporate_contact_id").references(() => corporateContacts.id, { onDelete: "set null" }),
+    /** The authorised user who placed the booking. Null for bookings made before portal users existed. */
+    corporateUserId: uuid("corporate_user_id").references((): AnyPgColumn => corporateUsers.id, { onDelete: "set null" }),
+    /** Optional PO or cost-centre reference supplied by the corporate booker. */
+    poReference: text("po_reference"),
     name: text("name").notNull(),
     email: text("email").notNull(),
     phone: text("phone").notNull(),
@@ -93,7 +122,7 @@ export const quoteRequests = pgTable(
     // 30 days before, approved by itself), B = fee now, the rest 30 days before, C = 30 days or less (everything now).
     // Null for a booking made before these rules, or one with no date or price yet: it is paid in full after approval.
     paymentPlan: text("payment_plan", { enum: ["A", "B", "C"] }),
-    /** Corporate invoice terms for the balance (7, 14 or 30 days). Null: the saved card is charged. */
+    /** Corporate invoice terms for the balance (3 or 7 days; 14 and 30 remain on older bookings). Null: the saved card is charged. */
     invoiceTermsDays: integer("invoice_terms_days"),
     /** How the guest said they found Ecram Execs. */
     hearAbout: text("hear_about"),
@@ -141,6 +170,7 @@ export const quoteRequests = pgTable(
     index("quote_requests_status_created_idx").on(t.status, t.createdAt),
     index("quote_requests_ip_created_idx").on(t.ipHash, t.createdAt),
     index("quote_requests_contact_created_idx").on(t.corporateContactId, t.createdAt),
+    index("quote_requests_corporate_user_idx").on(t.corporateUserId),
     index("quote_requests_protection_company_idx").on(t.protectionCompanyId),
     // Dispatch list: confirmed rides ordered by pick-up. The partial predicate matches that filter.
     index("quote_requests_confirmed_pickup_idx").on(t.pickupAt).where(sql`${t.status} = 'confirmed'`),
@@ -153,7 +183,7 @@ export const quoteRequests = pgTable(
     index("quote_requests_entity_trgm").using("gin", sql`${t.entity} gin_trgm_ops`),
     check("quote_requests_vehicle_count_positive", sql`${t.vehicleCount} >= 1`),
     check("quote_requests_quoted_nonneg", sql`${t.quotedAmount} is null or ${t.quotedAmount} >= 0`),
-    check("quote_requests_invoice_terms", sql`${t.invoiceTermsDays} is null or ${t.invoiceTermsDays} in (7, 14, 30)`),
+    check("quote_requests_invoice_terms", sql`${t.invoiceTermsDays} is null or ${t.invoiceTermsDays} in (3, 7, 14, 30)`),
     check(
       "quote_requests_journey_required",
       sql`${t.service} = 'bespoke' OR (${t.collection} IS NOT NULL AND ${t.pickupAt} IS NOT NULL AND (${t.destination} IS NOT NULL OR (${t.service} = 'hourly' AND ${t.durationHours} IS NOT NULL)))`,
@@ -790,8 +820,12 @@ export const corporateContacts = pgTable(
     billingCity: text("billing_city"),
     billingCountry: text("billing_country").notNull().default("NL"),
     vatNumber: text("vat_number"),
-    /** Where invoices go when it is not the partner's own login email. */
+    /** Where invoices go when it is not the partner's own login email. Kept in step with billingEmail. */
     invoiceEmail: text("invoice_email"),
+    /** Separate address for consolidated invoices. */
+    billingEmail: text("billing_email"),
+    /** Private storage key for the signed Corporate Account Agreement. Admin only. */
+    agreementPdfUrl: text("agreement_pdf_url"),
     /** The partner's contact in Moneybird, once one has been made. */
     moneybirdContactId: text("moneybird_contact_id"),
     locale: contentLocale("locale").notNull().default("en"),
@@ -829,33 +863,163 @@ export const corporateContacts = pgTable(
     index("corporate_contacts_domain_idx").on(t.emailDomain),
     index("corporate_contacts_company_trgm").using("gin", sql`${t.companyName} gin_trgm_ops`),
     index("corporate_contacts_name_trgm").using("gin", sql`${t.name} gin_trgm_ops`),
-    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (7, 14, 30)`),
+    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (3, 7)`),
     check("corporate_contacts_preferred", sql`${t.preferredContact} is null or ${t.preferredContact} in ('email', 'phone', 'whatsapp')`),
-    check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (7, 14, 30)`),
+    check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (3, 7)`),
   ],
 );
 
 /** Someone who introduces corporate partners and is paid commission on their bookings. */
-export const introducers = pgTable("introducers", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  name: text("name").notNull(),
-  email: text("email"),
-  phone: text("phone"),
-  /** The introducer's own company, if any */
-  company: text("company"),
-  notes: text("notes"),
-  /**
-   * The start of the introducer's tenure: their commission steps down by tenure year from this date (lib/admin/commission.ts,
-   * 2.5% → 0.5%). Existing introducers were given the day they were added (migration 0038).
-   */
-  startDate: date("start_date"),
-  /** No longer used: the commission follows the tenure schedule since 27 Nov 2026. Kept for the history. */
-  commissionPercent: integer("commission_percent").notNull().default(10),
-  active: boolean("active").notNull().default(true),
-  /** When the monthly invoice request was last emailed to this introducer. */
-  lastInvoiceRequestedAt: timestamp("last_invoice_requested_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const introducers = pgTable(
+  "introducers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    email: text("email"),
+    phone: text("phone"),
+    /** The introducer's own company, if any. Kept in step with companyName. */
+    company: text("company"),
+    notes: text("notes"),
+    /**
+     * Legacy tenure start. Commission now steps down per referred company from that company's first completed booking
+     * (lib/introducers/tier.ts). Kept so older records and the corporate directory still have a date.
+     */
+    startDate: date("start_date"),
+    /** No longer used: the commission follows the per-company schedule. Kept for the history. */
+    commissionPercent: integer("commission_percent").notNull().default(10),
+    active: boolean("active").notNull().default(true),
+    /** When the monthly invoice request was last emailed to this introducer. */
+    lastInvoiceRequestedAt: timestamp("last_invoice_requested_at", { withTimezone: true }),
+    introducerType: introducerType("introducer_type"),
+    legalName: text("legal_name"),
+    titlePosition: text("title_position"),
+    companyName: text("company_name"),
+    registrationNumber: text("registration_number"),
+    vatNumber: text("vat_number"),
+    vatStatus: introducerVatStatus("vat_status"),
+    legalBillingAddress: text("legal_billing_address"),
+    country: text("country"),
+    accountHolderName: text("account_holder_name"),
+    bankName: text("bank_name"),
+    bankAddress: text("bank_address"),
+    bankCountry: text("bank_country"),
+    iban: text("iban"),
+    bicSwift: text("bic_swift"),
+    currency: text("currency").notNull().default("EUR"),
+    paymentReference: text("payment_reference"),
+    agreementEffectiveDate: date("agreement_effective_date"),
+    /** Private storage key. Served only to signed-in admin roles. */
+    agreementPdfUrl: text("agreement_pdf_url"),
+    status: introducerAccountStatus("status").notNull().default("active"),
+    /** SHA-256 of the one-time setup token. The raw token is only ever placed in the invite email. */
+    inviteToken: text("invite_token"),
+    inviteTokenExpiresAt: timestamp("invite_token_expires_at", { withTimezone: true }),
+    /** Last time a setup link was emailed. Resends wait five minutes. */
+    inviteSentAt: timestamp("invite_sent_at", { withTimezone: true }),
+    passwordHash: text("password_hash"),
+    passwordSetAt: timestamp("password_set_at", { withTimezone: true }),
+    failedLogins: integer("failed_logins").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("introducers_invite_token_key").on(t.inviteToken).where(sql`${t.inviteToken} is not null`),
+    index("introducers_status_idx").on(t.status),
+    check("introducers_currency", sql`${t.currency} = 'EUR'`),
+  ],
+);
+
+/**
+ * One referred corporate partner. Commission year and rate are counted from this company's first completed booking,
+ * not from the introducer's join date.
+ */
+export const introducerCompanies = pgTable(
+  "introducer_companies",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    introducerId: uuid("introducer_id")
+      .notNull()
+      .references(() => introducers.id, { onDelete: "cascade" }),
+    corporateAccountId: uuid("corporate_account_id")
+      .notNull()
+      .references(() => corporateContacts.id, { onDelete: "cascade" }),
+    dateOfIntroduction: date("date_of_introduction").notNull(),
+    firstCompletedBookingDate: date("first_completed_booking_date"),
+    /** Private storage key for the signed Schedule A addendum. Admin only. */
+    scheduleAPdfUrl: text("schedule_a_pdf_url"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("introducer_companies_account_key").on(t.corporateAccountId),
+    index("introducer_companies_introducer_idx").on(t.introducerId),
+    check(
+      "introducer_companies_first_booking",
+      sql`${t.firstCompletedBookingDate} is null or ${t.firstCompletedBookingDate} >= ${t.dateOfIntroduction}`,
+    ),
+  ],
+);
+
+/** Monthly self-billing invoice (zelf-facturering) for one introducer. */
+export const introducerInvoices = pgTable(
+  "introducer_invoices",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    invoiceNumber: text("invoice_number").notNull(),
+    introducerId: uuid("introducer_id")
+      .notNull()
+      .references(() => introducers.id, { onDelete: "restrict" }),
+    billingPeriodStart: date("billing_period_start").notNull(),
+    billingPeriodEnd: date("billing_period_end").notNull(),
+    lineItems: jsonb("line_items").$type<IntroducerInvoiceLine[]>().notNull(),
+    subtotalExVat: integer("subtotal_ex_vat").notNull(),
+    vatRate: integer("vat_rate").notNull(),
+    vatAmount: integer("vat_amount").notNull(),
+    totalIncVat: integer("total_inc_vat").notNull(),
+    status: introducerInvoiceStatus("status").notNull().default("pending_review"),
+    reviewDeadlineAt: timestamp("review_deadline_at", { withTimezone: true }),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    dueDate: date("due_date"),
+    moneybirdSentAt: timestamp("moneybird_sent_at", { withTimezone: true }),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    pdfUrl: text("pdf_url"),
+    discrepancyNote: text("discrepancy_note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("introducer_invoices_number_key").on(t.invoiceNumber),
+    uniqueIndex("introducer_invoices_period_key").on(t.introducerId, t.billingPeriodStart),
+    index("introducer_invoices_status_idx").on(t.status, t.reviewDeadlineAt),
+    index("introducer_invoices_introducer_idx").on(t.introducerId, t.billingPeriodStart),
+    check("introducer_invoices_vat_rate", sql`${t.vatRate} in (0, 21)`),
+  ],
+);
+
+/** Signed-in introducer portal sessions. The cookie holds the raw token; only its hash is stored. */
+export const introducerSessions = pgTable(
+  "introducer_sessions",
+  {
+    id: text("id").primaryKey(),
+    introducerId: uuid("introducer_id")
+      .notNull()
+      .references(() => introducers.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("introducer_sessions_introducer_idx").on(t.introducerId)],
+);
 
 /**
  * Each monthly commission invoice request emailed to an introducer, with the figure as it was sent (the client,
@@ -877,6 +1041,67 @@ export const introducerCommissionRequests = pgTable(
     sentBy: uuid("sent_by").references(() => adminUsers.id, { onDelete: "set null" }),
   },
   (t) => [index("introducer_commission_requests_month_idx").on(t.introducerId, t.month), index("introducer_commission_requests_sent_by_idx").on(t.sentBy)],
+);
+
+export const CORPORATE_USER_ROLES = ["company_admin", "authorised_booker"] as const;
+export type CorporateUserRole = (typeof CORPORATE_USER_ROLES)[number];
+export const corporateUserRole = pgEnum("corporate_user_role", CORPORATE_USER_ROLES);
+export const CORPORATE_USER_STATUSES = ["invited", "active", "suspended"] as const;
+export type CorporateUserStatus = (typeof CORPORATE_USER_STATUSES)[number];
+
+/**
+ * An authorised user of one corporate account. `company_admin` is the main account manager;
+ * `authorised_booker` can place and view the company's bookings.
+ */
+export const corporateUsers = pgTable(
+  "corporate_users",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    corporateAccountId: uuid("corporate_account_id")
+      .notNull()
+      .references(() => corporateContacts.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    phone: text("phone"),
+    position: text("position"),
+    role: corporateUserRole("role").notNull().default("authorised_booker"),
+    passwordHash: text("password_hash"),
+    passwordSetAt: timestamp("password_set_at", { withTimezone: true }),
+    inviteToken: text("invite_token"),
+    inviteTokenExpiresAt: timestamp("invite_token_expires_at", { withTimezone: true }),
+    inviteSentAt: timestamp("invite_sent_at", { withTimezone: true }),
+    failedLogins: integer("failed_logins").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    /** invited until the setup link is used, active afterwards, suspended when the team blocks the login. */
+    status: text("status").$type<CorporateUserStatus>().notNull().default("invited"),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("corporate_users_email_key").on(sql`lower(${t.email})`),
+    uniqueIndex("corporate_users_invite_token_key").on(t.inviteToken).where(sql`${t.inviteToken} is not null`),
+    index("corporate_users_account_idx").on(t.corporateAccountId),
+    check("corporate_users_status_known", sql`${t.status} in ('invited', 'active', 'suspended')`),
+  ],
+);
+
+/** Signed-in corporate portal sessions. The cookie holds the raw token; only its hash is stored. */
+export const corporateUserSessions = pgTable(
+  "corporate_user_sessions",
+  {
+    id: text("id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => corporateUsers.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("corporate_user_sessions_user_idx").on(t.userId)],
 );
 
 /** Extra people who may book for one corporate partner. The login itself stays on corporate_contacts. */
@@ -1254,6 +1479,7 @@ export type DriverAssignment = typeof driverAssignments.$inferSelect;
 export type DriverBreakBlock = typeof driverBreakBlocks.$inferSelect;
 export type DriverApplication = typeof driverApplications.$inferSelect;
 export type CorporateContact = typeof corporateContacts.$inferSelect;
+export type CorporateUser = typeof corporateUsers.$inferSelect;
 export type BookingMessage = typeof bookingMessages.$inferSelect;
 export type MoneybirdInvoice = typeof moneybirdInvoices.$inferSelect;
 export type Payment = typeof payments.$inferSelect;
@@ -1261,3 +1487,6 @@ export type Refund = typeof refunds.$inferSelect;
 export type BookingInvoice = typeof bookingInvoices.$inferSelect;
 export type ConciergeConversation = typeof conciergeConversations.$inferSelect;
 export type ConciergeMessage = typeof conciergeMessages.$inferSelect;
+export type Introducer = typeof introducers.$inferSelect;
+export type IntroducerCompany = typeof introducerCompanies.$inferSelect;
+export type IntroducerInvoice = typeof introducerInvoices.$inferSelect;

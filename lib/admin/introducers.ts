@@ -155,9 +155,12 @@ async function commissionByMonth(from: string, introducerIds?: string[]) {
 
 /** The figures for one introducer and one month, worked out now on the server (never taken from the browser). */
 export async function commissionFor(introducerId: string, month: string): Promise<{ netCents: number; commissionCents: number }> {
-  const all = await commissionByMonth(month, [introducerId]);
-  const cell = all.get(introducerId)?.get(month);
-  return { netCents: cell?.net ?? 0, commissionCents: Math.round((cell?.commission ?? 0) / 10_000) };
+  const { monthCommission } = await import("@/lib/introducers/revenue");
+  const figures = await monthCommission(introducerId, month);
+  return {
+    netCents: figures.lines.filter((line) => line.kind === "commission").reduce((sum, line) => sum + line.netPaidCents, 0),
+    commissionCents: figures.subtotalExVat,
+  };
 }
 
 /** Every introducer with this month, this year and the last 12 months, and the invoice requests sent for them. */
@@ -178,14 +181,29 @@ export async function introducerBoard(): Promise<IntroducerRow[]> {
   const first = shiftMonth(thisMonth, -11);
   const yearStart = `${today.slice(0, 4)}-01`;
   const from = yearStart < first ? yearStart : first;
-  const [byMonth, requests] = await Promise.all([
-    commissionByMonth(from),
+  const monthsNeeded = new Set<string>();
+  for (let month = from; month <= thisMonth; month = shiftMonth(month, 1)) monthsNeeded.add(month);
+  const { commissionMonths } = await import("@/lib/introducers/revenue");
+  const monthList = [...monthsNeeded];
+  const [requests, figures] = await Promise.all([
     db
       .select()
       .from(schema.introducerCommissionRequests)
       .where(and(gte(schema.introducerCommissionRequests.month, first), lt(schema.introducerCommissionRequests.month, shiftMonth(thisMonth, 1))))
       .orderBy(desc(schema.introducerCommissionRequests.sentAt)),
+    Promise.all(
+      people.map(async (person) => {
+        const months = await commissionMonths(person.id, monthList);
+        return [...months.entries()].map(([month, cell]) => ({ introducerId: person.id, month, ...cell }));
+      }),
+    ).then((groups) => groups.flat()),
   ]);
+  const byMonth = new Map<string, Map<string, { net: number; commission: number }>>();
+  for (const row of figures) {
+    const months = byMonth.get(row.introducerId) ?? new Map();
+    months.set(row.month, { net: row.netCents, commission: row.commissionCents });
+    byMonth.set(row.introducerId, months);
+  }
 
   return people.map((person) => {
     const startDate = person.startDate ?? amsterdamToday(person.createdAt);
@@ -193,7 +211,7 @@ export async function introducerBoard(): Promise<IntroducerRow[]> {
     const months = byMonth.get(person.id) ?? new Map<string, { net: number; commission: number }>();
     const cents = (month: string) => {
       const cell = months.get(month);
-      return { netCents: cell?.net ?? 0, commissionCents: Math.round((cell?.commission ?? 0) / 10_000) };
+      return { netCents: cell?.net ?? 0, commissionCents: cell?.commission ?? 0 };
     };
     const history: CommissionMonth[] = Array.from({ length: 12 }, (_, i) => {
       const month = shiftMonth(thisMonth, -i);
@@ -209,8 +227,8 @@ export async function introducerBoard(): Promise<IntroducerRow[]> {
       name: person.name,
       email: person.email,
       startDate,
-      rateBp: commissionBasisPoints(startDate, today),
-      nextChange: nextRateChange(startDate, today),
+      rateBp: 250,
+      nextChange: null,
       active: person.active,
       lastInvoiceRequestedAt: person.lastInvoiceRequestedAt,
       partners: mine.map((partner) => ({ id: partner.id, name: partner.company || partner.name })),

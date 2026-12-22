@@ -17,6 +17,7 @@ export const PATHNAMES = {
   "/corporate-partner/login": { en: "corporate-partner/login", nl: "zakelijke-partner/inloggen" },
   "/corporate-partner/signup": { en: "corporate-partner/signup", nl: "zakelijke-partner/registreren" },
   "/corporate-partner/forgot-password": { en: "corporate-partner/forgot-password", nl: "zakelijke-partner/wachtwoord-vergeten" },
+  "/corporate-partner/setup-password": { en: "corporate-partner/setup-password", nl: "zakelijke-partner/wachtwoord-instellen" },
   "/corporate-partner/account": { en: "corporate-partner/account", nl: "zakelijke-partner/account" },
   // The portal. A booking is opened with ?ref=EE-XXXXXX: the proxy matches exact slugs only, so there is no [reference] segment
   "/corporate-partner/account/booking": { en: "corporate-partner/account/booking", nl: "zakelijke-partner/account/boeking" },

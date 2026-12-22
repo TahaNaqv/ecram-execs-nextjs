@@ -1448,6 +1448,90 @@ async function send(tag: string, reference: string, kind: string, payload: Paylo
   return false;
 }
 
+function introducerMail(to: string, subject: string, body: string, pdf?: { filename: string; bytes: Uint8Array }) {
+  return send("introducer", to, subject, {
+    from: mailFrom(),
+    to: [to],
+    subject,
+    html: `<div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px"><p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">ECRAM EXECS</p>${body}</div>`,
+    ...(pdf
+      ? { attachments: [{ filename: pdf.filename, content: Buffer.from(pdf.bytes), contentType: "application/pdf" }] }
+      : {}),
+  });
+}
+
+/** Account-setup link. The corporate user chooses the password; the team never sees it. */
+export async function sendCorporateInvite(input: { to: string; name: string; companyName: string | null; link: string }) {
+  const first = esc(input.name.trim().split(/\s+/)[0] || "there");
+  const company = input.companyName ? ` for ${esc(input.companyName)}` : "";
+  return introducerMail(
+    input.to,
+    "Set up your Ecram Execs corporate account",
+    `<p>Dear ${first},</p><p>Your corporate partner account${company} is ready. Use the link below to choose your own password. The link expires in 7 days.</p><p><a href="${esc(input.link)}">Set your password</a></p><p>If you did not expect this message, contact enquiries@ecramexecs.com.</p>`,
+  );
+}
+
+/** Account-setup link. The introducer chooses the password; the team never sees it. */
+export async function sendIntroducerInvite(input: { to: string; name: string; link: string }) {
+  const first = esc(input.name.trim().split(/\s+/)[0] || "there");
+  return introducerMail(
+    input.to,
+    "Set up your Ecram Execs introducer account",
+    `<p>Dear ${first},</p><p>Your introducer account is ready. Use the link below to choose your own password. The link expires in 7 days.</p><p><a href="${esc(input.link)}">Set your password</a></p><p>If you did not expect this message, contact enquiries@ecramexecs.com.</p>`,
+  );
+}
+
+export async function sendIntroducerInvoiceReview(input: {
+  to: string;
+  name: string;
+  invoiceNumber: string;
+  deadline: string;
+  portalUrl: string;
+  pdf: Uint8Array;
+}) {
+  const first = esc(input.name.trim().split(/\s+/)[0] || "there");
+  return introducerMail(
+    input.to,
+    `Self-billing invoice ${input.invoiceNumber} is ready for review`,
+    `<p>Dear ${first},</p><p>Your self-billing invoice <strong>${esc(input.invoiceNumber)}</strong> is ready. Please review it within 48 hours, by ${esc(input.deadline)}. You can approve it now or report a discrepancy in the Introducer Portal.</p><p><a href="${esc(input.portalUrl)}">Open the Introducer Portal</a></p>`,
+    { filename: `${input.invoiceNumber}-draft.pdf`, bytes: input.pdf },
+  );
+}
+
+export async function sendIntroducerInvoiceApproved(input: { to: string; name: string; invoiceNumber: string; dueDate: string; pdf: Uint8Array }) {
+  const first = esc(input.name.trim().split(/\s+/)[0] || "there");
+  return introducerMail(
+    input.to,
+    `Self-billing invoice ${input.invoiceNumber} approved`,
+    `<p>Dear ${first},</p><p>Invoice <strong>${esc(input.invoiceNumber)}</strong> has been accepted and sent for payment. The SEPA transfer is due by ${esc(input.dueDate)}.</p>`,
+    { filename: `${input.invoiceNumber}.pdf`, bytes: input.pdf },
+  );
+}
+
+/** One PDF, To the Moneybird incoming mailbox. The address stays on the server. */
+export async function sendMoneybirdIncomingInvoice(input: { invoiceNumber: string; pdf: Uint8Array }) {
+  const to = process.env.MONEYBIRD_INCOMING_EMAIL?.trim() || "ecram-exec-d5f9e1f1@inkomend.moneybird.nl";
+  return introducerMail(
+    to,
+    input.invoiceNumber,
+    `<p>Self-billing invoice ${esc(input.invoiceNumber)}.</p>`,
+    { filename: `${input.invoiceNumber}.pdf`, bytes: input.pdf },
+  );
+}
+
+export async function notifyIntroducerDiscrepancy(input: { invoiceNumber: string; introducerName: string; note: string; adminUrl: string }) {
+  const to = process.env.TEAM_EMAIL?.trim() || "enquiries@ecramexecs.com";
+  return send("admin", input.invoiceNumber, "introducer discrepancy", {
+    from: mailFrom(),
+    to: [to],
+    subject: `Discrepancy reported on ${input.invoiceNumber}`,
+    html: teamAlert(`Introducer discrepancy on <strong>${esc(input.invoiceNumber)}</strong>`, [
+      ["Introducer", input.introducerName],
+      ["Note", input.note],
+    ], input.adminUrl),
+  });
+}
+
 /** Tells an introducer the month's commission and copies the bookkeeper. */
 export async function sendIntroducerCommission(input: { to: string; subject: string; body: string; cc: string[]; fromName: string }) {
   return send("admin", input.to, "introducer commission", {

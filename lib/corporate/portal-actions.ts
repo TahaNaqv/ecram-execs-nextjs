@@ -151,8 +151,8 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
       source: "portal",
       ipHash,
       userAgent,
-      // Partners pay at booking too (the client, 15 Nov 2026): the fee now and the rest 30 days before, or all now
-      ...planForNewBooking(parsed.data.pickupAt, priceEstimate),
+      // Corporate credit accounts are invoiced. Card checkout stays for accounts with no invoice window.
+      ...(invoiceTerms(contact.paymentTermsDays) ? {} : planForNewBooking(parsed.data.pickupAt, priceEstimate)),
     });
     created = request;
     createdIp = ipHash;

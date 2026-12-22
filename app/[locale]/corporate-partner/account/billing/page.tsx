@@ -1,7 +1,11 @@
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
+import { listConsolidatedInvoices } from "@/lib/corporate/portal-invoices";
+import { corporatePortalRole } from "@/lib/corporate/portal-session";
 import { getDict } from "@/lib/i18n/get-dictionary";
+import { localizedPath } from "@/lib/i18n/pathnames";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
 import { BillingForm } from "../../../_components/portal-billing-form";
 import { PortalPage } from "../../../_components/portal-shell";
@@ -9,8 +13,10 @@ import { PortalPage } from "../../../_components/portal-shell";
 /** The partner's billing details: the address their invoices carry (Moneybird), a VAT number, and where invoices go. */
 async function Billing() {
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing");
-  const [d, details] = await Promise.all([getDict(), billingDetails(contact.id)]);
+  if ((await corporatePortalRole()) === "authorised_booker") redirect(localizedPath("/corporate-partner/account", locale));
+  const [d, details, invoices] = await Promise.all([getDict(), billingDetails(contact.id), listConsolidatedInvoices()]);
   const t = d.portal.billing;
+  const copy = d.corporatePartner;
   return (
     <div className="mx-auto flex w-full max-w-[640px] flex-col items-center gap-6 text-center">
       <p className="m-0 text-[15px] text-ink-700">{details?.complete ? t.intro : t.introMissing}</p>
@@ -21,6 +27,30 @@ async function Billing() {
         loginEmail={contact.email}
         copy={t}
       />
+      <section className="flex w-full flex-col gap-3 text-left">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="m-0 font-serif text-[24px] font-normal text-ink-950">{copy.invoicesHeading}</h2>
+          <div className="flex gap-3 text-[13px]">
+            <a href="/api/corporate/invoices/export?format=csv" className="underline">{copy.invoiceExportCsv}</a>
+            <a href="/api/corporate/invoices/export?format=pdf" className="underline">{copy.invoiceExportPdf}</a>
+          </div>
+        </div>
+        {invoices.length === 0 ? <p className="m-0 text-[14px] text-ink-700">{copy.invoicesEmpty}</p> : null}
+        <ul className="m-0 grid list-none gap-3 p-0">
+          {invoices.map((invoice) => (
+            <li key={invoice.period} className="flex flex-wrap items-center justify-between gap-3 border border-ink-225 bg-white p-4 text-[14px]">
+              <div>
+                <p className="m-0 font-medium text-ink-950">{invoice.period}</p>
+                <p className="m-0 text-ink-700">{invoice.status} · {invoice.invoiceDate} · {invoice.dueDate ?? "—"}</p>
+              </div>
+              <div className="flex items-center gap-3">
+                <p className="m-0">€ {(invoice.totalCents / 100).toFixed(2)}</p>
+                <a href={`/api/corporate/invoices/${invoice.period}/pdf`} className="underline">{copy.invoiceDownload}</a>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   );
 }

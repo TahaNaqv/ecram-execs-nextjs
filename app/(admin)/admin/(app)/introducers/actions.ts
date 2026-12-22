@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { refresh, revalidatePath } from "next/cache";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { TEMPLATE_DEFAULTS, templateOverride } from "@/lib/admin/templates";
@@ -9,6 +9,22 @@ import { db, schema } from "@/lib/db";
 import { formatCurrency } from "@/lib/pricing/rates";
 import { commissionFor, isMonth, monthLabel, shiftMonth } from "@/lib/admin/introducers";
 import { amsterdamToday } from "@/lib/drivers/time";
+import { saveIntroducerPdf } from "@/lib/introducers/files";
+import { hashInviteToken } from "@/lib/introducers/session";
+import { generateIntroducerInvoices, markIntroducerInvoicePaid, resolveIntroducerDiscrepancy } from "@/lib/introducers/invoices";
+import { sendIntroducerInvite } from "@/lib/email";
+import { emailTaken } from "@/lib/partners/email-unique";
+import {
+  fieldIssues,
+  firstIssue,
+  introducerCompanyDatesSchema,
+  introducerProfileSchema,
+  INVITE_HOURS,
+  INVITE_RESEND_MS,
+  pdfBytesIssue,
+  pdfUploadIssue,
+} from "@/lib/validation/partner-fields";
+import { randomBytes } from "node:crypto";
 
 const BOOKKEEPER = "bookkeeper@ecramexecs.com";
 
@@ -18,10 +34,22 @@ function refreshBoard() {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const PHONE = /^[+\d\s()-]+$/;
 
-type SaveResult = { ok: true } | { error: string };
+type SaveResult = { ok: true; id: string } | { error: string; fields?: Record<string, string> };
+
+function formText(formData: FormData, key: string) {
+  return String(formData.get(key) ?? "");
+}
+
+async function pdfFromForm(file: FormDataEntryValue | null): Promise<null | { error: string } | { bytes: Uint8Array }> {
+  if (!(file instanceof File) || file.size === 0) return null;
+  const uploadIssue = pdfUploadIssue(file);
+  if (uploadIssue) return { error: uploadIssue };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const bytesIssue = pdfBytesIssue(bytes);
+  if (bytesIssue) return { error: bytesIssue };
+  return { bytes };
+}
 
 /**
  * Adds an introducer (no id) or updates one (id), then links the ticked corporate partners to them.
@@ -29,38 +57,13 @@ type SaveResult = { ok: true } | { error: string };
  * that belonged to another introducer moves here. Archived partners are never touched.
  */
 export async function saveIntroducer(formData: FormData): Promise<SaveResult> {
-  await requireArea("/admin/introducers");
+  const admin = await requireArea("/admin/introducers");
   const id = String(formData.get("id") ?? "").trim();
   if (id && !UUID.test(id)) return { error: "This introducer could not be found. Reload the page and try again." };
+  if (!id && admin.role !== "owner" && admin.role !== "manager") return { error: "Only an admin can create an introducer." };
 
-  const name = String(formData.get("name") ?? "").trim().replace(/\s+/g, " ");
-  if (name.length < 2) return { error: "Enter the introducer's full name." };
-  if (name.length > 120) return { error: "The name can be at most 120 characters." };
-
-  const company = String(formData.get("company") ?? "").trim().replace(/\s+/g, " ");
-  if (company.length > 120) return { error: "The company name can be at most 120 characters." };
-
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  // New introducers need an email (commission requests go to it); one added earlier without it can still be edited
-  if (!email && !id) return { error: "Enter an email address." };
-  if (email && (email.length > 254 || !EMAIL.test(email))) return { error: "Enter a valid email address, like name@company.com." };
-
-  const phone = String(formData.get("phone") ?? "").trim().replace(/\s+/g, " ");
-  if (phone) {
-    const digits = phone.replace(/\D/g, "").length;
-    if (!PHONE.test(phone)) return { error: "The phone number may only contain digits, spaces and + - ( )." };
-    if (digits < 6 || digits > 15) return { error: "The phone number must have between 6 and 15 digits." };
-  }
-
-  // The commission follows the tenure schedule from this date (lib/admin/commission.ts)
-  const startDate = String(formData.get("startDate") ?? "").trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || Number.isNaN(Date.parse(`${startDate}T00:00:00Z`))) return { error: "Enter the introducer's start date." };
-  if (startDate < "2000-01-01" || startDate > "2100-12-31") return { error: "Enter a start date between 2000 and 2100." };
-
-  const notes = String(formData.get("notes") ?? "").trim();
-  if (notes.length > 500) return { error: "Notes can be at most 500 characters." };
-
-  const active = formData.get("active") === "on";
+  const notes = formData.has("notes") ? String(formData.get("notes") ?? "").trim() : null;
+  if (notes && notes.length > 500) return { error: "Notes can be at most 500 characters." };
 
   const partnerIds = [...new Set(formData.getAll("partner").map((value) => String(value)))];
   const partnerWas = new Set(formData.getAll("partnerWas").map((value) => String(value)).filter((value) => UUID.test(value)));
@@ -73,30 +76,91 @@ export async function saveIntroducer(formData: FormData): Promise<SaveResult> {
     if (found.length !== partnerIds.length) return { error: "One of the chosen corporate partners was archived or removed. Reload the page and try again." };
   }
 
-  const [duplicate] = email
-    ? await db
-        .select({ id: schema.introducers.id })
-        .from(schema.introducers)
-        .where(id ? and(sql`lower(${schema.introducers.email}) = ${email}`, ne(schema.introducers.id, id)) : sql`lower(${schema.introducers.email}) = ${email}`)
-        .limit(1)
-    : [];
-  if (duplicate) return { error: "Another introducer already uses this email address." };
+  const [existing] = id ? await db.select().from(schema.introducers).where(eq(schema.introducers.id, id)).limit(1) : [];
+  if (id && !existing) return { error: "This introducer could not be found. Reload the page and try again." };
+  const secrets = admin.role === "owner" || admin.role === "manager";
+  const kept = (key: string, fallback: string | null | undefined) => (formData.has(key) ? formText(formData, key) : (fallback ?? ""));
+  const currencyRaw = formData.has("currency") ? formText(formData, "currency").trim().toUpperCase() : "EUR";
+  const today = amsterdamToday();
+  const parsed = introducerProfileSchema(today).safeParse({
+    introducerType: formText(formData, "introducerType"),
+    legalName: formText(formData, "legalName") || formText(formData, "name"),
+    titlePosition: formText(formData, "titlePosition"),
+    companyName: formText(formData, "companyName") || formText(formData, "company"),
+    registrationNumber: formText(formData, "registrationNumber"),
+    vatStatus: formText(formData, "vatStatus"),
+    vatNumber: formText(formData, "vatNumber"),
+    legalBillingAddress: formText(formData, "legalBillingAddress"),
+    country: formText(formData, "country") || "NL",
+    email: formText(formData, "email"),
+    phone: formText(formData, "phone").replace(/\s+/g, ""),
+    accountHolderName: secrets ? formText(formData, "accountHolderName") : (existing?.accountHolderName ?? ""),
+    bankName: secrets ? formText(formData, "bankName") : (existing?.bankName ?? ""),
+    bankAddress: secrets ? formText(formData, "bankAddress") : (existing?.bankAddress ?? ""),
+    bankCountry: secrets ? formText(formData, "bankCountry") : (existing?.bankCountry ?? ""),
+    iban: secrets ? formText(formData, "iban") : (existing?.iban ?? ""),
+    bicSwift: secrets ? formText(formData, "bicSwift") : (existing?.bicSwift ?? ""),
+    currency: currencyRaw,
+    paymentReference: secrets ? formText(formData, "paymentReference") : (existing?.paymentReference ?? ""),
+    agreementEffectiveDate: formText(formData, "agreementEffectiveDate") || formText(formData, "startDate"),
+    status: formText(formData, "status") || (existing?.status ?? "active"),
+  });
+  if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
+  const profile = parsed.data;
+  if (await emailTaken(profile.email, id ? { introducerId: id } : undefined)) {
+    return { error: "This email is already used by an introducer or another login.", fields: { email: "This email is already used by an introducer or another login." } };
+  }
 
+  const agreement = secrets ? await pdfFromForm(formData.get("agreementPdf")) : null;
+  if (agreement && "error" in agreement) return { error: agreement.error, fields: { agreementPdf: agreement.error } };
+  const hasAgreement = Boolean(agreement && "bytes" in agreement) || Boolean(existing?.agreementPdfUrl);
+  if (profile.status === "active" && !hasAgreement) {
+    return { error: "Upload the signed agreement PDF before the introducer can be active.", fields: { agreementPdf: "Upload the signed agreement PDF before the introducer can be active." } };
+  }
+  if (!id && !(agreement && "bytes" in agreement)) {
+    return { error: "A new introducer needs the signed agreement PDF.", fields: { agreementPdf: "A new introducer needs the signed agreement PDF." } };
+  }
+
+  const dates = introducerCompanyDatesSchema(today).safeParse({ dateOfIntroduction: today, firstCompletedBookingDate: null });
+  if (!dates.success) return { error: firstIssue(dates.error) };
+
+  const legalName = profile.legalName;
   const values = {
-    name,
-    company: company || null,
-    email: email || null,
-    phone: phone || null,
-    startDate,
-    notes: notes || null,
-    active,
+    name: legalName,
+    legalName,
+    introducerType: profile.introducerType,
+    titlePosition: profile.titlePosition,
+    companyName: profile.companyName,
+    company: profile.companyName,
+    registrationNumber: profile.registrationNumber,
+    vatNumber: profile.vatNumber,
+    vatStatus: profile.vatStatus,
+    legalBillingAddress: profile.legalBillingAddress,
+    country: profile.country,
+    accountHolderName: profile.accountHolderName,
+    bankName: profile.bankName,
+    bankAddress: profile.bankAddress,
+    bankCountry: profile.bankCountry,
+    iban: profile.iban,
+    bicSwift: profile.bicSwift,
+    currency: "EUR",
+    paymentReference: profile.paymentReference,
+    agreementEffectiveDate: profile.agreementEffectiveDate,
+    email: profile.email,
+    phone: profile.phone,
+    startDate: profile.agreementEffectiveDate,
+    notes: formData.has("notes") ? (notes || null) : (existing?.notes ?? null),
+    active: profile.status === "active",
+    status: profile.status,
   };
 
-  const done = await db.transaction(async (tx) => {
+  let savedId: string | null;
+  try {
+    savedId = await db.transaction(async (tx) => {
     let introducerId = id;
     if (id) {
       const updated = await tx.update(schema.introducers).set(values).where(eq(schema.introducers.id, id)).returning({ id: schema.introducers.id });
-      if (updated.length === 0) return false;
+      if (updated.length === 0) return null;
     } else {
       const [created] = await tx.insert(schema.introducers).values(values).returning({ id: schema.introducers.id });
       introducerId = created.id;
@@ -114,13 +178,37 @@ export async function saveIntroducer(formData: FormData): Promise<SaveResult> {
     if (added.length > 0) {
       await tx.update(schema.corporateContacts).set({ introducerId }).where(and(inArray(schema.corporateContacts.id, added), isNull(schema.corporateContacts.archivedAt)));
     }
-    return true;
-  });
-  if (!done) return { error: "This introducer no longer exists. Reload the page." };
+    const today = amsterdamToday();
+    for (const partnerId of partnerIds) {
+      await tx
+        .insert(schema.introducerCompanies)
+        .values({ introducerId: introducerId!, corporateAccountId: partnerId, dateOfIntroduction: today })
+        .onConflictDoUpdate({
+          target: schema.introducerCompanies.corporateAccountId,
+          set: { introducerId: introducerId!, updatedAt: new Date() },
+        });
+    }
+    if (removed.length > 0) {
+      await tx.delete(schema.introducerCompanies).where(and(inArray(schema.introducerCompanies.corporateAccountId, removed), eq(schema.introducerCompanies.introducerId, introducerId!)));
+    }
+    if (agreement && "bytes" in agreement) {
+      const key = await saveIntroducerPdf(introducerId!, "agreement", agreement.bytes);
+      await tx.update(schema.introducers).set({ agreementPdfUrl: key }).where(eq(schema.introducers.id, introducerId!));
+    }
+    if (profile.status === "terminated") {
+      await tx.delete(schema.introducerSessions).where(eq(schema.introducerSessions.introducerId, introducerId!));
+    }
+    return introducerId;
+    });
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "The introducer could not be saved." };
+  }
+  if (!savedId) return { error: "This introducer no longer exists. Reload the page." };
 
   revalidatePath("/admin/corporate");
+  revalidatePath(`/admin/introducers/${savedId}`);
   refreshBoard();
-  return { ok: true };
+  return { ok: true, id: savedId };
 }
 
 export async function deleteIntroducer(formData: FormData) {
@@ -138,6 +226,7 @@ export async function deleteIntroducer(formData: FormData) {
  * request is recorded only when the email went out.
  */
 export async function emailIntroducer(formData: FormData): Promise<{ ok: true } | { error: string }> {
+  // Figures come from the per-company paid-in-full engine (lib/introducers/revenue.ts).
   const admin = await requireArea("/admin/introducers");
   const id = String(formData.get("id") ?? "");
   const month = String(formData.get("month") ?? "");
@@ -178,4 +267,87 @@ export async function emailIntroducer(formData: FormData): Promise<{ ok: true } 
   }
   refreshBoard();
   return { ok: true };
+}
+
+export async function sendAccountSetupLink(formData: FormData): Promise<{ ok: true } | { error: string }> {
+  const admin = await requireArea("/admin/introducers");
+  if (admin.role !== "owner" && admin.role !== "manager") return { error: "Only an admin can send a setup link." };
+  const id = String(formData.get("id") ?? "");
+  if (!UUID.test(id)) return { error: "That introducer could not be found." };
+  const [person] = await db.select().from(schema.introducers).where(eq(schema.introducers.id, id)).limit(1);
+  if (!person?.email) return { error: "Add an email address before sending the setup link." };
+  if (person.status !== "active") return { error: "A terminated introducer cannot receive a setup link." };
+  if (person.inviteSentAt && Date.now() - person.inviteSentAt.getTime() < INVITE_RESEND_MS) {
+    return { error: "Wait five minutes before sending another setup link." };
+  }
+  const token = randomBytes(32).toString("base64url");
+  await db
+    .update(schema.introducers)
+    .set({
+      inviteToken: hashInviteToken(token),
+      inviteTokenExpiresAt: new Date(Date.now() + INVITE_HOURS * 60 * 60 * 1000),
+      inviteSentAt: new Date(),
+    })
+    .where(eq(schema.introducers.id, id));
+  const site = (process.env.SITE_URL ?? "").replace(/\/$/, "");
+  const sent = await sendIntroducerInvite({
+    to: person.email,
+    name: person.legalName || person.name,
+    link: `${site}/introducer/setup-password?token=${encodeURIComponent(token)}`,
+  });
+  if (!sent) return { error: "The setup email could not be sent." };
+  refreshBoard();
+  return { ok: true };
+}
+
+export async function uploadScheduleA(formData: FormData): Promise<{ ok: true } | { error: string }> {
+  const admin = await requireArea("/admin/introducers");
+  if (admin.role !== "owner" && admin.role !== "manager") return { error: "Only an admin can upload Schedule A." };
+  const id = String(formData.get("linkId") ?? "");
+  const file = formData.get("scheduleA");
+  if (!UUID.test(id)) return { error: "Choose a Schedule A PDF." };
+  const pdf = await pdfFromForm(file);
+  if (!pdf || "error" in pdf) return { error: pdf && "error" in pdf ? pdf.error : "Choose a Schedule A PDF." };
+  let key: string;
+  try {
+    key = await saveIntroducerPdf(id, "schedule-a", pdf.bytes);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "The file is not a PDF." };
+  }
+  await db.update(schema.introducerCompanies).set({ scheduleAPdfUrl: key }).where(eq(schema.introducerCompanies.id, id));
+  revalidatePath("/admin/introducers");
+  refreshBoard();
+  return { ok: true };
+}
+
+export async function generateMonthlyDrafts(formData: FormData): Promise<{ ok: true } | { error: string }> {
+  const admin = await requireArea("/admin/introducers");
+  if (admin.role !== "owner" && admin.role !== "manager") return { error: "Only an admin can generate invoices." };
+  const month = String(formData.get("month") ?? "");
+  if (month && !isMonth(month)) return { error: "Choose a month." };
+  await generateIntroducerInvoices(month || undefined);
+  revalidatePath("/admin/introducers/invoices");
+  refreshBoard();
+  return { ok: true };
+}
+
+export async function markInvoicePaid(formData: FormData): Promise<{ ok: true } | { error: string }> {
+  const admin = await requireArea("/admin/introducers");
+  if (admin.role !== "owner" && admin.role !== "manager") return { error: "Only an admin can mark an invoice paid." };
+  const id = String(formData.get("id") ?? "");
+  if (!UUID.test(id)) return { error: "Invoice not found." };
+  const result = await markIntroducerInvoicePaid(id);
+  revalidatePath("/admin/introducers/invoices");
+  return "error" in result ? result : { ok: true };
+}
+
+export async function resolveDiscrepancy(formData: FormData): Promise<{ ok: true } | { error: string }> {
+  const admin = await requireArea("/admin/introducers");
+  if (admin.role !== "owner" && admin.role !== "manager") return { error: "Only an admin can resolve a discrepancy." };
+  const id = String(formData.get("id") ?? "");
+  const action = String(formData.get("action") ?? "");
+  if (!UUID.test(id) || (action !== "reopen" && action !== "approve")) return { error: "Choose how to resolve this discrepancy." };
+  const result = await resolveIntroducerDiscrepancy(id, action);
+  revalidatePath("/admin/introducers/invoices");
+  return "error" in result ? result : { ok: true };
 }

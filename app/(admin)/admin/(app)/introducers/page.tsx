@@ -1,12 +1,10 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { asc, isNull, sql } from "drizzle-orm";
-import { formatRate, tenureYear } from "@/lib/admin/commission";
 import { introducerBoard, monthLabel } from "@/lib/admin/introducers";
-import { amsterdamToday } from "@/lib/drivers/time";
 import { TEMPLATE_DEFAULTS, templateOverride } from "@/lib/admin/templates";
 import { formatTimestamp } from "@/lib/admin/format";
-import { requireAdmin } from "@/lib/auth/session";
+import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { DEFAULT_LOCALE } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
@@ -15,8 +13,6 @@ import { PageBody } from "../../_components/ui";
 import { IntroducerBoard, type IntroducerView, type PartnerOption } from "./introducer-table";
 
 export const instant = false;
-
-const SHORT_DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 export async function generateMetadata(): Promise<Metadata> {
   const { admin } = await getDictionary(DEFAULT_LOCALE);
@@ -32,7 +28,8 @@ export default function IntroducersPage() {
 }
 
 async function Introducers() {
-  await requireAdmin();
+  const admin = await requireArea("/admin/introducers");
+  const secrets = admin.role === "owner" || admin.role === "manager";
   const [rows, savedTemplate, details, partnerRows] = await Promise.all([
     introducerBoard(),
     templateOverride("introducer_commission"),
@@ -59,11 +56,11 @@ async function Introducers() {
     email: row.email,
     phone: extra.get(row.id)?.phone ?? null,
     company: extra.get(row.id)?.company ?? null,
-    notes: extra.get(row.id)?.notes ?? null,
+    notes: secrets ? (extra.get(row.id)?.notes ?? null) : null,
     startDate: row.startDate,
-    rate: formatRate(row.rateBp),
-    tenureYear: tenureYear(row.startDate, amsterdamToday()),
-    nextChange: row.nextChange ? `${formatRate(row.nextChange.basisPoints)} from ${SHORT_DATE.format(new Date(`${row.nextChange.on}T00:00:00Z`))}` : null,
+    rate: "Per company",
+    tenureYear: 0,
+    nextChange: null,
     active: row.active,
     partners: row.partners,
     monthNet: formatCurrency(row.monthNetCents / 100),

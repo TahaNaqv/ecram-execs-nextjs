@@ -11,6 +11,7 @@ const SETTINGS: Record<AppRoute, Pick<MetadataRoute.Sitemap[number], "changeFreq
   "/corporate-partner/login": null,
   "/corporate-partner/signup": null,
   "/corporate-partner/forgot-password": null,
+  "/corporate-partner/setup-password": null,
   "/corporate-partner/account": null,
   "/corporate-partner/account/booking": null,
   "/corporate-partner/account/new-booking": null,

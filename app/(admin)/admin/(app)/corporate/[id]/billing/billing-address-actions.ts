@@ -15,7 +15,7 @@ export async function saveAdminBilling(_prev: AdminBillingState, formData: FormD
   const id = z.uuid().safeParse(formData.get("id"));
   if (!id.success) return { error: t.billingFailed };
   const parsed = billingSchema.safeParse(billingFromForm(formData));
-  if (!parsed.success) return { error: t.billingInvalid };
+  if (!parsed.success || !parsed.data.invoiceEmail) return { error: t.billingInvalid };
   const ok = await saveBilling(id.data, parsed.data).catch((err) => {
     console.error("[admin] billing save failed", err);
     return false;

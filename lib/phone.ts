@@ -1,3 +1,5 @@
+import { COUNTRY_CODES } from "@/lib/quotes/constants";
+
 /**
  * How long a phone number may be. The country code is chosen separately, so these count only the digits typed after it,
  * including the 0 many people still put in front (the UK's 07911 123456 and Pakistan's 0300 1234567 are 11 digits; a
@@ -19,6 +21,43 @@ export function phoneDigitLimits(countryCode: string): { min: number; max: numbe
 }
 
 export const digitsOnly = (value: string) => value.replace(/\D/g, "");
+
+/** Dial codes offered by the booking and corporate phone fields, longest first so +31 wins over +3. */
+const DIAL_CODES = COUNTRY_CODES.map(([code]) => code).sort((a, b) => b.length - a.length);
+
+/** Local number beside a dial code: digits only, leading zeros removed, at most 14 digits. */
+export function localPhoneDigits(raw: string, dialCode = "+31") {
+  const code = dialCode.replace(/^\+/, "");
+  let digits = raw.replace(/\D/g, "");
+  if (/^\s*(\+|00)/.test(raw)) {
+    if (digits.startsWith("00")) digits = digits.slice(2);
+    if (digits.startsWith(code)) digits = digits.slice(code.length);
+  }
+  return digits.replace(/^0+/, "").slice(0, 14);
+}
+
+/** `+31612345678` from a dial code and the local digits. Empty when no local digits were typed. */
+export function composeDialPhone(dialCode: string, local: string) {
+  const digits = localPhoneDigits(local, dialCode);
+  if (!digits) return "";
+  const code = dialCode.startsWith("+") ? dialCode : `+${dialCode.replace(/^\+/, "")}`;
+  return `${code}${digits}`;
+}
+
+/** Split a stored phone into the dial code and local digits. A number with no dial code is treated as Dutch. */
+export function splitDialPhone(stored: string | null | undefined): { dialCode: string; local: string } {
+  const raw = (stored ?? "").trim();
+  if (!raw || raw === "—") return { dialCode: "+31", local: "" };
+  const compact = raw.replace(/[\s()-]/g, "");
+  const international = compact.startsWith("+") || compact.startsWith("00");
+  let digits = compact.replace(/\D/g, "");
+  if (compact.startsWith("00")) digits = digits.slice(2);
+  if (international) {
+    const match = DIAL_CODES.find((code) => digits.startsWith(code) && digits.length > code.length);
+    if (match) return { dialCode: `+${match}`, local: digits.slice(match.length).replace(/^0+/, "").slice(0, 14) };
+  }
+  return { dialCode: "+31", local: digits.replace(/^0+/, "").slice(0, 14) };
+}
 
 /** True when the number has a plausible number of digits for the country. */
 export function phoneLengthOk(countryCode: string, number: string): boolean {

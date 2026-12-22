@@ -1,7 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { composeDialPhone, splitDialPhone } from "@/lib/phone";
+import { phoneLiveError } from "@/lib/validation/partner-fields";
+import { AdminPhoneField } from "../../_components/admin-phone-field";
 import { useFormStatus } from "react-dom";
 import { commissionBasisPoints, COMMISSION_SCHEDULE_BP, anniversary, formatRate } from "@/lib/admin/commission";
 import { fillTemplate } from "@/lib/admin/template-tags";
@@ -74,11 +78,15 @@ export function IntroducerBoard({
   bodyTemplate: string;
 }) {
   // `key` changes on every open, so the form always starts from the latest saved values.
+  const router = useRouter();
   const [editor, setEditor] = useState<{ key: number; row: IntroducerView | null } | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [viewingId, setViewingId] = useState<string | null>(null);
   const closeEditor = useCallback(() => setEditor(null), []);
-  const open = (row: IntroducerView | null) => setEditor({ key: Date.now(), row });
+  const open = (row: IntroducerView | null) => {
+    if (row) router.push(`/admin/introducers/${row.id}`);
+    else setEditor({ key: Date.now(), row });
+  };
   const names = useMemo(() => new Map(rows.map((row) => [row.id, row.name])), [rows]);
   const byId = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
   // Look the open dialogs up on each render so a save or reload cannot leave them on the previous figures.
@@ -86,17 +94,22 @@ export function IntroducerBoard({
   const preview = previewId ? byId.get(previewId) ?? null : null;
 
   const addButton = (
-    <button type="button" onClick={() => open(null)} className={`${btn.base} ${btn.primary} ${btn.lg}`}>
+    <Link href="/admin/introducers/new" className={`${btn.base} ${btn.primary} ${btn.lg}`}>
       <PlusIcon /> Add introducer
-    </button>
+    </Link>
   );
 
   return (
     <>
       <PageHeader
         title="Introducers"
-        description="People who introduce corporate partners. They earn a share of the net payments their partners make each month."
-        actions={addButton}
+        description="People who introduce corporate partners. Commission follows each referred company's paid-in-full bookings and steps down on that company's anniversary."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Link href="/admin/introducers/invoices" className={`${btn.base} ${btn.secondary} ${btn.lg}`}>Invoices</Link>
+            {addButton}
+          </div>
+        }
       />
       {rows.length === 0 ? (
         <Card className="mt-6 overflow-hidden">
@@ -147,10 +160,11 @@ function IntroducerRow({ row, onView, onEdit, onEmail }: { row: IntroducerView; 
   const [confirming, setConfirming] = useState(false);
   return (
     <article className="flex flex-col gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-2.5 shadow-sm">
-      <header className="flex items-start justify-between gap-2">
+        <header className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h2 className="m-0 truncate text-sm font-semibold leading-5 text-zinc-950">{row.name}</h2>
           {row.company ? <p className="m-0 truncate text-[11px] leading-4 text-zinc-500">{row.company}</p> : null}
+          <Link href={`/admin/introducers/${row.id}`} className="text-[11px] font-medium text-zinc-600 underline">Open record</Link>
         </div>
         {row.active ? (
           <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium leading-4 text-emerald-700 ring-1 ring-emerald-200 ring-inset">
@@ -273,7 +287,8 @@ function IntroducerDialog({
   const [name, setName] = useState(row?.name ?? "");
   const [company, setCompany] = useState(row?.company ?? "");
   const [email, setEmail] = useState(row?.email ?? "");
-  const [phone, setPhone] = useState(row?.phone ?? "");
+  const storedPhone = splitDialPhone(row?.phone ?? "");
+  const [phone, setPhone] = useState(composeDialPhone(storedPhone.dialCode, storedPhone.local));
   const [startDate, setStartDate] = useState(row?.startDate ?? todayIso());
   const [notes, setNotes] = useState(row?.notes ?? "");
   const [active, setActive] = useState(row?.active ?? true);
@@ -334,7 +349,8 @@ function IntroducerDialog({
               <span className={fieldLabel}>
                 Phone <span className="font-normal text-zinc-400">(optional)</span>
               </span>
-              <input name="phone" type="tel" inputMode="tel" maxLength={25} autoComplete="off" placeholder="+31 6 12345678" value={phone} onChange={(event) => setPhone(event.target.value)} className={`${field} h-10`} />
+              <AdminPhoneField stored={row?.phone ?? ""} invalid={Boolean(phoneLiveError(phone))} onValueChange={setPhone} />
+              {phoneLiveError(phone) ? <span className="text-xs text-red-600">{phoneLiveError(phone)}</span> : null}
             </label>
             <label className="flex min-w-0 flex-col gap-1.5">
               <span className={fieldLabel}>
@@ -508,7 +524,7 @@ function IntroducerDetails({
   onEmail: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
-  const rateNow = row.tenureYear === 0 ? row.rate : `${row.rate} (year ${row.tenureYear})`;
+  const rateNow = "Set per referred company";
   const fact = (label: string, value: ReactNode) => (
     <div className="min-w-0">
       <dt className="text-[11px] font-medium tracking-wide text-zinc-400 uppercase">{label}</dt>

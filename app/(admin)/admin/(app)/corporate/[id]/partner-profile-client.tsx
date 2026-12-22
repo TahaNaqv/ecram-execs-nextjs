@@ -8,7 +8,6 @@ import { AdminModal } from "@/app/(admin)/admin/_components/admin-modal";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { formatCurrency } from "@/lib/pricing/rates";
-import { savePartnerOps } from "./ops-actions";
 import { ActionForm } from "../../../_components/action-feedback";
 
 type HubCopy = Dictionary["admin"]["corporate"]["hub"];
@@ -122,7 +121,18 @@ export function PartnerProfileClient({ partner, copy }: { partner: PartnerProfil
         </div>
       </div>
 
-      <ActionForm action={savePartnerOps} success="Changes saved!" className="grid grid-cols-1 gap-4 md:grid-cols-[1fr_1fr_auto] md:items-end">
+      <ActionForm
+        action={async (formData) => {
+          const terms = String(formData.get("paymentTermsDays") ?? "");
+          if (terms !== "3" && terms !== "7") return { error: "Payment terms must be 3 or 7 days." };
+          const response = await fetch(`/api/admin/corporate/${partner.id}`, { method: "PATCH", body: formData });
+          const result = await response.json().catch(() => ({ error: "Changes were not saved." })) as { error?: string };
+          if (!response.ok) return { error: result.error ?? "Changes were not saved." };
+          return { ok: true };
+        }}
+        success="Changes saved!"
+        className="grid grid-cols-1 gap-4 md:grid-cols-[1fr_1fr_auto] md:items-end"
+      >
         <input type="hidden" name="id" value={partner.id} />
         <label className="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs text-xs font-semibold uppercase tracking-wider text-zinc-500">
           {copy.preferredMethod}
@@ -135,11 +145,10 @@ export function PartnerProfileClient({ partner, copy }: { partner: PartnerProfil
         </label>
         <label className="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs text-xs font-semibold uppercase tracking-wider text-zinc-500">
           {copy.paymentWindow}
-          <select name="paymentTermsDays" defaultValue={partner.paymentTermsDays ?? ""} className="mt-2 block h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm font-medium normal-case tracking-normal text-zinc-950">
-            <option value="">{copy.notSet}</option>
+          <select name="paymentTermsDays" defaultValue={partner.paymentTermsDays === 3 || partner.paymentTermsDays === 7 ? String(partner.paymentTermsDays) : ""} required className="mt-2 block h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm font-medium normal-case tracking-normal text-zinc-950">
+            <option value="" disabled>Choose 3 or 7 days</option>
+            <option value="3">{copy.days3}</option>
             <option value="7">{copy.days7}</option>
-            <option value="14">{copy.days14}</option>
-            <option value="30">{copy.days30}</option>
           </select>
           {partner.requestedPaymentTermsDays && !partner.paymentTermsDays ? (
             <span className="mt-2 block text-xs font-medium normal-case tracking-normal text-amber-800">{interpolate(copy.requestedWindow, { days: partner.requestedPaymentTermsDays })}</span>
@@ -257,7 +266,13 @@ export function PartnerProfileClient({ partner, copy }: { partner: PartnerProfil
             <label className="block font-medium text-zinc-700 mb-1">{copy.kvkNumber}</label>
             <input
               type="text"
-              defaultValue={partner.kvkNumber}
+              name="kvk"
+              defaultValue={partner.kvkNumber === "—" ? "" : partner.kvkNumber}
+              maxLength={8}
+              inputMode="numeric"
+              onChange={(event) => {
+                event.currentTarget.value = event.currentTarget.value.replace(/\D/g, "").slice(0, 8);
+              }}
               className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-950"
             />
           </div>

@@ -4,13 +4,24 @@ import { db, schema } from "@/lib/db";
 import { btn, Card, CardHeader, field } from "../../../_components/ui";
 import { ActionForm } from "../../../_components/action-feedback";
 import { ArchivePartner } from "./archive-partner";
-import { addBooker, deleteBooker, restorePartner, savePartnerOps, updateBooker } from "./ops-actions";
+import { AgreementUploadForm, AuthorisedUserForm, PartnerRecordForm } from "./partner-ops-forms";
+import { restorePartner, sendAuthorisedUserSetup, setAuthorisedUserActive, setAuthorisedUserRole } from "./ops-actions";
 
 export async function PartnerOps({ contactId }: { contactId: string }) {
   const [contact] = await db.select().from(schema.corporateContacts).where(eq(schema.corporateContacts.id, contactId)).limit(1);
   if (!contact) return null;
-  const [bookers, history, managers, introducers] = await Promise.all([
-    db.select().from(schema.corporateBookers).where(eq(schema.corporateBookers.contactId, contactId)).orderBy(asc(schema.corporateBookers.name)),
+  const [users, history, managers, introducers] = await Promise.all([
+    db.select({
+      id: schema.corporateUsers.id,
+      name: schema.corporateUsers.name,
+      email: schema.corporateUsers.email,
+      phone: schema.corporateUsers.phone,
+      position: schema.corporateUsers.position,
+      role: schema.corporateUsers.role,
+      active: schema.corporateUsers.active,
+      status: schema.corporateUsers.status,
+      passwordSetAt: schema.corporateUsers.passwordSetAt,
+    }).from(schema.corporateUsers).where(eq(schema.corporateUsers.corporateAccountId, contactId)).orderBy(asc(schema.corporateUsers.name)),
     db
       .select({
         id: schema.corporateAudit.id,
@@ -32,57 +43,62 @@ export async function PartnerOps({ contactId }: { contactId: string }) {
     <div className="mt-6 grid gap-4">
       <Card>
         <CardHeader title="Partner record" description={contact.archivedAt ? "Archived" : "Billing and who looks after this account. Preferred contact and the payment window are on the overview."} />
-        <ActionForm action={savePartnerOps} success="Changes saved!" className="grid gap-3 px-5 py-4 md:grid-cols-2">
-          <input type="hidden" name="id" value={contact.id} />
-          <label className="text-[13px] text-zinc-700">Account manager
-            <select name="accountManagerId" defaultValue={contact.accountManagerId ?? ""} className={`${field} mt-1 h-10`}>
-              <option value="">Unassigned</option>
-              {managers.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
-            </select>
-          </label>
-          <label className="text-[13px] text-zinc-700">Introducer
-            <select name="introducerId" defaultValue={contact.introducerId ?? ""} className={`${field} mt-1 h-10`}>
-              <option value="">None</option>
-              {introducers.filter((person) => person.active || person.id === contact.introducerId).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
-            </select>
-          </label>
-          <label className="text-[13px] text-zinc-700">KVK number<input name="kvkNumber" defaultValue={contact.kvkNumber ?? ""} className={`${field} mt-1 h-10`} /></label>
-          <label className="text-[13px] text-zinc-700">Billing street<input name="billingStreet" defaultValue={contact.billingStreet ?? ""} className={`${field} mt-1 h-10`} /></label>
-          <label className="text-[13px] text-zinc-700">Postcode<input name="billingPostcode" defaultValue={contact.billingPostcode ?? ""} className={`${field} mt-1 h-10`} /></label>
-          <label className="text-[13px] text-zinc-700">City<input name="billingCity" defaultValue={contact.billingCity ?? ""} className={`${field} mt-1 h-10`} /></label>
-          <label className="text-[13px] text-zinc-700">VAT number<input name="vatNumber" defaultValue={contact.vatNumber ?? ""} className={`${field} mt-1 h-10`} /></label>
-          <label className="text-[13px] text-zinc-700 md:col-span-2">Client preferences<textarea name="preferences" rows={3} defaultValue={contact.preferences ?? ""} className={`${field} mt-1`} /></label>
-          <button className={`${btn.base} ${btn.primary} ${btn.md} self-start`}>Save partner</button>
-        </ActionForm>
+        <PartnerRecordForm
+          id={contact.id}
+          kvkNumber={contact.kvkNumber ?? ""}
+          billingStreet={contact.billingStreet ?? ""}
+          billingPostcode={contact.billingPostcode ?? ""}
+          billingCity={contact.billingCity ?? ""}
+          vatNumber={contact.vatNumber ?? ""}
+          billingEmail={contact.billingEmail ?? contact.invoiceEmail ?? ""}
+          preferences={contact.preferences ?? ""}
+          accountManagerId={contact.accountManagerId ?? ""}
+          introducerId={contact.introducerId ?? ""}
+          managers={managers}
+          introducers={introducers}
+        />
       </Card>
       <Card>
-        <CardHeader title="Bookers" description="People who book for this partner, besides the account login." />
+        <CardHeader title="Signed agreement" description="The Corporate Account Agreement stays on this admin record. Corporate users never see it." />
+        <div className="grid gap-3 px-5 py-4">
+          {contact.agreementPdfUrl ? (
+            <a className="text-sm underline" href={`/api/admin/corporate/agreement?id=${contact.id}`}>View signed agreement</a>
+          ) : (
+            <p className="m-0 text-sm text-zinc-500">No agreement uploaded yet.</p>
+          )}
+          <AgreementUploadForm id={contact.id} />
+        </div>
+      </Card>
+      <Card>
+        <CardHeader title="Authorised users" description="Company admins see every booking and the consolidated invoices. Authorised bookers can place and view the company's bookings." />
         <ul className="m-0 list-none px-5 py-3">
-          {bookers.map((booker) => (
-            <li key={booker.id} className="border-b border-zinc-100 py-3">
-              <ActionForm action={updateBooker} className="grid gap-2 md:grid-cols-4">
-                <input type="hidden" name="id" value={booker.id} />
-                <input name="name" required defaultValue={booker.name} aria-label="Name" className={`${field} h-10`} />
-                <input name="email" type="email" defaultValue={booker.email ?? ""} aria-label="Email" className={`${field} h-10`} />
-                <input name="phone" defaultValue={booker.phone ?? ""} aria-label="Phone" className={`${field} h-10`} />
-                <input name="position" defaultValue={booker.position ?? ""} aria-label="Role" placeholder="Role" className={`${field} h-10`} />
-                <button className={`${btn.base} ${btn.secondary} ${btn.sm} self-start`}>Save booker</button>
-              </ActionForm>
-              <ActionForm action={deleteBooker} tone="delete" success="Booker removed!" className="mt-2">
-                <input type="hidden" name="id" value={booker.id} />
-                <button className={`${btn.base} ${btn.ghost} ${btn.sm} text-red-700`}>Remove booker</button>
-              </ActionForm>
+          {users.map((user) => (
+            <li key={user.id} className="border-b border-zinc-100 py-3 text-sm">
+              <p className="m-0 font-medium text-zinc-950">{user.name} · {user.role === "company_admin" ? "Company admin" : "Authorised booker"} · {user.status}</p>
+              <p className="m-0 text-zinc-600">{user.email}{user.phone ? ` · ${user.phone}` : ""}{user.position ? ` · ${user.position}` : ""}{user.passwordSetAt ? "" : " · Password not set"}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <ActionForm action={sendAuthorisedUserSetup} success="Setup link sent!">
+                  <input type="hidden" name="id" value={user.id} />
+                  <button className={`${btn.base} ${btn.secondary} ${btn.sm}`}>Send Account Setup Link</button>
+                </ActionForm>
+                <ActionForm action={setAuthorisedUserActive} success={user.active ? "User suspended." : "User restored."}>
+                  <input type="hidden" name="id" value={user.id} />
+                  <input type="hidden" name="active" value={user.active ? "0" : "1"} />
+                  <button className={`${btn.base} ${btn.ghost} ${btn.sm}`}>{user.active ? "Suspend" : "Restore"}</button>
+                </ActionForm>
+                <ActionForm action={setAuthorisedUserRole} success="Role updated.">
+                  <input type="hidden" name="id" value={user.id} />
+                  <select name="role" defaultValue={user.role} className={`${field} h-8`}>
+                    <option value="authorised_booker">Authorised booker</option>
+                    <option value="company_admin">Company admin</option>
+                  </select>
+                  <button className={`${btn.base} ${btn.ghost} ${btn.sm}`}>Save role</button>
+                </ActionForm>
+              </div>
             </li>
           ))}
         </ul>
-        <ActionForm action={addBooker} success="Booker added!" className="grid gap-2 border-t border-zinc-100 px-5 py-4 md:grid-cols-4">
-          <input type="hidden" name="contactId" value={contact.id} />
-          <input name="name" required placeholder="Name" className={`${field} h-10`} />
-          <input name="email" type="email" placeholder="Email" className={`${field} h-10`} />
-          <input name="phone" placeholder="Phone" className={`${field} h-10`} />
-          <input name="position" placeholder="Role" className={`${field} h-10`} />
-          <button className={`${btn.base} ${btn.secondary} ${btn.md} md:col-span-4 self-start`}>Add booker</button>
-        </ActionForm>
+        <AuthorisedUserForm contactId={contact.id} />
       </Card>
       <Card>
         <CardHeader title="Change history" />

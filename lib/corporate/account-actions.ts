@@ -30,6 +30,8 @@ import {
   verifiedValid,
 } from "./otp";
 import { endSession, startSession } from "./session";
+import { createCorporatePortalSession, destroyCorporatePortalSession } from "./portal-session";
+import { syncCompanyAdmin } from "./users";
 import type { CorporateState } from "./state";
 import { CONTACT_METHODS, PASSWORD_MAX, PAYMENT_WINDOWS, SIGNUP_VEHICLE_KEYS, codeSchema, completeSchema, normalizePassword, type CodeField, type CompleteField } from "./validation";
 
@@ -282,6 +284,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
               billingCountry: signup.billingCountry || "NL",
               vatNumber: signup.vatNumber ?? null,
               invoiceEmail: signup.invoiceEmail ?? null,
+              billingEmail: signup.invoiceEmail ?? null,
               locale: signup.locale === "nl" ? "nl" : "en",
               ipHash: signup.ipHash ?? null,
               userAgent: signup.userAgent ?? null,
@@ -324,6 +327,9 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
       return row;
     });
     if (!contact) return { status: "locked", message: c.codeExpired };
+
+    const { syncCompanyAdmin } = await import("@/lib/corporate/users");
+    await syncCompanyAdmin(contact.id);
 
     // A password change ends every other sign-in of this account, and the browser gets a brand-new session
     await startSession(contact.id, { revokeOthers: true });
@@ -379,11 +385,47 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
   // Cheap refusals that hash nothing and say nothing about any account
   if (!email || !password || email.length > 200 || password.length > PASSWORD_MAX) return generic();
 
+  let signedIn = false;
   try {
     const { ipHash } = await visitor();
     const isDev = process.env.NODE_ENV !== "production";
     // Counted before any hashing: hashing is the expensive part, and this form is linked from the home page
     if (!isDev && !withinLimit(`cp-login:${ipHash}`, LOGIN_IP_LIMIT.max, LOGIN_IP_LIMIT.windowMs)) return refuse(c.rateLimited);
+
+    const users = schema.corporateUsers;
+    const [portalUser] = await db
+      .select({
+        id: users.id,
+        accountId: users.corporateAccountId,
+        passwordHash: users.passwordHash,
+        active: users.active,
+        status: users.status,
+        failedLogins: users.failedLogins,
+        locked: sql<boolean>`coalesce(${users.lockedUntil} > now(), false)`,
+        archivedAt: schema.corporateContacts.archivedAt,
+      })
+      .from(users)
+      .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, users.corporateAccountId))
+      .where(sql`lower(${users.email}) = ${email}`)
+      .limit(1);
+
+    if (portalUser?.passwordHash && portalUser.active && portalUser.status !== "suspended" && !portalUser.locked && !portalUser.archivedAt) {
+      if (await verifyPassword(password, portalUser.passwordHash)) {
+        await db.update(users).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date() }).where(eq(users.id, portalUser.id));
+        await startSession(portalUser.accountId);
+        await createCorporatePortalSession(portalUser.id);
+        signedIn = true;
+      } else {
+        const nextLock = portalUser.failedLogins + 1 >= LOGIN_LOCK.max;
+        await db
+          .update(users)
+          .set({
+            failedLogins: nextLock ? 0 : portalUser.failedLogins + 1,
+            lockedUntil: nextLock ? new Date(Date.now() + LOGIN_LOCK.minutes * 60 * 1000) : undefined,
+          })
+          .where(eq(users.id, portalUser.id));
+      }
+    }
 
     const t = schema.corporateContacts;
     const [contact] = await db
@@ -392,14 +434,14 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
       .where(eq(t.email, email))
       .limit(1);
 
-    if (!contact?.passwordHash || contact.locked) {
+    if (!signedIn && (!contact?.passwordHash || contact.locked)) {
       if (isDev && contact?.locked) {
         console.warn(`[corporate] [DEV MODE] Account ${email} is currently locked due to failed attempts.`);
       }
       await verifyPassword(password, DUMMY_HASH); // the same work as a real check
       return generic();
     }
-    if (!(await verifyPassword(password, contact.passwordHash))) {
+    if (!signedIn && contact?.passwordHash && !(await verifyPassword(password, contact.passwordHash))) {
       // One atomic statement, so parallel guesses can't all be counted as the first. The pause is a number the visitor
       // is told about in advance and never confirmed afterwards, and a password reset lifts it.
       const next = sql`${t.failedLogins} + 1 >= ${sql.raw(String(LOGIN_LOCK.max))}`;
@@ -409,12 +451,21 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
           failedLogins: sql`case when ${next} then 0 else ${t.failedLogins} + 1 end`,
           lockedUntil: sql`case when ${next} then now() + interval '${sql.raw(String(LOGIN_LOCK.minutes))} minutes' else ${t.lockedUntil} end`,
         })
-        .where(and(eq(t.id, contact.id), sql`(${t.lockedUntil} is null or ${t.lockedUntil} <= now())`));
+        .where(and(eq(t.id, contact!.id), sql`(${t.lockedUntil} is null or ${t.lockedUntil} <= now())`));
       return generic();
     }
 
-    await db.update(t).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date(), lastAccessAt: new Date() }).where(eq(t.id, contact.id));
-    await startSession(contact.id);
+    if (!signedIn && contact) {
+      await db.update(t).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date(), lastAccessAt: new Date() }).where(eq(t.id, contact.id));
+      await startSession(contact.id);
+      await syncCompanyAdmin(contact.id);
+      const [adminUser] = await db
+        .select({ id: schema.corporateUsers.id })
+        .from(schema.corporateUsers)
+        .where(and(eq(schema.corporateUsers.corporateAccountId, contact.id), sql`lower(${schema.corporateUsers.email}) = ${email}`))
+        .limit(1);
+      if (adminUser) await createCorporatePortalSession(adminUser.id);
+    }
   } catch (err) {
     console.error("[corporate] login failed", err);
     return refuse(c.serverError);
@@ -427,6 +478,7 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
 export async function logout(formData: FormData) {
   const locale = formLocale(formData);
   await endSession();
+  await destroyCorporatePortalSession();
   const jar = await cookies();
   jar.delete(CHALLENGE_COOKIE);
   jar.delete(VERIFIED_COOKIE);

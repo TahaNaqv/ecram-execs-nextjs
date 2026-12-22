@@ -8,7 +8,11 @@ import type { CorporateContact } from "@/lib/db/schema";
  * lists or client components select these columns, so the hash cannot travel with a row by accident. Only the sign-in
  * and password actions read `passwordHash`, and they name the column themselves.
  */
-const { passwordHash, ...publicColumns } = getTableColumns(schema.corporateContacts);
+const { passwordHash, introducerId, agreementPdfUrl, ipHash, userAgent, ...publicColumns } = getTableColumns(schema.corporateContacts);
 void passwordHash;
+void introducerId;
+void agreementPdfUrl;
+void ipHash;
+void userAgent;
 export const contactColumns = publicColumns;
-export type CorporateContactPublic = Omit<CorporateContact, "passwordHash">;
+export type CorporateContactPublic = Omit<CorporateContact, "passwordHash" | "introducerId" | "agreementPdfUrl" | "ipHash" | "userAgent">;

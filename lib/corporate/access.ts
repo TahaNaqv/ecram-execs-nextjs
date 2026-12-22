@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { connection } from "next/server";
 import { cache } from "react";
@@ -28,7 +28,12 @@ export const getCorporateContact = cache(async (): Promise<CorporateContactPubli
       and(
         eq(schema.corporateAccess.id, hashToken(token)),
         gt(schema.corporateAccess.expiresAt, sql`now()`),
-        isNotNull(schema.corporateContacts.passwordHash),
+        sql`(${schema.corporateContacts.passwordHash} is not null or exists (
+          select 1 from ${schema.corporateUsers}
+          where ${schema.corporateUsers.corporateAccountId} = ${schema.corporateContacts.id}
+            and ${schema.corporateUsers.passwordHash} is not null
+            and ${schema.corporateUsers.active} = true
+        ))`,
       ),
     )
     .limit(1);

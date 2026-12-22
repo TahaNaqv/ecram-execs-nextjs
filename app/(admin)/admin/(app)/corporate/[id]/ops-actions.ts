@@ -1,9 +1,14 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { refresh, revalidatePath } from "next/cache";
 import { requireArea } from "@/lib/auth/session";
+import { saveCorporateAgreement } from "@/lib/corporate/files";
+import { sendCorporateSetupLink } from "@/lib/corporate/invite";
 import { db, schema } from "@/lib/db";
+import { CORPORATE_USER_ROLES, type CorporateUserRole } from "@/lib/db/schema";
+import { emailTaken } from "@/lib/partners/email-unique";
+import { billingEmailSchema, corporateUserSchema, corporateVatSchema, dutchKvkSchema, fieldIssues, firstIssue, paymentTermsSchema, pdfBytesIssue, pdfUploadIssue } from "@/lib/validation/partner-fields";
 
 async function audit(contactId: string, adminId: string, field: string, before: string | null, after: string | null) {
   if (before === after) return;
@@ -26,11 +31,15 @@ export async function savePartnerOps(formData: FormData) {
   const admin = await requireArea("/admin/corporate");
   const id = String(formData.get("id") ?? "");
   const [current] = await db.select().from(schema.corporateContacts).where(eq(schema.corporateContacts.id, id)).limit(1);
-  if (!current) return;
+  if (!current) return { error: "This partner could not be found." };
   const preferredRaw = String(formData.get("preferredContact") ?? "");
   const preferred = preferredRaw === "email" || preferredRaw === "phone" || preferredRaw === "whatsapp" ? preferredRaw : null;
-  const termsRaw = Number(formData.get("paymentTermsDays") ?? 0);
-  const terms = termsRaw === 7 || termsRaw === 14 || termsRaw === 30 ? termsRaw : null;
+  const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
+  if (formData.has("paymentTermsDays") && termsRaw !== "3" && termsRaw !== "7") {
+    return { error: "Payment terms must be 3 or 7 days.", fields: { paymentTermsDays: "Payment terms must be 3 or 7 days." } };
+  }
+  const terms = termsRaw === "3" || termsRaw === "7" ? Number(termsRaw) : null;
+  if (terms != null && !paymentTermsSchema.safeParse(terms).success) return { error: "Payment terms must be 3 or 7 days." };
   if (formData.has("preferredContact")) {
     await db.update(schema.corporateContacts).set({ preferredContact: preferred, paymentTermsDays: terms }).where(eq(schema.corporateContacts.id, id));
     await audit(id, admin.id, "preferredContact", current.preferredContact, preferred);
@@ -47,7 +56,19 @@ export async function savePartnerOps(formData: FormData) {
     billingPostcode: String(formData.get("billingPostcode") ?? "").trim() || null,
     billingCity: String(formData.get("billingCity") ?? "").trim() || null,
     vatNumber: String(formData.get("vatNumber") ?? "").trim() || null,
+    billingEmail: String(formData.get("billingEmail") ?? "").trim().toLowerCase() || null,
+    invoiceEmail: String(formData.get("billingEmail") ?? "").trim().toLowerCase() || null,
   };
+  const billing = billingEmailSchema.safeParse(next.billingEmail ?? "");
+  if (!billing.success) return { error: "Enter a valid billing email.", fields: { billingEmail: "Enter a valid billing email." } };
+  next.billingEmail = billing.data;
+  next.invoiceEmail = billing.data;
+  const kvk = dutchKvkSchema.safeParse(next.kvkNumber ?? "");
+  if (!kvk.success) return { error: "KvK number must be exactly 8 digits", fields: { kvkNumber: "KvK number must be exactly 8 digits" } };
+  next.kvkNumber = kvk.data || null;
+  const vat = corporateVatSchema.safeParse(next.vatNumber ?? "");
+  if (!vat.success) return { error: vat.error.issues[0]?.message ?? "Enter a valid VAT number.", fields: { vatNumber: vat.error.issues[0]?.message ?? "Enter a valid VAT number." } };
+  next.vatNumber = vat.data || null;
   await db.update(schema.corporateContacts).set(next).where(eq(schema.corporateContacts.id, id));
   for (const [field, value] of Object.entries(next)) {
     const previous = current[field as keyof typeof current];
@@ -119,4 +140,118 @@ export async function archivePartner(formData: FormData) {
   await db.update(schema.corporateContacts).set({ archivedAt: new Date() }).where(eq(schema.corporateContacts.id, id));
   await audit(id, admin.id, "archived", null, "archived");
   saved(id);
+}
+
+const roleOf = (value: FormDataEntryValue | null): CorporateUserRole =>
+  CORPORATE_USER_ROLES.includes(value as CorporateUserRole) ? (value as CorporateUserRole) : "authorised_booker";
+
+export async function addAuthorisedUser(formData: FormData) {
+  const admin = await requireArea("/admin/corporate");
+  const contactId = String(formData.get("contactId") ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(contactId)) return { error: "This partner could not be found." };
+  const parsed = corporateUserSchema.safeParse({
+    fullName: String(formData.get("name") ?? ""),
+    email: String(formData.get("email") ?? ""),
+    phone: String(formData.get("phone") ?? ""),
+    role: roleOf(formData.get("role")),
+  });
+  if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
+  if (await emailTaken(parsed.data.email)) return { error: "This email is already used by another login.", fields: { email: "This email is already used by another login." } };
+  const [user] = await db
+    .insert(schema.corporateUsers)
+    .values({
+      corporateAccountId: contactId,
+      name: parsed.data.fullName,
+      email: parsed.data.email,
+      phone: parsed.data.phone,
+      position: String(formData.get("position") ?? "").trim() || null,
+      role: parsed.data.role,
+      status: "invited",
+      active: true,
+    })
+    .returning({ id: schema.corporateUsers.id });
+  await audit(contactId, admin.id, "authorisedUser", null, parsed.data.email);
+  const invite = user ? await sendCorporateSetupLink(user.id) : { error: "The user was saved, but the setup link could not be sent." };
+  saved(contactId);
+  if ("error" in invite) return invite;
+  return { ok: true };
+}
+
+export async function sendAuthorisedUserSetup(formData: FormData) {
+  await requireArea("/admin/corporate");
+  const id = String(formData.get("id") ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+  const [user] = await db.select({ contactId: schema.corporateUsers.corporateAccountId }).from(schema.corporateUsers).where(eq(schema.corporateUsers.id, id)).limit(1);
+  if (!user) return;
+  const sent = await sendCorporateSetupLink(id);
+  saved(user.contactId);
+  return sent;
+}
+
+export async function setAuthorisedUserActive(formData: FormData) {
+  const admin = await requireArea("/admin/corporate");
+  const id = String(formData.get("id") ?? "");
+  const active = formData.get("active") === "1";
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+  const [current] = await db.select().from(schema.corporateUsers).where(eq(schema.corporateUsers.id, id)).limit(1);
+  if (!current) return { error: "This authorised user could not be found." };
+  if (!active && current.role === "company_admin") {
+    const admins = await db
+      .select({ id: schema.corporateUsers.id })
+      .from(schema.corporateUsers)
+      .where(and(eq(schema.corporateUsers.corporateAccountId, current.corporateAccountId), eq(schema.corporateUsers.role, "company_admin"), eq(schema.corporateUsers.active, true)));
+    if (admins.length <= 1) return { error: "Keep at least one active company admin on this account." };
+  }
+  const status = active ? (current.passwordHash ? "active" : "invited") : "suspended";
+  const [user] = await db
+    .update(schema.corporateUsers)
+    .set({ active, status })
+    .where(eq(schema.corporateUsers.id, id))
+    .returning();
+  if (!user) return { error: "This authorised user could not be found." };
+  if (!active) await db.delete(schema.corporateUserSessions).where(eq(schema.corporateUserSessions.userId, id));
+  await audit(user.corporateAccountId, admin.id, "authorisedUser", user.email, status);
+  saved(user.corporateAccountId);
+  return { ok: true };
+}
+
+export async function setAuthorisedUserRole(formData: FormData) {
+  const admin = await requireArea("/admin/corporate");
+  const id = String(formData.get("id") ?? "");
+  const role = roleOf(formData.get("role"));
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return { error: "This authorised user could not be found." };
+  const [current] = await db.select().from(schema.corporateUsers).where(eq(schema.corporateUsers.id, id)).limit(1);
+  if (!current) return { error: "This authorised user could not be found." };
+  if (current.role === "company_admin" && role !== "company_admin" && current.active) {
+    const admins = await db
+      .select({ id: schema.corporateUsers.id })
+      .from(schema.corporateUsers)
+      .where(and(eq(schema.corporateUsers.corporateAccountId, current.corporateAccountId), eq(schema.corporateUsers.role, "company_admin"), eq(schema.corporateUsers.active, true)));
+    if (admins.length <= 1) return { error: "Keep at least one active company admin on this account." };
+  }
+  await db.update(schema.corporateUsers).set({ role }).where(eq(schema.corporateUsers.id, id));
+  await audit(current.corporateAccountId, admin.id, "authorisedUserRole", current.role, role);
+  saved(current.corporateAccountId);
+  return { ok: true };
+}
+
+export async function uploadCorporateAgreement(formData: FormData) {
+  const admin = await requireArea("/admin/corporate");
+  const id = String(formData.get("id") ?? "");
+  const file = formData.get("agreementPdf");
+  if (!/^[0-9a-f-]{36}$/i.test(id) || !(file instanceof File) || file.size === 0) return { error: "Choose a PDF file." };
+  const uploadIssue = pdfUploadIssue(file);
+  if (uploadIssue) return { error: uploadIssue };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const bytesIssue = pdfBytesIssue(bytes);
+  if (bytesIssue) return { error: bytesIssue };
+  try {
+    const key = await saveCorporateAgreement(id, bytes);
+    await db.update(schema.corporateContacts).set({ agreementPdfUrl: key }).where(eq(schema.corporateContacts.id, id));
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "The file is not a PDF." };
+  }
+  await audit(id, admin.id, "agreementPdfUrl", null, "uploaded");
+  saved(id);
+  return { ok: true };
 }

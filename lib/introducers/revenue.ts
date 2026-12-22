@@ -1,0 +1,301 @@
+import "server-only";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { db, schema } from "@/lib/db";
+import { amsterdamToday } from "@/lib/drivers/time";
+import { grossEuros, vatOf } from "@/lib/admin/financials-vat";
+import { commissionBasisPoints, formatRate, nextStepDownDate, tierLabel } from "./tier";
+import type { IntroducerInvoiceLine } from "@/lib/db/schema";
+
+export type CompanyCommission = {
+  linkId: string;
+  corporateAccountId: string;
+  companyName: string;
+  dateOfIntroduction: string;
+  firstCompletedBookingDate: string | null;
+  scheduleAPdfUrl: string | null;
+  accountYearLabel: string;
+  rateBp: number;
+  rate: string;
+  nextStepDown: string | null;
+  netPaidCents: number;
+  commissionCents: number;
+};
+
+type PaidBooking = {
+  corporateAccountId: string;
+  day: string;
+  netCents: number;
+  completed: boolean;
+};
+
+const paidInFull = sql`upper(coalesce(${schema.quoteRequests.paymentStatus}, '')) = 'PAID'`;
+
+/** Refresh first-completed dates from live completed rides, then return the links. */
+export async function syncCompanyBookings(introducerId?: string) {
+  const links = await db
+    .select()
+    .from(schema.introducerCompanies)
+    .where(introducerId ? eq(schema.introducerCompanies.introducerId, introducerId) : undefined);
+  if (links.length === 0) return links;
+  const accountIds = links.map((link) => link.corporateAccountId);
+  const completed = await db
+    .select({
+      corporateAccountId: schema.quoteRequests.corporateContactId,
+      pickupAt: schema.quoteRequests.pickupAt,
+      createdAt: schema.quoteRequests.createdAt,
+    })
+    .from(schema.quoteRequests)
+    .where(
+      and(
+        inArray(schema.quoteRequests.corporateContactId, accountIds),
+        eq(schema.quoteRequests.status, "completed"),
+        isNull(schema.quoteRequests.declinedAt),
+      ),
+    );
+  const first = new Map<string, string>();
+  for (const row of completed) {
+    if (!row.corporateAccountId) continue;
+    const day = typeof row.pickupAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(row.pickupAt) ? row.pickupAt.slice(0, 10) : amsterdamToday(row.createdAt);
+    const prev = first.get(row.corporateAccountId);
+    if (!prev || day < prev) first.set(row.corporateAccountId, day);
+  }
+  for (const link of links) {
+    const day = first.get(link.corporateAccountId) ?? null;
+    if (day && day !== link.firstCompletedBookingDate && day >= link.dateOfIntroduction) {
+      await db
+        .update(schema.introducerCompanies)
+        .set({ firstCompletedBookingDate: day })
+        .where(eq(schema.introducerCompanies.id, link.id));
+      link.firstCompletedBookingDate = day;
+    }
+  }
+  return links;
+}
+
+async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
+  if (accountIds.length === 0) return [];
+  const q = schema.quoteRequests;
+  const pay = schema.payments;
+  const mb = schema.moneybirdInvoices;
+  const molliePaid = sql<number>`coalesce((
+    select sum(${pay.amountCents} - ${pay.refundedCents} - ${pay.chargedBackCents})
+    from ${pay}
+    where ${pay.requestId} = ${q.id} and ${pay.status} = 'paid'
+  ), 0)`.mapWith(Number);
+  const moneybirdPaid = sql<number>`coalesce((
+    select case when coalesce(${mb.unpaidCents}, 0) = 0 then coalesce(${mb.totalCents}, 0) else 0 end
+    from ${mb}
+    where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null
+    order by ${mb.createdAt} desc
+    limit 1
+  ), 0)`.mapWith(Number);
+  const paidOn = sql<string | null>`coalesce(
+    (select max(${pay.paidAt}) from ${pay} where ${pay.requestId} = ${q.id} and ${pay.status} = 'paid'),
+    (select ${mb.paidAt} from ${mb} where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null order by ${mb.createdAt} desc limit 1)
+  )`;
+
+  const rows = await db
+    .select({
+      corporateAccountId: q.corporateContactId,
+      status: q.status,
+      quotedAmount: q.quotedAmount,
+      priceEstimate: q.priceEstimate,
+      pickupAt: q.pickupAt,
+      createdAt: q.createdAt,
+      molliePaid,
+      moneybirdPaid,
+      paidOn,
+    })
+    .from(q)
+    .where(and(inArray(q.corporateContactId, accountIds), paidInFull, isNull(q.declinedAt), sql`${q.status} <> 'cancelled'`));
+
+  const out: PaidBooking[] = [];
+  for (const row of rows) {
+    if (!row.corporateAccountId) continue;
+    const received = Math.max(row.molliePaid, row.moneybirdPaid);
+    const grossCents = received > 0 ? received : Math.round(grossEuros(row) * 100);
+    if (grossCents <= 0) continue;
+    const gross = grossCents / 100;
+    const vat = vatOf(gross, row.priceEstimate);
+    const netCents = Math.max(0, Math.round((gross - vat.low - vat.high) * 100));
+    if (netCents <= 0) continue;
+    const paidDay = row.paidOn ? amsterdamToday(new Date(row.paidOn)) : null;
+    const pickupDay = typeof row.pickupAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(row.pickupAt) ? row.pickupAt.slice(0, 10) : amsterdamToday(row.createdAt);
+    out.push({
+      corporateAccountId: row.corporateAccountId,
+      day: paidDay ?? pickupDay,
+      netCents,
+      completed: row.status === "completed",
+    });
+  }
+  return out;
+}
+
+type RefundCredit = { corporateAccountId: string; paidMonth: string; refundMonth: string; netCents: number };
+
+async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
+  if (accountIds.length === 0) return [];
+  const rows = await db
+    .select({
+      corporateAccountId: schema.quoteRequests.corporateContactId,
+      refunded: schema.payments.refundedCents,
+      chargedBack: schema.payments.chargedBackCents,
+      amount: schema.payments.amountCents,
+      priceEstimate: schema.quoteRequests.priceEstimate,
+      paidAt: schema.payments.paidAt,
+      updatedAt: schema.payments.updatedAt,
+    })
+    .from(schema.payments)
+    .innerJoin(schema.quoteRequests, eq(schema.quoteRequests.id, schema.payments.requestId))
+    .where(
+      and(
+        inArray(schema.quoteRequests.corporateContactId, accountIds),
+        eq(schema.payments.status, "paid"),
+        sql`(${schema.payments.refundedCents} + ${schema.payments.chargedBackCents}) > 0`,
+      ),
+    );
+  const credits: RefundCredit[] = [];
+  for (const row of rows) {
+    if (!row.corporateAccountId || !row.paidAt) continue;
+    const refundedGross = row.refunded + row.chargedBack;
+    if (refundedGross <= 0) continue;
+    const gross = row.amount / 100;
+    const vat = vatOf(gross, row.priceEstimate);
+    const vatShare = gross > 0 ? (vat.low + vat.high) / gross : 0;
+    credits.push({
+      corporateAccountId: row.corporateAccountId,
+      paidMonth: amsterdamToday(row.paidAt).slice(0, 7),
+      refundMonth: amsterdamToday(row.updatedAt).slice(0, 7),
+      netCents: Math.max(0, Math.round(refundedGross * (1 - vatShare))),
+    });
+  }
+  return credits;
+}
+
+function refundsForMonth(credits: RefundCredit[], month: string) {
+  const map = new Map<string, number>();
+  for (const credit of credits) {
+    if (credit.refundMonth !== month || credit.paidMonth >= month || credit.netCents <= 0) continue;
+    map.set(credit.corporateAccountId, (map.get(credit.corporateAccountId) ?? 0) + credit.netCents);
+  }
+  return map;
+}
+
+export async function companyNames(accountIds: string[]) {
+  if (accountIds.length === 0) return new Map<string, string>();
+  const rows = await db
+    .select({
+      id: schema.corporateContacts.id,
+      company: schema.corporateContacts.companyName,
+      name: schema.corporateContacts.name,
+    })
+    .from(schema.corporateContacts)
+    .where(inArray(schema.corporateContacts.id, accountIds));
+  return new Map(rows.map((row) => [row.id, row.company?.trim() || row.name]));
+}
+
+function figuresForMonth(
+  links: Awaited<ReturnType<typeof syncCompanyBookings>>,
+  names: Map<string, string>,
+  bookings: PaidBooking[],
+  credits: RefundCredit[],
+  month: string,
+  onIso: string,
+) {
+  const refunds = refundsForMonth(credits, month);
+  const lines: IntroducerInvoiceLine[] = [];
+  const companies: CompanyCommission[] = [];
+  for (const link of links) {
+    const mine = bookings.filter((booking) => booking.corporateAccountId === link.corporateAccountId && booking.day.slice(0, 7) === month);
+    const netPaidCents = mine.reduce((sum, booking) => sum + booking.netCents, 0);
+    const rateOn = `${month}-28` > onIso ? onIso : `${month}-28`;
+    const rateBp = commissionBasisPoints(link.firstCompletedBookingDate, rateOn);
+    const commissionCents = Math.round((netPaidCents * rateBp) / 10_000);
+    const companyName = names.get(link.corporateAccountId) ?? "Corporate client";
+    companies.push({
+      linkId: link.id,
+      corporateAccountId: link.corporateAccountId,
+      companyName,
+      dateOfIntroduction: link.dateOfIntroduction,
+      firstCompletedBookingDate: link.firstCompletedBookingDate,
+      scheduleAPdfUrl: link.scheduleAPdfUrl,
+      accountYearLabel: tierLabel(link.firstCompletedBookingDate, onIso),
+      rateBp,
+      rate: formatRate(rateBp),
+      nextStepDown: nextStepDownDate(link.firstCompletedBookingDate, onIso),
+      netPaidCents,
+      commissionCents,
+    });
+    if (netPaidCents !== 0 || commissionCents !== 0) {
+      lines.push({
+        kind: "commission",
+        corporateAccountId: link.corporateAccountId,
+        companyName,
+        accountYear: link.firstCompletedBookingDate ? Number(tierLabel(link.firstCompletedBookingDate, rateOn).match(/Year (\d+)/)?.[1] ?? 1) : 1,
+        rateBp,
+        netPaidCents,
+        commissionCents,
+      });
+    }
+    const refundNet = refunds.get(link.corporateAccountId) ?? 0;
+    if (refundNet > 0) {
+      const credit = Math.round((refundNet * rateBp) / 10_000);
+      lines.push({
+        kind: "adjustment",
+        corporateAccountId: link.corporateAccountId,
+        companyName,
+        accountYear: link.firstCompletedBookingDate ? accountYearFrom(link.firstCompletedBookingDate, rateOn) : 1,
+        rateBp,
+        netPaidCents: -refundNet,
+        commissionCents: -credit,
+        note: "Prior-period booking refund",
+      });
+    }
+  }
+  const subtotalExVat = lines.reduce((sum, line) => sum + line.commissionCents, 0);
+  return { companies, lines, subtotalExVat };
+}
+
+function accountYearFrom(firstCompleted: string, onIso: string) {
+  return Number(tierLabel(firstCompleted, onIso).match(/Year (\d+)/)?.[1] ?? 1);
+}
+
+async function loadCommissionInputs(introducerId: string) {
+  const links = await syncCompanyBookings(introducerId);
+  const accountIds = links.map((link) => link.corporateAccountId);
+  const [names, bookings, credits] = await Promise.all([companyNames(accountIds), paidBookings(accountIds), refundCredits(accountIds)]);
+  return { links, names, bookings, credits };
+}
+
+/** Paid-in-full revenue and commission for one introducer in one Amsterdam month, plus prior-period refund credits. */
+export async function monthCommission(introducerId: string, month: string, onIso = amsterdamToday()) {
+  const input = await loadCommissionInputs(introducerId);
+  const figures = figuresForMonth(input.links, input.names, input.bookings, input.credits, month, onIso);
+  return { ...figures, bookings: input.bookings, byCompany: new Map(input.links.map((link) => [link.corporateAccountId, link])) };
+}
+
+/** The same live figures for several months, loading each introducer's paid bookings once. */
+export async function commissionMonths(introducerId: string, months: string[], onIso = amsterdamToday()) {
+  const input = await loadCommissionInputs(introducerId);
+  const out = new Map<string, { netCents: number; commissionCents: number }>();
+  for (const month of months) {
+    const figures = figuresForMonth(input.links, input.names, input.bookings, input.credits, month, onIso);
+    out.set(month, {
+      netCents: figures.lines.filter((line) => line.kind === "commission").reduce((sum, line) => sum + line.netPaidCents, 0),
+      commissionCents: figures.subtotalExVat,
+    });
+  }
+  return out;
+}
+
+export async function introducerMonthTotals(introducerIds: string[], month: string) {
+  const out = new Map<string, { netCents: number; commissionCents: number }>();
+  for (const id of introducerIds) {
+    const result = await monthCommission(id, month);
+    out.set(id, {
+      netCents: result.lines.filter((line) => line.kind === "commission").reduce((sum, line) => sum + line.netPaidCents, 0),
+      commissionCents: result.subtotalExVat,
+    });
+  }
+  return out;
+}
