@@ -1789,7 +1789,6 @@ function DetailsStep({
           copy={t}
           locale={locale}
           chosen={chosen}
-          vehicleAdvise={vehicleAdvise}
           portal={portal}
           gallery={gallery}
           vehicles={vehicles}
@@ -1805,7 +1804,6 @@ function Summary({
   copy: t,
   locale,
   chosen,
-  vehicleAdvise,
   portal,
   gallery,
   vehicles,
@@ -1814,7 +1812,6 @@ function Summary({
   copy: BookingCopy;
   locale: Locale;
   chosen: FleetVehicle | undefined;
-  vehicleAdvise: string;
   portal: boolean;
   gallery: GalleryCopy;
   vehicles: OfferedVehicle[];
@@ -1828,16 +1825,7 @@ function Summary({
   if (pickupAtAirport(trip) && trip.flight.trim()) rows.push([t.summaryFlight, trip.flight.trim()]);
 
   const picks = trip.cars.filter((c) => c.count > 0);
-  const listed =
-    picks.length > 0
-      ? picks.map((p) => `${p.count} × ${bookingVehicleName(p.key, vehicles)}`).join(", ")
-      : trip.vehicle === "advise"
-        ? vehicleAdvise
-        : null;
-
-  if (listed) rows.push([t.reviewVehicle, listed]);
-
-  const label = selectionLabel(t, trip);
+  const label = selectionLabel(t, trip, vehicles);
   const mix = previewCars(trip, vehicles);
   const advised =
     trip.vehicle === "advise" && picks.length === 0
@@ -1846,7 +1834,16 @@ function Summary({
   const advisedOffer = advised ? vehicles.find((item) => item.key === advised.key) : undefined;
   const shown = picks.length > 0 ? vehicleByKey(picks[0].key) : chosen ?? (advisedOffer ? vehicleByKey(advisedOffer.key) : undefined);
   const extra = picks[0] ? vehicles.find((item) => item.key === picks[0].key) : advisedOffer;
-  const displayName = advisedOffer?.name || label || shown?.name || extra?.name || vehicleAdvise;
+  const advisedName = advisedOffer ? bookingVehicleName(advisedOffer.key, vehicles) : "";
+  const previewName = label || advisedName || (shown ? bookingVehicleName(shown.key, vehicles) : "") || extra?.name || "";
+  const listed =
+    picks.length > 0
+      ? picks.map((p) => `${p.count} × ${bookingVehicleName(p.key, vehicles)}`).join(", ")
+      : previewName || null;
+
+  if (listed) rows.push([t.reviewVehicle, listed]);
+
+  const displayName = previewName;
   const galleryImages = mix.length > 0 ? [] : extra?.images?.length ? extra.images : shown?.images ?? [];
   const seats = label ? null : (shown?.specs?.passengers ?? advisedOffer?.seats ?? null);
 
@@ -1873,7 +1870,7 @@ function Summary({
 
       <div className="flex flex-col gap-5 p-6 pt-4">
         <div className="flex items-start justify-between gap-3 border-0 border-b border-solid border-ink-150 pb-4">
-          {listed ? (
+          {picks.length > 0 ? (
             <span className="flex flex-col gap-1 font-serif text-[22px] leading-tight font-normal">
               {picks.map((p) => (
                 <span key={p.key}>

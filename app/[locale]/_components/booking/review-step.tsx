@@ -888,12 +888,19 @@ export function ReviewStep({
 
   const picks = trip.cars.filter((c) => c.count > 0);
   const plan = convoyPlan(trip);
+  const advised =
+    trip.vehicle === "advise" && picks.length === 0
+      ? recommendBookableVehicles(vehicles, { pax: trip.pax, bags: trip.bags })
+      : null;
+  const advisedOffer = advised ? vehicles.find((item) => item.key === advised.key) : undefined;
+  const previewName =
+    selectionLabel(t, trip, vehicles) ||
+    (advisedOffer ? bookingVehicleName(advisedOffer.key, vehicles) : "") ||
+    (picks.length === 0 && trip.vehicle && trip.vehicle !== "advise" ? bookingVehicleName(trip.vehicle, vehicles) : "");
   const listed =
     picks.length > 0
       ? picks.map((p) => `${p.count} × ${bookingVehicleName(p.key, vehicles)}`).join(", ")
-      : trip.vehicle === "advise"
-        ? vehicleAdvise
-        : null;
+      : previewName || null;
   if (listed) ride.push([t.reviewVehicle, listed]);
 
   const extraPicks = cleanExtras(trip.extras);
@@ -914,18 +921,13 @@ export function ReviewStep({
 
   const activeSingleVehicle = picks.length === 1 ? vehicleByKey(picks[0].key) : undefined;
   const mix = previewCars(trip, vehicles);
-  const advised =
-    trip.vehicle === "advise" && picks.length === 0
-      ? recommendBookableVehicles(vehicles, { pax: trip.pax, bags: trip.bags })
-      : null;
-  const advisedOffer = advised ? vehicles.find((item) => item.key === advised.key) : undefined;
   const lead =
     picks.length > 0
       ? vehicleByKey(picks[0].key)
       : plan?.vehicle ?? activeSingleVehicle ?? propChosen ?? (advisedOffer ? vehicleByKey(advisedOffer.key) : undefined);
   const extra = picks[0] ? vehicles.find((item) => item.key === picks[0].key) : advisedOffer;
   const shownKey = picks[0]?.key || advisedOffer?.key || "";
-  const name = shownKey ? bookingVehicleName(shownKey, vehicles) : vehicleAdvise;
+  const name = shownKey ? bookingVehicleName(shownKey, vehicles) : previewName || vehicleAdvise;
   const photos = (extra?.images?.length ? extra.images : lead?.images ?? []).slice(0, MAX_GALLERY_IMAGES);
 
   const renderSectionActions = (
