@@ -447,7 +447,7 @@ export function CorporateDirectoryHub({
               ) : activeTabDrawer === "billing" ? (
                 <BillingPanel partner={selectedPartner} copy={copy} />
               ) : activeTabDrawer === "users" ? (
-                <AuthorisedUsersPanel partner={selectedPartner} />
+                <AuthorisedUsersPanel key={selectedPartner.id} partner={selectedPartner} copy={copy} />
               ) : activeTabDrawer === "edit" ? (
                 <form key={selectedPartner.id} onSubmit={handleUpdatePartner} className="rounded-2xl border border-zinc-200 bg-zinc-50 p-5 text-xs">
                   <h4 className="mb-4 text-sm font-bold text-zinc-950">{copy.editDetails}</h4>

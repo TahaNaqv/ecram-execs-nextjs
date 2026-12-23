@@ -168,9 +168,10 @@ export async function addAuthorisedUser(formData: FormData) {
     fullName: String(formData.get("name") ?? ""),
     email: String(formData.get("email") ?? ""),
     phone: String(formData.get("phone") ?? ""),
-    role: roleOf(formData.get("role")),
+    role: "authorised_booker",
   });
   if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
+  if (!parsed.data.phone) return { error: "Enter the phone number.", fields: { phone: "Enter the phone number." } };
   if (await emailTaken(parsed.data.email)) return { error: "This email is already used by another login.", fields: { email: "This email is already used by another login." } };
   const [user] = await db
     .insert(schema.corporateUsers)
@@ -180,7 +181,7 @@ export async function addAuthorisedUser(formData: FormData) {
       email: parsed.data.email,
       phone: parsed.data.phone,
       position: String(formData.get("position") ?? "").trim() || null,
-      role: parsed.data.role,
+      role: "authorised_booker",
       status: "invited",
       active: true,
     })

@@ -3,20 +3,21 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { CorporatePartnerRow } from "@/lib/admin/live-queries";
+import type { Dictionary } from "@/lib/i18n/get-dictionary";
+import { interpolate } from "@/lib/i18n/interpolate";
 import { corporateUserSchema, fieldIssues, phoneLiveError } from "@/lib/validation/partner-fields";
 import { AdminPhoneField } from "../../_components/admin-phone-field";
 import { PdfFileInput } from "../../_components/pdf-file-input";
 import { pushToast } from "../../_components/action-feedback";
 import { refreshOnce } from "@/lib/nav/refresh-once";
 
+type HubCopy = Dictionary["admin"]["corporate"]["hub"];
+
 const field = "h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5";
 const invalid = "border-red-500";
 
-const roleLabel = (role: CorporatePartnerRow["users"][number]["role"]) =>
-  role === "company_admin" ? "Main Account Manager" : "Authorised Booker";
-
-const statusLabel = (status: CorporatePartnerRow["users"][number]["status"]) =>
-  status === "active" ? "Active" : status === "suspended" ? "Suspended" : "Invited";
+const statusLabel = (status: CorporatePartnerRow["users"][number]["status"], copy: HubCopy) =>
+  status === "active" ? copy.statusActive : status === "suspended" ? copy.statusSuspended : copy.statusInvited;
 
 export function AgreementAndSetup({ partner, agreementLabel, viewLabel, setupLabel }: {
   partner: CorporatePartnerRow;
@@ -97,16 +98,27 @@ export function AgreementAndSetup({ partner, agreementLabel, viewLabel, setupLab
   );
 }
 
-export function AuthorisedUsersPanel({ partner }: { partner: CorporatePartnerRow }) {
+export function AuthorisedUsersPanel({ partner, copy }: { partner: CorporatePartnerRow; copy: HubCopy }) {
   const router = useRouter();
+  const bookers = partner.users.filter((user) => user.role === "authorised_booker");
+  const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [role, setRole] = useState("authorised_booker");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
   const [formKey, setFormKey] = useState(0);
   const phoneError = errors.phone || phoneLiveError(phone);
+
+  const closeAdd = () => {
+    setAdding(false);
+    setName("");
+    setEmail("");
+    setPhone("");
+    setErrors({});
+    setFormError("");
+    setFormKey((current) => current + 1);
+  };
 
   const run = async (action: (formData: FormData) => Promise<unknown>, formData: FormData, success: string) => {
     const result = await action(formData) as { error?: string; fields?: Record<string, string> } | undefined;
@@ -121,13 +133,81 @@ export function AuthorisedUsersPanel({ partner }: { partner: CorporatePartnerRow
 
   return (
     <div className="space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h4 className="m-0 text-sm font-bold text-zinc-950">{copy.authorisedUsers}</h4>
+          <p className="m-0 mt-0.5 text-[11px] text-zinc-500">{bookers.length === 1 ? copy.authorisedUsersCountOne : interpolate(copy.authorisedUsersCount, { count: bookers.length })}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          className="shrink-0 rounded-lg bg-zinc-950 px-3 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+        >
+          {copy.addAuthorisedUser}
+        </button>
+      </div>
+
+      {adding ? (
+        <form
+          className="grid gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 p-5"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const formData = new FormData(event.currentTarget);
+            formData.set("role", "authorised_booker");
+            const parsed = corporateUserSchema.safeParse({ fullName: name, email, phone, role: "authorised_booker" });
+            if (!phone) {
+              setErrors({ phone: "Enter the phone number." });
+              setFormError("Enter the phone number.");
+              return;
+            }
+            if (!parsed.success) {
+              setErrors(fieldIssues(parsed.error));
+              setFormError(parsed.error.issues[0]?.message ?? "Check the highlighted fields.");
+              return;
+            }
+            setErrors({});
+            setFormError("");
+            const { addAuthorisedUser } = await import("./ops-actions");
+            const result = await addAuthorisedUser(formData);
+            if (result && "error" in result && result.error) {
+              if ("fields" in result && result.fields) setErrors(result.fields);
+              setFormError(result.error);
+              pushToast(result.error, false);
+              return;
+            }
+            pushToast("Authorised user added and setup link sent!");
+            closeAdd();
+            refreshOnce(router);
+          }}
+        >
+          <h4 className="m-0 text-sm font-bold text-zinc-950">{copy.addAuthorisedUserTitle}</h4>
+          <input type="hidden" name="contactId" value={partner.id} />
+          <input type="hidden" name="role" value="authorised_booker" />
+          <input name="name" value={name} onChange={(event) => setName(event.target.value)} placeholder={copy.authorisedUserName} maxLength={120} className={`${field} ${errors.fullName ? invalid : ""}`} />
+          {errors.fullName ? <p className="m-0 text-xs text-red-600">{errors.fullName}</p> : null}
+          <input name="email" type="email" value={email} onChange={(event) => setEmail(event.target.value.trim().toLowerCase())} placeholder={copy.email} maxLength={255} className={`${field} ${errors.email ? invalid : ""}`} />
+          {errors.email ? <p className="m-0 text-xs text-red-600">{errors.email}</p> : null}
+          <AdminPhoneField key={formKey} required invalid={Boolean(phoneError)} onValueChange={(next) => { setPhone(next); setErrors((current) => ({ ...current, phone: "" })); }} />
+          {phoneError ? <p className="m-0 text-xs text-red-600">{phoneError}</p> : null}
+          {formError ? <p className="m-0 text-xs text-red-600">{formError}</p> : null}
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" onClick={closeAdd} className="rounded-lg bg-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-300">
+              {copy.cancel}
+            </button>
+            <button disabled={Boolean(phoneError)} className="rounded-lg bg-zinc-950 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+              {copy.addUser}
+            </button>
+          </div>
+        </form>
+      ) : null}
+
       <ul className="m-0 flex list-none flex-col gap-3 p-0">
-        {partner.users.length === 0 ? <li className="text-xs text-zinc-500">No authorised users yet.</li> : null}
-        {partner.users.map((user) => (
+        {bookers.length === 0 ? <li className="text-xs text-zinc-500">{copy.noAuthorisedUsers}</li> : null}
+        {bookers.map((user) => (
           <li key={user.id} className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs">
             <p className="m-0 font-semibold text-zinc-950">{user.name}</p>
             <p className="m-0 mt-1 text-zinc-600">{user.email}{user.phone ? ` · ${user.phone}` : ""}</p>
-            <p className="m-0 mt-1 text-zinc-700">{roleLabel(user.role)} · {statusLabel(user.status)}</p>
+            <p className="m-0 mt-1 text-zinc-700">{statusLabel(user.status, copy)}</p>
             <div className="mt-3 flex flex-wrap gap-2">
               <form
                 onSubmit={async (event) => {
@@ -137,22 +217,7 @@ export function AuthorisedUsersPanel({ partner }: { partner: CorporatePartnerRow
                 }}
               >
                 <input type="hidden" name="id" value={user.id} />
-                <button className="rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold ring-1 ring-zinc-200">Send Setup Link</button>
-              </form>
-              <form
-                onSubmit={async (event) => {
-                  event.preventDefault();
-                  const { setAuthorisedUserRole } = await import("./ops-actions");
-                  await run(setAuthorisedUserRole, new FormData(event.currentTarget), "Role updated.");
-                }}
-                className="flex flex-wrap gap-2"
-              >
-                <input type="hidden" name="id" value={user.id} />
-                <select name="role" defaultValue={user.role} className={`${field} h-8 min-w-0 flex-1`}>
-                  <option value="company_admin">Main Account Manager</option>
-                  <option value="authorised_booker">Authorised Booker</option>
-                </select>
-                <button className="whitespace-nowrap rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold ring-1 ring-zinc-200">Save role</button>
+                <button className="rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold ring-1 ring-zinc-200">{copy.sendUserSetupLink}</button>
               </form>
               <form
                 onSubmit={async (event) => {
@@ -164,7 +229,7 @@ export function AuthorisedUsersPanel({ partner }: { partner: CorporatePartnerRow
                 <input type="hidden" name="id" value={user.id} />
                 <input type="hidden" name="active" value={user.status === "suspended" ? "1" : "0"} />
                 <button className="rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold ring-1 ring-zinc-200">
-                  {user.status === "suspended" ? "Reactivate" : "Suspend"}
+                  {user.status === "suspended" ? copy.reactivateUser : copy.suspendUser}
                 </button>
               </form>
               <form
@@ -175,65 +240,12 @@ export function AuthorisedUsersPanel({ partner }: { partner: CorporatePartnerRow
                 }}
               >
                 <input type="hidden" name="id" value={user.id} />
-                <button className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-rose-700">Remove</button>
+                <button className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-rose-700">{copy.removeUser}</button>
               </form>
             </div>
           </li>
         ))}
       </ul>
-
-      <form
-        className="grid gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 p-5"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          const formData = new FormData(event.currentTarget);
-          const parsed = corporateUserSchema.safeParse({ fullName: name, email, phone, role });
-          if (!phone) {
-            setErrors({ phone: "Enter the phone number." });
-            setFormError("Enter the phone number.");
-            return;
-          }
-          if (!parsed.success) {
-            setErrors(fieldIssues(parsed.error));
-            setFormError(parsed.error.issues[0]?.message ?? "Check the highlighted fields.");
-            return;
-          }
-          setErrors({});
-          setFormError("");
-          const { addAuthorisedUser } = await import("./ops-actions");
-          const result = await addAuthorisedUser(formData);
-          if (result && "error" in result && result.error) {
-            if ("fields" in result && result.fields) setErrors(result.fields);
-            setFormError(result.error);
-            pushToast(result.error, false);
-            return;
-          }
-          pushToast("Authorised user added and setup link sent!");
-          setName("");
-          setEmail("");
-          setPhone("");
-          setRole("authorised_booker");
-          setFormKey((current) => current + 1);
-          refreshOnce(router);
-        }}
-      >
-        <h4 className="m-0 text-sm font-bold text-zinc-950">Add Authorised User</h4>
-        <input type="hidden" name="contactId" value={partner.id} />
-        <input name="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Full name" maxLength={120} className={`${field} ${errors.fullName ? invalid : ""}`} />
-        {errors.fullName ? <p className="m-0 text-xs text-red-600">{errors.fullName}</p> : null}
-        <input name="email" type="email" value={email} onChange={(event) => setEmail(event.target.value.trim().toLowerCase())} placeholder="Email" maxLength={255} className={`${field} ${errors.email ? invalid : ""}`} />
-        {errors.email ? <p className="m-0 text-xs text-red-600">{errors.email}</p> : null}
-        <AdminPhoneField key={formKey} required invalid={Boolean(phoneError)} onValueChange={(next) => { setPhone(next); setErrors((current) => ({ ...current, phone: "" })); }} />
-        {phoneError ? <p className="m-0 text-xs text-red-600">{phoneError}</p> : null}
-        <select name="role" value={role} onChange={(event) => setRole(event.target.value)} className={field}>
-          <option value="authorised_booker">Authorised Booker</option>
-          <option value="company_admin">Main Account Manager</option>
-        </select>
-        {formError ? <p className="m-0 text-xs text-red-600">{formError}</p> : null}
-        <button disabled={Boolean(phoneError)} className="justify-self-start rounded-lg bg-zinc-950 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
-          Add Authorised User
-        </button>
-      </form>
     </div>
   );
 }
