@@ -72,6 +72,7 @@ export const getCorporatePortalUser = cache(async (): Promise<CorporatePortalUse
       active: schema.corporateUsers.active,
       lockedUntil: schema.corporateUsers.lockedUntil,
       archivedAt: schema.corporateContacts.archivedAt,
+      contactLockedUntil: schema.corporateContacts.lockedUntil,
       companyName: schema.corporateContacts.companyName,
       kvkNumber: schema.corporateContacts.kvkNumber,
       vatNumber: schema.corporateContacts.vatNumber,
@@ -88,7 +89,7 @@ export const getCorporatePortalUser = cache(async (): Promise<CorporatePortalUse
     .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, schema.corporateUsers.corporateAccountId))
     .where(and(eq(schema.corporateUserSessions.id, hashInviteToken(token)), gt(schema.corporateUserSessions.expiresAt, sql`now()`)))
     .limit(1);
-  if (!row || !row.active || row.status === "suspended" || row.archivedAt || (row.lockedUntil && row.lockedUntil > new Date())) return null;
+  if (!row || !row.active || row.status !== "active" || row.archivedAt || (row.lockedUntil && row.lockedUntil > new Date()) || (row.contactLockedUntil && row.contactLockedUntil > new Date())) return null;
   const terms = row.paymentTermsDays === 3 || row.paymentTermsDays === 7 ? row.paymentTermsDays : null;
   return {
     id: row.id,
@@ -122,12 +123,54 @@ export async function requireCorporatePortalUser(): Promise<CorporatePortalUser>
   return user;
 }
 
-/** Company admin when this browser signed in as that user, or as the account holder with no separate user session. */
+/** True when a portal cookie is present but the user is suspended, inactive, or the company is closed. */
+export async function corporatePortalSessionRejected(): Promise<boolean> {
+  const token = (await cookies()).get(CORPORATE_PORTAL_COOKIE)?.value;
+  if (!token) return false;
+  return (await getCorporatePortalUser()) === null;
+}
+
+async function accountHasPortalUsers(accountId: string) {
+  const [row] = await db.select({ id: schema.corporateUsers.id }).from(schema.corporateUsers).where(eq(schema.corporateUsers.corporateAccountId, accountId)).limit(1);
+  return Boolean(row);
+}
+
+/** Company admin when this browser signed in as that user. A company cookie alone is not enough once portal users exist. */
 export async function corporatePortalRole(): Promise<"company_admin" | "authorised_booker" | null> {
+  const account = await corporatePortalAccount();
+  return account?.role ?? null;
+}
+
+/** Account id, role, and user id from the signed-in portal user. The company cookie is used only for a legacy account with no portal users. */
+export async function corporatePortalAccount(): Promise<{ accountId: string; role: "company_admin" | "authorised_booker"; userId: string | null } | null> {
   const user = await getCorporatePortalUser();
-  if (user) return user.role;
+  if (user) return { accountId: user.corporateAccountId, role: user.role, userId: user.id };
+  if (await corporatePortalSessionRejected()) return null;
   const contact = await getCorporateContact();
-  return contact ? "company_admin" : null;
+  if (!contact || (await accountHasPortalUsers(contact.id))) return null;
+  return { accountId: contact.id, role: "company_admin", userId: null };
+}
+
+export type CorporateApiAccount = {
+  accountId: string;
+  role: "company_admin" | "authorised_booker";
+  companyName: string | null;
+  paymentTermsDays: 3 | 7 | null;
+};
+
+/** Portal API identity. Suspended users and closed companies answer 403; a missing session answers 401. */
+export async function corporateApiAccount(): Promise<{ account: CorporateApiAccount } | { status: 401 | 403 }> {
+  if (await corporatePortalSessionRejected()) return { status: 403 };
+  const account = await corporatePortalAccount();
+  if (!account) return { status: 401 };
+  const user = await getCorporatePortalUser();
+  if (user) {
+    return { account: { accountId: user.corporateAccountId, role: user.role, companyName: user.companyName, paymentTermsDays: user.paymentTermsDays } };
+  }
+  const contact = await getCorporateContact();
+  if (!contact || contact.id !== account.accountId) return { status: 401 };
+  const terms = contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : null;
+  return { account: { accountId: contact.id, role: account.role, companyName: contact.companyName, paymentTermsDays: terms } };
 }
 
 export async function requireCompanyAdmin(): Promise<{ id: string; companyName: string | null; paymentTermsDays: 3 | 7 | null }> {

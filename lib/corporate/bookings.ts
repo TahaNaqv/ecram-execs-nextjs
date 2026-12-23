@@ -4,7 +4,7 @@ import { cache } from "react";
 import { db, schema } from "@/lib/db";
 import type { RequestEventParams } from "@/lib/admin/events";
 import type { RequestStatus } from "@/lib/quotes/constants";
-import { getCorporateContact } from "./access";
+import { corporatePortalAccount, getCorporatePortalUser } from "./portal-session";
 
 /**
  * A partner's view of their own bookings. Every function here finds the partner itself (from the session, never from
@@ -66,9 +66,14 @@ const bookingColumns = {
 export type Booking = NonNullable<Awaited<ReturnType<typeof getBooking>>>;
 
 async function owner() {
-  const contact = await getCorporateContact();
-  if (!contact) throw new Error("Not signed in");
-  return contact;
+  const account = await corporatePortalAccount();
+  if (!account) throw new Error("Not signed in");
+  return { id: account.accountId };
+}
+
+/** The signed-in portal user, when the booking pages need the person rather than the company. */
+export async function portalBooker() {
+  return getCorporatePortalUser();
 }
 
 // Pick-up times are Netherlands wall-clock timestamps, so "already happened" is compared in that zone.

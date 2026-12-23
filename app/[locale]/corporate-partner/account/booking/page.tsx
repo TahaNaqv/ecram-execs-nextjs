@@ -7,6 +7,7 @@ import { bookingInvoicesFor, bookingTimeline, getBooking, MESSAGEABLE } from "@/
 import { getCorporatePortalBooking } from "@/lib/corporate/portal-data";
 import { formatBytes, formatPartnerAmount, formatPickup, formatStamp } from "@/lib/corporate/format";
 import { requirePartner } from "@/lib/corporate/portal";
+import { corporatePortalRole } from "@/lib/corporate/portal-session";
 import { customerInvoices, payable } from "@/lib/moneybird/customer";
 import { browserMapKey, routeMapLinks } from "@/lib/fleet/map";
 import { convoyTitle, vehicleByKey } from "@/lib/fleet/vehicles";
@@ -94,10 +95,11 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
     await refreshOnReturn(booking.id).catch(() => undefined);
     after(() => runPaymentSteps(booking.id));
   }
+  const canSeeInvoices = (await corporatePortalRole()) === "company_admin";
   const [timeline, invoices, issued, payment] = await Promise.all([
     bookingTimeline(booking.id),
-    bookingInvoicesFor(booking.id),
-    customerInvoices(booking.id),
+    canSeeInvoices ? bookingInvoicesFor(booking.id) : Promise.resolve([]),
+    canSeeInvoices ? customerInvoices(booking.id) : Promise.resolve([]),
     paymentView(booking.id, locale),
   ]);
   const g = d.guestBooking;

@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { getCorporateContact } from "@/lib/corporate/access";
 import { partnerOwns } from "@/lib/corporate/bookings";
+import { corporateApiAccount } from "@/lib/corporate/portal-session";
 import { db, schema } from "@/lib/db";
 import { readStoredFile } from "@/lib/storage";
 
@@ -13,8 +13,9 @@ const NO_STORE = { "Cache-Control": "private, no-store" };
  * exist). Served as a download, so a stored PDF never runs in the site's own origin.
  */
 export async function GET(_request: Request, ctx: RouteContext<"/api/portal/invoices/[id]">) {
-  const contact = await getCorporateContact();
-  if (!contact) return new Response("Unauthorized", { status: 401, headers: NO_STORE });
+  const gate = await corporateApiAccount();
+  if ("status" in gate) return new Response(gate.status === 403 ? "Forbidden" : "Unauthorized", { status: gate.status, headers: NO_STORE });
+  if (gate.account.role !== "company_admin") return new Response("Forbidden", { status: 403, headers: NO_STORE });
 
   const { id } = await ctx.params;
   if (!z.uuid().safeParse(id).success) return new Response("Not found", { status: 404, headers: NO_STORE });
@@ -23,7 +24,7 @@ export async function GET(_request: Request, ctx: RouteContext<"/api/portal/invo
     .select({ path: schema.bookingInvoices.path, fileName: schema.bookingInvoices.fileName })
     .from(schema.bookingInvoices)
     .innerJoin(schema.quoteRequests, eq(schema.quoteRequests.id, schema.bookingInvoices.requestId))
-    .where(and(eq(schema.bookingInvoices.id, id), partnerOwns(contact.id)))
+    .where(and(eq(schema.bookingInvoices.id, id), partnerOwns(gate.account.accountId)))
     .limit(1);
   if (!invoice) return new Response("Not found", { status: 404, headers: NO_STORE });
 

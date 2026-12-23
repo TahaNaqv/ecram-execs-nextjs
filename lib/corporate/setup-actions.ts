@@ -25,11 +25,20 @@ export async function setupCorporatePassword(formData: FormData) {
   if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX || password !== confirm || !passwordStrong(password)) redirect(fail);
 
   const [user] = await db
-    .select()
+    .select({
+      id: schema.corporateUsers.id,
+      role: schema.corporateUsers.role,
+      email: schema.corporateUsers.email,
+      corporateAccountId: schema.corporateUsers.corporateAccountId,
+      active: schema.corporateUsers.active,
+      status: schema.corporateUsers.status,
+      archivedAt: schema.corporateContacts.archivedAt,
+    })
     .from(schema.corporateUsers)
+    .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, schema.corporateUsers.corporateAccountId))
     .where(and(eq(schema.corporateUsers.inviteToken, hashInviteToken(token)), gt(schema.corporateUsers.inviteTokenExpiresAt, new Date())))
     .limit(1);
-  if (!user || !user.active || user.status === "suspended") redirect(`${setup}?error=expired`);
+  if (!user || !user.active || user.status === "suspended" || user.archivedAt) redirect(`${setup}?error=expired`);
 
   const passwordHash = await hashPassword(password);
   await db

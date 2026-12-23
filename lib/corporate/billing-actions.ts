@@ -5,8 +5,8 @@ import { refresh } from "next/cache";
 import { db, schema } from "@/lib/db";
 import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
 import { phoneLengthOk } from "@/lib/phone";
-import { getCorporateContact } from "./access";
 import { billingFromForm, billingSchema, saveBilling, type BillingField } from "./billing";
+import { corporatePortalAccount, corporatePortalSessionRejected } from "./portal-session";
 
 export type BillingState =
   | { status: "idle" }
@@ -18,8 +18,10 @@ export type BillingState =
 export async function savePartnerBilling(_prev: BillingState, formData: FormData): Promise<BillingState> {
   const d = await dictionaryFromForm(formData);
   const t = d.portal.billing;
-  const contact = await getCorporateContact();
-  if (!contact) return { status: "locked", message: d.corporatePartner.sessionExpired };
+  if (await corporatePortalSessionRejected()) return { status: "locked", message: d.corporatePartner.sessionExpired };
+  const account = await corporatePortalAccount();
+  if (!account || account.role !== "company_admin") return { status: "locked", message: d.corporatePartner.sessionExpired };
+  const contact = { id: account.accountId };
   const raw = billingFromForm(formData);
   const phoneCountry = String(formData.get("phoneCountry") ?? "31").replace(/^\+/, "");
   const phone = String(formData.get("phone") ?? "");

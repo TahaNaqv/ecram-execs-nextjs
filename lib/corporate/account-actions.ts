@@ -403,13 +403,18 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
         failedLogins: users.failedLogins,
         locked: sql<boolean>`coalesce(${users.lockedUntil} > now(), false)`,
         archivedAt: schema.corporateContacts.archivedAt,
+        contactLocked: sql<boolean>`coalesce(${schema.corporateContacts.lockedUntil} > now(), false)`,
       })
       .from(users)
       .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, users.corporateAccountId))
       .where(sql`lower(${users.email}) = ${email}`)
       .limit(1);
 
-    if (portalUser?.passwordHash && portalUser.active && portalUser.status !== "suspended" && !portalUser.locked && !portalUser.archivedAt) {
+    if (portalUser && (!portalUser.active || portalUser.status !== "active" || portalUser.locked || portalUser.archivedAt || portalUser.contactLocked)) {
+      await verifyPassword(password, portalUser.passwordHash ?? DUMMY_HASH);
+      return generic();
+    }
+    if (portalUser?.passwordHash && portalUser.active && portalUser.status === "active" && !portalUser.locked && !portalUser.archivedAt && !portalUser.contactLocked) {
       if (await verifyPassword(password, portalUser.passwordHash)) {
         await db.update(users).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date() }).where(eq(users.id, portalUser.id));
         await startSession(portalUser.accountId);
@@ -429,12 +434,12 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
 
     const t = schema.corporateContacts;
     const [contact] = await db
-      .select({ id: t.id, passwordHash: t.passwordHash, locked: sql<boolean>`coalesce(${t.lockedUntil} > now(), false)` })
+      .select({ id: t.id, passwordHash: t.passwordHash, locked: sql<boolean>`coalesce(${t.lockedUntil} > now(), false)`, archivedAt: t.archivedAt })
       .from(t)
       .where(eq(t.email, email))
       .limit(1);
 
-    if (!signedIn && (!contact?.passwordHash || contact.locked)) {
+    if (!signedIn && (!contact?.passwordHash || contact.locked || contact.archivedAt)) {
       if (isDev && contact?.locked) {
         console.warn(`[corporate] [DEV MODE] Account ${email} is currently locked due to failed attempts.`);
       }
@@ -456,14 +461,15 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
     }
 
     if (!signedIn && contact) {
-      await db.update(t).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date(), lastAccessAt: new Date() }).where(eq(t.id, contact.id));
-      await startSession(contact.id);
-      await syncCompanyAdmin(contact.id);
       const [adminUser] = await db
-        .select({ id: schema.corporateUsers.id })
+        .select({ id: schema.corporateUsers.id, active: schema.corporateUsers.active, status: schema.corporateUsers.status })
         .from(schema.corporateUsers)
         .where(and(eq(schema.corporateUsers.corporateAccountId, contact.id), sql`lower(${schema.corporateUsers.email}) = ${email}`))
         .limit(1);
+      if (adminUser && (!adminUser.active || adminUser.status !== "active")) return generic();
+      await db.update(t).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date(), lastAccessAt: new Date() }).where(eq(t.id, contact.id));
+      await startSession(contact.id);
+      await syncCompanyAdmin(contact.id);
       if (adminUser) await createCorporatePortalSession(adminUser.id);
     }
   } catch (err) {

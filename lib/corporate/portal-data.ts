@@ -7,7 +7,7 @@ import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { getCorporateContact } from "./access";
 import { partnerOwns } from "./bookings";
-import { corporatePortalRole, getCorporatePortalUser } from "./portal-session";
+import { corporatePortalAccount, getCorporatePortalUser } from "./portal-session";
 
 const q = schema.quoteRequests;
 
@@ -73,11 +73,9 @@ export type CorporatePortalBooking = {
 
 /** Account id from the corporate user session, or the account-holder session when that is the only sign-in. */
 async function portalAccountId() {
-  const user = await getCorporatePortalUser();
-  if (user) return user.corporateAccountId;
-  const contact = await getCorporateContact();
-  if (!contact) throw new Error("Not signed in");
-  return contact.id;
+  const account = await corporatePortalAccount();
+  if (!account) throw new Error("Not signed in");
+  return account.accountId;
 }
 
 function owns(accountId: string) {
@@ -103,7 +101,7 @@ async function chauffeursFor(rows: { vehicle: string | null; pickupAt: string | 
     .from(schema.driverAssignments)
     .innerJoin(schema.drivers, eq(schema.drivers.id, schema.driverAssignments.driverId))
     .innerJoin(schema.vehicles, eq(schema.vehicles.id, schema.driverAssignments.vehicleId))
-    .where(and(sql`${schema.driverAssignments.startTime} <= ${to}`, sql`${schema.driverAssignments.endTime} >= ${from}`));
+    .where(and(sql`${schema.driverAssignments.startTime} <= ${to.toISOString()}`, sql`${schema.driverAssignments.endTime} >= ${from.toISOString()}`));
 }
 
 function chauffeurOf(
@@ -205,11 +203,11 @@ export async function getCorporatePortalBooking(reference: string) {
 
 /** Company details and active users for the billing tab. Never includes introducer or agreement fields. */
 export async function companyBillingProfile() {
-  if ((await corporatePortalRole()) !== "company_admin") return null;
+  const account = await corporatePortalAccount();
+  if (!account || account.role !== "company_admin") return null;
   const user = await getCorporatePortalUser();
   const contact = user ? null : await getCorporateContact();
-  const accountId = user?.corporateAccountId ?? contact?.id;
-  if (!accountId) return null;
+  const accountId = account.accountId;
   const users = await db
     .select({
       id: schema.corporateUsers.id,

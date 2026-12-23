@@ -27,14 +27,14 @@ import { amsterdamWall } from "@/lib/time/amsterdam";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { quoteSchema, type QuoteField } from "@/lib/quotes/validation";
 import { getCorporateContact } from "./access";
-import { getCorporatePortalUser } from "./portal-session";
+import { contactColumns } from "./columns";
+import { corporatePortalAccount, corporatePortalSessionRejected, getCorporatePortalUser } from "./portal-session";
 import { corporateBookingFieldsSchema, HOSPITALITY_KEYS } from "@/lib/validation/partner-fields";
 import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { MESSAGEABLE, REF_RE, partnerOwns } from "./bookings";
 import type { PortalState } from "./portal-state";
 import { syncAfter } from "@/lib/moneybird/after";
 import { confirmIfAutomatic, markAnnounced } from "@/lib/mollie/booking";
-import { invoiceTerms } from "@/lib/payments/schedule";
 
 const q = schema.quoteRequests;
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
@@ -66,10 +66,15 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   const fail = (message: string, fieldErrors: Partial<Record<QuoteField | "poCostCentreRef", string>> = {}, stops: string[] = []) =>
     ({ status: "error", message, fieldErrors, values: { ...values, stops: stops.join("\n") } }) as const;
 
-  const contact = await getCorporateContact();
+  if (await corporatePortalSessionRejected()) return { status: "locked", message: c.sessionExpired };
   const portalUser = await getCorporatePortalUser();
-  if (!contact) return { status: "locked", message: c.sessionExpired };
-  if (portalUser && portalUser.corporateAccountId !== contact.id) return { status: "locked", message: c.sessionExpired };
+  const account = await corporatePortalAccount();
+  let contact = await getCorporateContact();
+  if (!contact && account) {
+    const [row] = await db.select(contactColumns).from(schema.corporateContacts).where(eq(schema.corporateContacts.id, account.accountId)).limit(1);
+    contact = row ?? null;
+  }
+  if (!contact || !account || account.accountId !== contact.id) return { status: "locked", message: c.sessionExpired };
 
   const rules = await bookingRules().catch((err) => {
     console.error("[portal] booking rules unavailable", err);
@@ -166,7 +171,7 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
       corporateContactId: contact.id,
       corporateUserId: portalUser?.id ?? null,
       poReference: bookingFields.data.poCostCentreRef,
-      invoiceTermsDays: invoiceTerms(contact.paymentTermsDays) ?? 7,
+      invoiceTermsDays: contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : 7,
       source: "portal",
       ipHash,
       userAgent,
@@ -237,7 +242,13 @@ export async function respondToQuote(_prev: PortalState, formData: FormData): Pr
   const { corporatePartner: c, portal: p } = await dictionaryFromForm(formData);
   const error = (message: string) => ({ status: "error", message, fieldErrors: {}, values: {} }) as const;
 
-  const contact = await getCorporateContact();
+  if (await corporatePortalSessionRejected()) return { status: "locked", message: c.sessionExpired };
+  const account = await corporatePortalAccount();
+  const portalUser = await getCorporatePortalUser();
+  const signedIn = portalUser ? null : await getCorporateContact();
+  const contact = account
+    ? { id: account.accountId, email: portalUser?.email ?? signedIn?.email ?? "", name: portalUser?.name ?? signedIn?.name ?? "" }
+    : null;
   if (!contact) return { status: "locked", message: c.sessionExpired };
 
   const input = z
@@ -350,7 +361,13 @@ export async function sendBookingMessage(_prev: PortalState, formData: FormData)
   const error = (message: string, field?: "message") =>
     ({ status: "error", message, fieldErrors: field ? { [field]: message } : {}, values: { kind: String(formData.get("kind") ?? "message") } }) as const;
 
-  const contact = await getCorporateContact();
+  if (await corporatePortalSessionRejected()) return { status: "locked", message: c.sessionExpired };
+  const account = await corporatePortalAccount();
+  const portalUser = await getCorporatePortalUser();
+  const signedIn = portalUser ? null : await getCorporateContact();
+  const contact = account
+    ? { id: account.accountId, email: portalUser?.email ?? signedIn?.email ?? "", name: portalUser?.name ?? signedIn?.name ?? "" }
+    : null;
   if (!contact) return { status: "locked", message: c.sessionExpired };
 
   const parsed = messageSchema.safeParse(Object.fromEntries(formData));

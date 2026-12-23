@@ -1,7 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { after, NextRequest, NextResponse } from "next/server";
 import { runPaymentSteps } from "@/lib/mollie/schedule";
-import { getCorporateContact } from "@/lib/corporate/access";
 import { partnerOwns, REF_RE } from "@/lib/corporate/bookings";
 import { db, schema } from "@/lib/db";
 import { isLocale, type Locale } from "@/lib/i18n/config";
@@ -29,11 +28,12 @@ export async function GET(req: NextRequest) {
     if (!REF_RE.test(ref)) return stay ? closeTabResponse(locale, ref || "—", null, `${origin}${localizedPath("/", locale)}`) : home;
 
     if (params.get("for") === "partner") {
-      const contact = await getCorporateContact();
+      const { corporatePortalAccount, corporatePortalSessionRejected } = await import("@/lib/corporate/portal-session");
+      const account = (await corporatePortalSessionRejected()) ? null : await corporatePortalAccount();
       const target = `${origin}${localizedPath("/corporate-partner/account/booking", locale)}?ref=${encodeURIComponent(ref)}`;
-      if (!contact) return stay ? closeTabResponse(locale, ref, null, target) : NextResponse.redirect(target, 303);
+      if (!account) return stay ? closeTabResponse(locale, ref, null, target) : NextResponse.redirect(target, 303);
       const q = schema.quoteRequests;
-      const [booking] = await db.select({ id: q.id }).from(q).where(and(eq(q.reference, ref), partnerOwns(contact.id))).limit(1);
+      const [booking] = await db.select({ id: q.id }).from(q).where(and(eq(q.reference, ref), partnerOwns(account.accountId))).limit(1);
       if (booking && withinLimit(`paid-return:${booking.id}`, 6, 10 * 60_000)) {
         await refreshOnReturn(booking.id);
         after(() => runPaymentSteps(booking.id));

@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { getCorporateContact } from "./access";
 import { contactColumns } from "./columns";
-import { getCorporatePortalUser } from "./portal-session";
+import { corporatePortalSessionRejected, getCorporatePortalUser } from "./portal-session";
 
 /**
  * The gate every portal page goes through, inside its <Suspense> (it reads the visitor's cookie). The sign-in is
@@ -15,18 +15,22 @@ import { getCorporatePortalUser } from "./portal-session";
  */
 export async function requirePartner(route: AppRoute, search = "") {
   const locale = await currentLocale();
-  let contact = await getCorporateContact();
-  if (!contact) {
-    const user = await getCorporatePortalUser();
-    if (user) {
-      const [row] = await db.select(contactColumns).from(schema.corporateContacts).where(eq(schema.corporateContacts.id, user.corporateAccountId)).limit(1);
-      contact = row ?? null;
+  const back = `${localizedPath(route, locale)}${search}`;
+  const login = `${localizedPath("/corporate-partner/login", locale)}?next=${encodeURIComponent(back)}`;
+  if (await corporatePortalSessionRejected()) redirect(login);
+  const user = await getCorporatePortalUser();
+  let contact = null as Awaited<ReturnType<typeof getCorporateContact>>;
+  if (user) {
+    const [row] = await db.select(contactColumns).from(schema.corporateContacts).where(eq(schema.corporateContacts.id, user.corporateAccountId)).limit(1);
+    contact = row ?? null;
+  } else {
+    contact = await getCorporateContact();
+    if (contact) {
+      const [portalUser] = await db.select({ id: schema.corporateUsers.id }).from(schema.corporateUsers).where(eq(schema.corporateUsers.corporateAccountId, contact.id)).limit(1);
+      if (portalUser) contact = null;
     }
   }
-  if (!contact) {
-    const back = `${localizedPath(route, locale)}${search}`;
-    redirect(`${localizedPath("/corporate-partner/login", locale)}?next=${encodeURIComponent(back)}`);
-  }
+  if (!contact) redirect(login);
   return { locale, contact };
 }
 

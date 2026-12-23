@@ -28,11 +28,14 @@ export const getCorporateContact = cache(async (): Promise<CorporateContactPubli
       and(
         eq(schema.corporateAccess.id, hashToken(token)),
         gt(schema.corporateAccess.expiresAt, sql`now()`),
+        sql`${schema.corporateContacts.archivedAt} is null`,
+        sql`(${schema.corporateContacts.lockedUntil} is null or ${schema.corporateContacts.lockedUntil} <= now())`,
         sql`(${schema.corporateContacts.passwordHash} is not null or exists (
           select 1 from ${schema.corporateUsers}
           where ${schema.corporateUsers.corporateAccountId} = ${schema.corporateContacts.id}
             and ${schema.corporateUsers.passwordHash} is not null
             and ${schema.corporateUsers.active} = true
+            and ${schema.corporateUsers.status} <> 'suspended'
         ))`,
       ),
     )

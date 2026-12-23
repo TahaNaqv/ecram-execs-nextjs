@@ -11,13 +11,15 @@ import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate
 import { BillingForm } from "../../../_components/portal-billing-form";
 import { PortalPage } from "../../../_components/portal-shell";
 
-/** The partner's billing details: the address their invoices carry (Moneybird), a VAT number, and where invoices go. */
+/** Billing and invoices for the company admin. Authorised bookers are sent back to bookings. */
 async function Billing() {
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing");
-  if ((await corporatePortalRole()) === "authorised_booker") redirect(localizedPath("/corporate-partner/account", locale));
+  if ((await corporatePortalRole()) !== "company_admin") redirect(localizedPath("/corporate-partner/account", locale));
   const [d, details, invoices, profile] = await Promise.all([getDict(), billingDetails(contact.id), listConsolidatedInvoices(), companyBillingProfile()]);
   const t = d.portal.billing;
   const copy = d.corporatePartner;
+  const termsLabel = profile?.paymentTermsDays === 3 ? copy.optDays3 : profile?.paymentTermsDays === 7 ? copy.optDays7 : "—";
+  const address = [profile?.billingStreet, profile?.billingPostcode, profile?.billingCity, profile?.billingCountry].filter(Boolean).join(", ");
   return (
     <div className="mx-auto flex w-full max-w-[640px] flex-col items-center gap-6 text-center">
       <p className="m-0 text-[15px] text-ink-700">{details?.complete ? t.intro : t.introMissing}</p>
@@ -36,7 +38,8 @@ async function Billing() {
             <div><dt className="text-ink-600">{copy.kvk}</dt><dd className="m-0 text-ink-950">{profile.kvkNumber ?? "—"}</dd></div>
             <div><dt className="text-ink-600">{copy.vat}</dt><dd className="m-0 text-ink-950">{profile.vatNumber ?? "—"}</dd></div>
             <div><dt className="text-ink-600">{copy.billingEmail}</dt><dd className="m-0 text-ink-950">{profile.billingEmail ?? "—"}</dd></div>
-            <div><dt className="text-ink-600">{copy.paymentTerms}</dt><dd className="m-0 text-ink-950">{profile.paymentTermsDays ? `${profile.paymentTermsDays}` : "—"}</dd></div>
+            <div><dt className="text-ink-600">{copy.paymentTerms}</dt><dd className="m-0 text-ink-950">{termsLabel}</dd></div>
+            {address ? <div><dt className="text-ink-600">{t.heading}</dt><dd className="m-0 text-ink-950">{address}</dd></div> : null}
           </dl>
           <h3 className="m-0 text-[15px] font-semibold text-ink-950">{copy.authorisedUsersHeading}</h3>
           <ul className="m-0 grid list-none gap-2 p-0">

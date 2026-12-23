@@ -65,11 +65,13 @@ export async function payBooking(_prev: PayState, formData: FormData): Promise<P
 export async function payPartnerBooking(_prev: PayState, formData: FormData): Promise<PayState> {
   const t = (await dictionaryFromForm(formData)).guestBooking;
   if (await visitorLimited()) return { error: t.payTooMany };
-  const contact = await getCorporateContact();
+  const { corporatePortalAccount, corporatePortalSessionRejected } = await import("@/lib/corporate/portal-session");
+  if (await corporatePortalSessionRejected()) return { error: t.payFailed };
+  const account = await corporatePortalAccount();
   const reference = formData.get("reference");
-  if (!contact || typeof reference !== "string" || !REF_RE.test(reference)) return { error: t.payFailed };
+  if (!account || typeof reference !== "string" || !REF_RE.test(reference)) return { error: t.payFailed };
   const q = schema.quoteRequests;
-  const [booking] = await db.select({ id: q.id }).from(q).where(and(eq(q.reference, reference), partnerOwns(contact.id))).limit(1);
+  const [booking] = await db.select({ id: q.id }).from(q).where(and(eq(q.reference, reference), partnerOwns(account.accountId))).limit(1);
   if (!booking) return { error: t.payFailed };
   if (bookingLimited(booking.id)) return { error: t.payTooMany };
   const origin = await publicOrigin();
