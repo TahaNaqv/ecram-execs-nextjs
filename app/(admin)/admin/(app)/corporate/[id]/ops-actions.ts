@@ -1,7 +1,8 @@
 "use server";
 
 import { and, eq } from "drizzle-orm";
-import { refresh, revalidatePath } from "next/cache";
+import { revalidatePath } from "next/cache";
+import { refreshClientRouter } from "@/lib/admin/refresh-client";
 import { requireArea } from "@/lib/auth/session";
 import { saveCorporateAgreement } from "@/lib/corporate/files";
 import { sendCorporateSetupLink } from "@/lib/corporate/invite";
@@ -24,7 +25,7 @@ function saved(contactId: string) {
   revalidatePath("/admin/corporate");
   revalidatePath(`/admin/corporate/${contactId}`);
   revalidatePath("/admin/introducers");
-  refresh();
+  refreshClientRouter();
 }
 
 export async function savePartnerOps(formData: FormData) {

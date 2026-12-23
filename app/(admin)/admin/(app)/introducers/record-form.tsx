@@ -492,8 +492,7 @@ export function IntroducerRecordForm({
           </label>
           <label className="flex flex-col gap-1.5 sm:col-span-2" data-field="agreementPdf">
             <span className={fieldLabel}>Signed introducer agreement PDF</span>
-            <PdfFileInput name="agreementPdf" className="text-sm" onIssue={(issue) => setPdfError(issue)} />
-            {show("agreementPdf")}
+            <PdfFileInput name="agreementPdf" error={errors.agreementPdf} onIssue={(issue) => setPdfError(issue)} />
           </label>
           <label className="flex flex-col gap-1.5 sm:col-span-2" data-field="notes">
             <span className={fieldLabel}>Internal notes</span>

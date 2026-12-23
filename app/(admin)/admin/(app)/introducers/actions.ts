@@ -1,7 +1,8 @@
 "use server";
 
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { refresh, revalidatePath } from "next/cache";
+import { revalidatePath } from "next/cache";
+import { refreshClientRouter } from "@/lib/admin/refresh-client";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { TEMPLATE_DEFAULTS, templateOverride } from "@/lib/admin/templates";
 import { requireArea } from "@/lib/auth/session";
@@ -30,7 +31,7 @@ const BOOKKEEPER = "bookkeeper@ecramexecs.com";
 
 function refreshBoard() {
   revalidatePath("/admin/introducers");
-  refresh();
+  refreshClientRouter();
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

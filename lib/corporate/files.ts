@@ -1,14 +1,13 @@
 import "server-only";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { documentsRoot, ensureDocumentsRoot } from "@/lib/documents-dir";
 import { pdfBytesIssue } from "@/lib/validation/partner-fields";
 
 const KEY = /^[0-9a-f-]{36}\/agreement\.pdf$/i;
 
 function root() {
-  const dir = process.env.DOCUMENTS_DIR;
-  if (!dir) throw new Error("DOCUMENTS_DIR is not set, so corporate agreements cannot be stored.");
-  return path.resolve(dir, "corporate");
+  return path.resolve(/*turbopackIgnore: true*/ documentsRoot(), "corporate");
 }
 
 export function corporateAgreementKey(accountId: string) {
@@ -28,6 +27,7 @@ export async function saveCorporateAgreement(accountId: string, bytes: Uint8Arra
   if (!full) throw new Error("Invalid corporate agreement key");
   const issue = pdfBytesIssue(bytes);
   if (issue) throw new Error(issue);
+  await ensureDocumentsRoot();
   await mkdir(/*turbopackIgnore: true*/ path.dirname(full), { recursive: true, mode: 0o700 });
   await writeFile(/*turbopackIgnore: true*/ full, bytes, { mode: 0o600 });
   return key;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { ActionForm } from "../../../_components/action-feedback";
 import { PdfFileInput } from "../../../_components/pdf-file-input";
 import { AdminPhoneField } from "../../../_components/admin-phone-field";
@@ -132,6 +133,7 @@ export function PartnerRecordForm({
 }
 
 export function AgreementUploadForm({ id }: { id: string }) {
+  const router = useRouter();
   const [pdfError, setPdfError] = useState("");
   return (
     <ActionForm
@@ -139,13 +141,15 @@ export function AgreementUploadForm({ id }: { id: string }) {
         if (pdfError) return { error: pdfError };
         const file = formData.get("agreementPdf");
         if (!(file instanceof File) || file.size === 0) return { error: "Choose a PDF file." };
-        return send(`/api/admin/corporate/${id}/agreement`, "POST", formData);
+        const result = await send(`/api/admin/corporate/${id}/agreement`, "POST", formData);
+        if (!("error" in result)) router.refresh();
+        return result;
       }}
       success="Agreement saved!"
       className="flex flex-wrap items-end gap-3"
     >
       <input type="hidden" name="id" value={id} />
-      <PdfFileInput name="agreementPdf" required className="text-sm" onIssue={setPdfError} />
+      <PdfFileInput name="agreementPdf" required onIssue={setPdfError} />
       <button disabled={Boolean(pdfError)} className={`${btn.base} ${btn.secondary} ${btn.md}`}>Upload agreement PDF</button>
     </ActionForm>
   );

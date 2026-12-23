@@ -2,15 +2,15 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { documentsRoot, ensureDocumentsRoot } from "@/lib/documents-dir";
 import { pdfBytesIssue } from "@/lib/validation/partner-fields";
 
 const KEY = /^[0-9a-f-]{36}\/[a-z0-9-]{1,40}\.pdf$/i;
 
 function root() {
-  const dir = process.env.DOCUMENTS_DIR;
-  if (!dir) throw new Error("DOCUMENTS_DIR is not set, so introducer PDFs cannot be stored.");
-  return path.resolve(dir, "introducers");
+  return path.resolve(/*turbopackIgnore: true*/ documentsRoot(), "introducers");
 }
+
 
 export function introducerFileKey(folderId: string, name: string) {
   return `${folderId}/${name}.pdf`;
@@ -29,6 +29,7 @@ export async function saveIntroducerPdf(folderId: string, name: string, bytes: U
   if (!full) throw new Error("Invalid introducer file key");
   const issue = pdfBytesIssue(bytes);
   if (issue) throw new Error(issue);
+  await ensureDocumentsRoot();
   await mkdir(/*turbopackIgnore: true*/ path.dirname(full), { recursive: true, mode: 0o700 });
   await writeFile(/*turbopackIgnore: true*/ full, bytes, { mode: 0o600 });
   return key;

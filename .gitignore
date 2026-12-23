@@ -59,6 +59,9 @@ next-env.d.ts
 # Vehicle photographs uploaded from the admin fleet form
 /data/
 
+# Private document uploads when DOCUMENTS_DIR is unset (local fallback)
+/private-uploads/
+
 # Local preview config (machine-specific)
 .claude/launch.json
 
