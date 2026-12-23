@@ -17,12 +17,22 @@ export function PdfFileInput({
   name,
   onIssue,
   error: externalError,
+  hasExisting = false,
+  disabled = false,
+  buttonLabel,
+  onFile,
 }: {
   name: string;
   required?: boolean;
   className?: string;
   onIssue?: (message: string) => void;
   error?: string;
+  /** An agreement is already stored, so the idle button offers to replace it. */
+  hasExisting?: boolean;
+  disabled?: boolean;
+  buttonLabel?: string;
+  /** Called with a validated PDF as soon as it is chosen. */
+  onFile?: (file: File) => void;
 }) {
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -81,12 +91,14 @@ export function PdfFileInput({
             setFile({ name: next.name, size: next.size });
             setIssue("");
             onIssue?.("");
+            onFile?.(next);
           }}
         />
         <button
           type="button"
+          disabled={disabled}
           onClick={() => inputRef.current?.click()}
-          className={`${btn.base} ${btn.secondary} ${btn.md}`}
+          className={`${btn.base} ${btn.secondary} ${btn.md} disabled:opacity-50`}
           aria-invalid={Boolean(shownError) || undefined}
           aria-describedby={shownError ? `${inputId}-error` : undefined}
         >
@@ -96,7 +108,7 @@ export function PdfFileInput({
             <path d="M12 17V11" />
             <path d="M9.5 13.5 12 11l2.5 2.5" />
           </svg>
-          {file ? "Replace PDF" : "Upload PDF"}
+          {buttonLabel ?? (file || hasExisting ? "Replace PDF" : "Upload PDF")}
         </button>
         {file ? (
           <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[12px] text-zinc-800">

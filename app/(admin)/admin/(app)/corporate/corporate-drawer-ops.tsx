@@ -28,50 +28,60 @@ export function AgreementAndSetup({ partner, agreementLabel, viewLabel, setupLab
   const router = useRouter();
   const [pdfError, setPdfError] = useState("");
   const [setupError, setSetupError] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [sending, setSending] = useState(false);
   return (
     <div className="mt-4 space-y-4">
       <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-5 text-xs">
         <h4 className="mb-3 text-sm font-bold text-zinc-950">{agreementLabel}</h4>
-        {partner.agreementPdfUrl ? (
-          <p className="mb-3 flex flex-wrap gap-3">
-            <a className="text-sm underline" href={`/api/admin/corporate/agreement?id=${partner.id}`} target="_blank" rel="noreferrer">
-              {viewLabel}
-            </a>
-            <a className="text-sm underline" href={`/api/admin/corporate/agreement?id=${partner.id}&download=1`}>
-              Download
-            </a>
-          </p>
-        ) : (
-          <p className="mb-3 text-zinc-500">No agreement uploaded yet.</p>
-        )}
+        {!partner.agreementPdfUrl ? <p className="mb-3 text-zinc-500">No agreement uploaded yet.</p> : null}
         <form
-          className="flex flex-wrap items-end gap-3"
-          onSubmit={async (event) => {
-            event.preventDefault();
-            if (pdfError) return;
-            const formData = new FormData(event.currentTarget);
-            const file = formData.get("agreementPdf");
-            if (!(file instanceof File) || file.size === 0) {
-              setPdfError("Choose a PDF file.");
-              return;
-            }
-            const response = await fetch(`/api/admin/corporate/${partner.id}/agreement`, { method: "POST", body: formData });
-            const result = await response.json().catch(() => ({ error: "The agreement could not be saved." })) as { error?: string };
-            if (!response.ok) {
-              setPdfError(result.error ?? "The agreement could not be saved.");
-              pushToast(result.error ?? "The agreement could not be saved.", false);
-              return;
-            }
-            setPdfError("");
-            pushToast("Agreement saved!");
-            refreshOnce(router);
-          }}
+          className="flex flex-wrap items-center gap-3"
+          onSubmit={(event) => event.preventDefault()}
         >
+          {partner.agreementPdfUrl ? (
+            <>
+              <a className="text-sm underline" href={`/api/admin/corporate/agreement?id=${partner.id}`} target="_blank" rel="noreferrer">
+                {viewLabel}
+              </a>
+              <a className="text-sm underline" href={`/api/admin/corporate/agreement?id=${partner.id}&download=1`}>
+                Download
+              </a>
+            </>
+          ) : null}
           <input type="hidden" name="id" value={partner.id} />
-          <PdfFileInput name="agreementPdf" required onIssue={setPdfError} />
-          <button disabled={Boolean(pdfError)} className="rounded-lg bg-white px-4 py-2 text-xs font-semibold text-zinc-900 ring-1 ring-zinc-200 hover:bg-zinc-50 disabled:opacity-50">
-            Upload agreement PDF
-          </button>
+          <PdfFileInput
+            name="agreementPdf"
+            hasExisting={Boolean(partner.agreementPdfUrl)}
+            disabled={uploading}
+            buttonLabel={uploading ? "Uploading..." : undefined}
+            onIssue={setPdfError}
+            onFile={async (file) => {
+              setUploading(true);
+              const formData = new FormData();
+              formData.set("id", partner.id);
+              formData.set("agreementPdf", file);
+              try {
+                const response = await fetch(`/api/admin/corporate/${partner.id}/agreement`, { method: "POST", body: formData });
+                const result = await response.json().catch(() => ({ error: "The agreement could not be saved." })) as { error?: string };
+                if (!response.ok) {
+                  const message = result.error ?? "The agreement could not be saved.";
+                  setPdfError(message);
+                  pushToast(message, false);
+                  return;
+                }
+                setPdfError("");
+                pushToast("Agreement saved!");
+                refreshOnce(router);
+              } catch {
+                const message = "The agreement could not be saved.";
+                setPdfError(message);
+                pushToast(message, false);
+              } finally {
+                setUploading(false);
+              }
+            }}
+          />
         </form>
         {pdfError ? <p className="mt-2 text-xs text-red-600">{pdfError}</p> : null}
       </div>
@@ -79,19 +89,31 @@ export function AgreementAndSetup({ partner, agreementLabel, viewLabel, setupLab
         className="rounded-2xl border border-zinc-200 bg-zinc-50 p-5"
         onSubmit={async (event) => {
           event.preventDefault();
-          const { sendPartnerSetupLink } = await import("./ops-actions");
-          const result = await sendPartnerSetupLink(new FormData(event.currentTarget));
-          if (result && "error" in result && result.error) {
-            setSetupError(result.error);
-            pushToast(result.error, false);
-            return;
-          }
+          const formData = new FormData(event.currentTarget);
+          setSending(true);
           setSetupError("");
-          pushToast("Setup link sent!");
+          try {
+            const { sendPartnerSetupLink } = await import("./ops-actions");
+            const result = await sendPartnerSetupLink(formData);
+            if (result && "error" in result && result.error) {
+              setSetupError(result.error);
+              pushToast(result.error, false);
+              return;
+            }
+            pushToast("Setup link sent!");
+          } catch {
+            const message = "The setup link could not be sent.";
+            setSetupError(message);
+            pushToast(message, false);
+          } finally {
+            setSending(false);
+          }
         }}
       >
         <input type="hidden" name="contactId" value={partner.id} />
-        <button className="rounded-lg bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800">{setupLabel}</button>
+        <button disabled={sending} className="rounded-lg bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50">
+          {sending ? "Sending..." : setupLabel}
+        </button>
         {setupError ? <p className="mt-2 text-xs text-red-600">{setupError}</p> : null}
       </form>
     </div>
@@ -209,11 +231,12 @@ export function AuthorisedUsersPanel({ partner, copy }: { partner: CorporatePart
             <p className="m-0 mt-1 text-zinc-600">{user.email}{user.phone ? ` · ${user.phone}` : ""}</p>
             <p className="m-0 mt-1 text-zinc-700">{statusLabel(user.status, copy)}</p>
             <div className="mt-3 flex flex-wrap gap-2">
-              <form
+                <form
                 onSubmit={async (event) => {
                   event.preventDefault();
+                  const formData = new FormData(event.currentTarget);
                   const { sendAuthorisedUserSetup } = await import("./ops-actions");
-                  await run(sendAuthorisedUserSetup, new FormData(event.currentTarget), "Setup link sent!");
+                  await run(sendAuthorisedUserSetup, formData, "Setup link sent!");
                 }}
               >
                 <input type="hidden" name="id" value={user.id} />
@@ -222,8 +245,9 @@ export function AuthorisedUsersPanel({ partner, copy }: { partner: CorporatePart
               <form
                 onSubmit={async (event) => {
                   event.preventDefault();
+                  const formData = new FormData(event.currentTarget);
                   const { setAuthorisedUserActive } = await import("./ops-actions");
-                  await run(setAuthorisedUserActive, new FormData(event.currentTarget), user.status === "suspended" ? "User restored." : "User suspended.");
+                  await run(setAuthorisedUserActive, formData, user.status === "suspended" ? "User restored." : "User suspended.");
                 }}
               >
                 <input type="hidden" name="id" value={user.id} />
@@ -235,8 +259,9 @@ export function AuthorisedUsersPanel({ partner, copy }: { partner: CorporatePart
               <form
                 onSubmit={async (event) => {
                   event.preventDefault();
+                  const formData = new FormData(event.currentTarget);
                   const { removeAuthorisedUser } = await import("./ops-actions");
-                  await run(removeAuthorisedUser, new FormData(event.currentTarget), "User removed.");
+                  await run(removeAuthorisedUser, formData, "User removed.");
                 }}
               >
                 <input type="hidden" name="id" value={user.id} />

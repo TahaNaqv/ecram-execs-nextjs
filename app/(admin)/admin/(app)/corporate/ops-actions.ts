@@ -1,12 +1,11 @@
 "use server";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { refreshClientRouter } from "@/lib/admin/refresh-client";
 import { requireArea } from "@/lib/auth/session";
 import { saveCorporateAgreement } from "@/lib/corporate/files";
 import { sendCorporateSetupLink } from "@/lib/corporate/invite";
-import { syncCompanyAdmin } from "@/lib/corporate/users";
 import { db, schema } from "@/lib/db";
 import { CORPORATE_USER_ROLES, type CorporateUserRole } from "@/lib/db/schema";
 import { emailTaken } from "@/lib/partners/email-unique";
@@ -312,31 +311,62 @@ export async function uploadCorporateAgreement(formData: FormData) {
   return { ok: true };
 }
 
-/** Emails the main account manager a password setup link. */
+/** Emails the main account manager a password setup link, creating that login from the primary contact when needed. */
 export async function sendPartnerSetupLink(formData: FormData) {
   await requireArea("/admin/corporate");
   const contactId = String(formData.get("contactId") ?? "");
   if (!/^[0-9a-f-]{36}$/i.test(contactId)) return { error: "This partner could not be found." };
   const [contact] = await db
-    .select({ email: schema.corporateContacts.email })
+    .select({
+      id: schema.corporateContacts.id,
+      name: schema.corporateContacts.name,
+      email: schema.corporateContacts.email,
+      phone: schema.corporateContacts.phone,
+    })
     .from(schema.corporateContacts)
     .where(eq(schema.corporateContacts.id, contactId))
     .limit(1);
   if (!contact) return { error: "This partner could not be found." };
-  await syncCompanyAdmin(contactId);
-  const users = await db
+  const email = contact.email.trim().toLowerCase();
+  if (!email) return { error: "Add an email address before sending the setup link." };
+
+  const [existing] = await db
     .select({
       id: schema.corporateUsers.id,
-      email: schema.corporateUsers.email,
-      role: schema.corporateUsers.role,
+      corporateAccountId: schema.corporateUsers.corporateAccountId,
     })
     .from(schema.corporateUsers)
-    .where(eq(schema.corporateUsers.corporateAccountId, contactId));
-  const manager =
-    users.find((user) => user.email.toLowerCase() === contact.email.toLowerCase()) ??
-    users.find((user) => user.role === "company_admin");
-  if (!manager) return { error: "Add a Main Account Manager before sending the setup link." };
-  const sent = await sendCorporateSetupLink(manager.id);
+    .where(sql`lower(${schema.corporateUsers.email}) = ${email}`)
+    .limit(1);
+  if (existing && existing.corporateAccountId !== contactId) {
+    return { error: "This email is already used by another login." };
+  }
+
+  let managerId = existing?.id;
+  if (existing) {
+    await db
+      .update(schema.corporateUsers)
+      .set({ name: contact.name, phone: contact.phone, role: "company_admin" })
+      .where(and(eq(schema.corporateUsers.id, existing.id), eq(schema.corporateUsers.corporateAccountId, contactId)));
+  } else {
+    if (await emailTaken(email)) return { error: "This email is already used by another login." };
+    const [created] = await db
+      .insert(schema.corporateUsers)
+      .values({
+        corporateAccountId: contactId,
+        name: contact.name,
+        email,
+        phone: contact.phone,
+        role: "company_admin",
+        status: "invited",
+        active: true,
+      })
+      .returning({ id: schema.corporateUsers.id });
+    if (!created) return { error: "The Main Account Manager could not be created." };
+    managerId = created.id;
+  }
+
+  const sent = await sendCorporateSetupLink(managerId!);
   saved(contactId);
   return sent;
 }
