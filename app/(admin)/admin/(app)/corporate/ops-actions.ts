@@ -6,6 +6,7 @@ import { refreshClientRouter } from "@/lib/admin/refresh-client";
 import { requireArea } from "@/lib/auth/session";
 import { saveCorporateAgreement } from "@/lib/corporate/files";
 import { sendCorporateSetupLink } from "@/lib/corporate/invite";
+import { syncCompanyAdmin } from "@/lib/corporate/users";
 import { db, schema } from "@/lib/db";
 import { CORPORATE_USER_ROLES, type CorporateUserRole } from "@/lib/db/schema";
 import { emailTaken } from "@/lib/partners/email-unique";
@@ -22,10 +23,23 @@ const uuidOrNull = (value: FormDataEntryValue | null) => {
 };
 
 function saved(contactId: string) {
+  void contactId;
   revalidatePath("/admin/corporate");
-  revalidatePath(`/admin/corporate/${contactId}`);
   revalidatePath("/admin/introducers");
   refreshClientRouter();
+}
+
+async function activeManagers(contactId: string) {
+  return db
+    .select({ id: schema.corporateUsers.id })
+    .from(schema.corporateUsers)
+    .where(
+      and(
+        eq(schema.corporateUsers.corporateAccountId, contactId),
+        eq(schema.corporateUsers.role, "company_admin"),
+        eq(schema.corporateUsers.active, true),
+      ),
+    );
 }
 
 export async function savePartnerOps(formData: FormData) {
@@ -197,11 +211,8 @@ export async function setAuthorisedUserActive(formData: FormData) {
   const [current] = await db.select().from(schema.corporateUsers).where(eq(schema.corporateUsers.id, id)).limit(1);
   if (!current) return { error: "This authorised user could not be found." };
   if (!active && current.role === "company_admin") {
-    const admins = await db
-      .select({ id: schema.corporateUsers.id })
-      .from(schema.corporateUsers)
-      .where(and(eq(schema.corporateUsers.corporateAccountId, current.corporateAccountId), eq(schema.corporateUsers.role, "company_admin"), eq(schema.corporateUsers.active, true)));
-    if (admins.length <= 1) return { error: "Keep at least one active company admin on this account." };
+    const admins = await activeManagers(current.corporateAccountId);
+    if (admins.length <= 1) return { error: "Keep at least one active Main Account Manager on this company." };
   }
   const status = active ? (current.passwordHash ? "active" : "invited") : "suspended";
   const [user] = await db
@@ -216,6 +227,52 @@ export async function setAuthorisedUserActive(formData: FormData) {
   return { ok: true };
 }
 
+export async function updateAuthorisedUser(formData: FormData) {
+  const admin = await requireArea("/admin/corporate");
+  const id = String(formData.get("id") ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return { error: "This authorised user could not be found." };
+  const [current] = await db.select().from(schema.corporateUsers).where(eq(schema.corporateUsers.id, id)).limit(1);
+  if (!current) return { error: "This authorised user could not be found." };
+  const parsed = corporateUserSchema.safeParse({
+    fullName: String(formData.get("name") ?? ""),
+    email: String(formData.get("email") ?? ""),
+    phone: String(formData.get("phone") ?? ""),
+    role: roleOf(formData.get("role")),
+  });
+  if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
+  if (await emailTaken(parsed.data.email, { corporateUserId: id })) {
+    return { error: "This email is already used by another login.", fields: { email: "This email is already used by another login." } };
+  }
+  if (current.role === "company_admin" && parsed.data.role !== "company_admin" && current.active && current.status !== "suspended") {
+    const admins = await activeManagers(current.corporateAccountId);
+    if (admins.length <= 1) return { error: "Keep at least one active Main Account Manager on this company." };
+  }
+  await db
+    .update(schema.corporateUsers)
+    .set({ name: parsed.data.fullName, email: parsed.data.email, phone: parsed.data.phone, role: parsed.data.role })
+    .where(eq(schema.corporateUsers.id, id));
+  await audit(current.corporateAccountId, admin.id, "authorisedUser", current.email, parsed.data.email);
+  saved(current.corporateAccountId);
+  return { ok: true };
+}
+
+export async function removeAuthorisedUser(formData: FormData) {
+  const admin = await requireArea("/admin/corporate");
+  const id = String(formData.get("id") ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return { error: "This authorised user could not be found." };
+  const [current] = await db.select().from(schema.corporateUsers).where(eq(schema.corporateUsers.id, id)).limit(1);
+  if (!current) return { error: "This authorised user could not be found." };
+  if (current.role === "company_admin" && current.active && current.status !== "suspended") {
+    const admins = await activeManagers(current.corporateAccountId);
+    if (admins.length <= 1) return { error: "Keep at least one active Main Account Manager on this company." };
+  }
+  await db.delete(schema.corporateUserSessions).where(eq(schema.corporateUserSessions.userId, id));
+  await db.delete(schema.corporateUsers).where(eq(schema.corporateUsers.id, id));
+  await audit(current.corporateAccountId, admin.id, "authorisedUser", current.email, null);
+  saved(current.corporateAccountId);
+  return { ok: true };
+}
+
 export async function setAuthorisedUserRole(formData: FormData) {
   const admin = await requireArea("/admin/corporate");
   const id = String(formData.get("id") ?? "");
@@ -224,11 +281,8 @@ export async function setAuthorisedUserRole(formData: FormData) {
   const [current] = await db.select().from(schema.corporateUsers).where(eq(schema.corporateUsers.id, id)).limit(1);
   if (!current) return { error: "This authorised user could not be found." };
   if (current.role === "company_admin" && role !== "company_admin" && current.active) {
-    const admins = await db
-      .select({ id: schema.corporateUsers.id })
-      .from(schema.corporateUsers)
-      .where(and(eq(schema.corporateUsers.corporateAccountId, current.corporateAccountId), eq(schema.corporateUsers.role, "company_admin"), eq(schema.corporateUsers.active, true)));
-    if (admins.length <= 1) return { error: "Keep at least one active company admin on this account." };
+    const admins = await activeManagers(current.corporateAccountId);
+    if (admins.length <= 1) return { error: "Keep at least one active Main Account Manager on this company." };
   }
   await db.update(schema.corporateUsers).set({ role }).where(eq(schema.corporateUsers.id, id));
   await audit(current.corporateAccountId, admin.id, "authorisedUserRole", current.role, role);
@@ -255,4 +309,33 @@ export async function uploadCorporateAgreement(formData: FormData) {
   await audit(id, admin.id, "agreementPdfUrl", null, "uploaded");
   saved(id);
   return { ok: true };
+}
+
+/** Emails the main account manager a password setup link. */
+export async function sendPartnerSetupLink(formData: FormData) {
+  await requireArea("/admin/corporate");
+  const contactId = String(formData.get("contactId") ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(contactId)) return { error: "This partner could not be found." };
+  const [contact] = await db
+    .select({ email: schema.corporateContacts.email })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, contactId))
+    .limit(1);
+  if (!contact) return { error: "This partner could not be found." };
+  await syncCompanyAdmin(contactId);
+  const users = await db
+    .select({
+      id: schema.corporateUsers.id,
+      email: schema.corporateUsers.email,
+      role: schema.corporateUsers.role,
+    })
+    .from(schema.corporateUsers)
+    .where(eq(schema.corporateUsers.corporateAccountId, contactId));
+  const manager =
+    users.find((user) => user.email.toLowerCase() === contact.email.toLowerCase()) ??
+    users.find((user) => user.role === "company_admin");
+  if (!manager) return { error: "Add a Main Account Manager before sending the setup link." };
+  const sent = await sendCorporateSetupLink(manager.id);
+  saved(contactId);
+  return sent;
 }

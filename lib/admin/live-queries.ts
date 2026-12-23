@@ -449,6 +449,16 @@ export type CorporatePartnerRow = {
   partnershipSince: string;
   bookings: PartnerBookingSummary[];
   billing: PartnerBilling;
+  billingEmail: string;
+  agreementPdfUrl: string | null;
+  users: {
+    id: string;
+    name: string;
+    email: string;
+    phone: string | null;
+    role: "company_admin" | "authorised_booker";
+    status: "invited" | "active" | "suspended";
+  }[];
 };
 
 function billingOf(contact: {
@@ -513,13 +523,25 @@ export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[
   // Reading the directory never changes an account: partners the team adds are verified when they are created
   // (lib/admin/corporate-actions.ts); nothing on the live site was made by the short-lived activation-email flow.
 
-  const [contacts, introducerRows] = await Promise.all([
+  const [contacts, introducerRows, userRows] = await Promise.all([
     db
       .select()
       .from(c)
       .where(listedCorporatePartners())
       .orderBy(asc(c.companyName)),
     db.select({ id: schema.introducers.id, name: schema.introducers.name }).from(schema.introducers),
+    db
+      .select({
+        id: schema.corporateUsers.id,
+        corporateAccountId: schema.corporateUsers.corporateAccountId,
+        name: schema.corporateUsers.name,
+        email: schema.corporateUsers.email,
+        phone: schema.corporateUsers.phone,
+        role: schema.corporateUsers.role,
+        status: schema.corporateUsers.status,
+      })
+      .from(schema.corporateUsers)
+      .orderBy(asc(schema.corporateUsers.name)),
   ]);
   const introducerNames = new Map(introducerRows.map((person) => [person.id, person.name]));
 
@@ -600,6 +622,18 @@ export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[
       partnershipSince: contact.createdAt.getFullYear().toString(),
       bookings,
       billing: billingOf(contact),
+      billingEmail: contact.billingEmail || contact.invoiceEmail || "",
+      agreementPdfUrl: contact.agreementPdfUrl,
+      users: userRows
+        .filter((user) => user.corporateAccountId === contact.id)
+        .map((user) => ({
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          phone: user.phone,
+          role: user.role,
+          status: user.status,
+        })),
     };
   });
 });
@@ -650,6 +684,9 @@ export const getCorporatePartnerDetail = cache(async (id: string): Promise<Corpo
     partnershipSince: contact.createdAt.getFullYear().toString(),
     bookings: bookings.map((b) => asBookingSummary(b)),
     billing: billingOf(contact),
+    billingEmail: contact.billingEmail || contact.invoiceEmail || "",
+    agreementPdfUrl: contact.agreementPdfUrl,
+    users: [],
   };
 
   return { partner, contact, bookings, totalSpend, activeCount, completedCount };

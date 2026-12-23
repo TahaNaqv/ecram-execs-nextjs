@@ -1,4 +1,4 @@
-import { uploadCorporateAgreement } from "@/app/(admin)/admin/(app)/corporate/[id]/ops-actions";
+import { uploadCorporateAgreement } from "@/app/(admin)/admin/(app)/corporate/ops-actions";
 import { apiError, apiOk, requireAdminApi } from "@/lib/admin/partner-api";
 import { pdfBytesIssue, pdfUploadIssue } from "@/lib/validation/partner-fields";
 

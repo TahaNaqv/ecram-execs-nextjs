@@ -1456,8 +1456,12 @@ function DetailsStep({
     if (purpose === "business" && value("entityKvk").replace(/\D/g, "").length !== 8) {
       found.entityKvk = locale === "nl" ? "Vul een KVK-nummer van 8 cijfers in." : "Enter an 8-digit KVK / CoC number.";
     }
+    if (portal) {
+      const po = value("poCostCentreRef");
+      if (po.length > 60 || (po && !/^[a-zA-Z0-9\-\/_ ]*$/.test(po))) found.poCostCentreRef = t.poCostCentreInvalid;
+    }
     setLocalErrors(found);
-    const first = ["name", "email", "phone", "passengerName", "entity", "entityKvk"].find((k) => found[k]);
+    const first = ["name", "email", "phone", "passengerName", "entity", "entityKvk", "poCostCentreRef"].find((k) => found[k]);
     if (first) {
       document.getElementById(`${uid}-${first}`)?.focus();
       return;
@@ -1695,6 +1699,20 @@ function DetailsStep({
               )}
             </div>
           )}
+
+          {portal &&
+            field(
+              "poCostCentreRef",
+              t.poCostCentre,
+              <input
+                {...aria("poCostCentreRef")}
+                name="poCostCentreRef"
+                maxLength={60}
+                defaultValue={typed("poCostCentreRef")}
+                placeholder={t.poCostCentrePlaceholder}
+                className={input}
+              />,
+            )}
 
           {field(
             "notes",

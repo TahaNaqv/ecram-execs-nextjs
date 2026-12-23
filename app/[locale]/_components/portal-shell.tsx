@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { logout } from "@/lib/corporate/account-actions";
+import { corporatePortalRole } from "@/lib/corporate/portal-session";
 import { currentLocale, getDict } from "@/lib/i18n/get-dictionary";
 import { localizedPath, type AppRoute } from "@/lib/i18n/pathnames";
 import { ghostClass } from "./corporate-styles";
@@ -27,12 +28,12 @@ export async function PortalPage({
   centered?: boolean;
   children: ReactNode;
 }) {
-  const [locale, d] = await Promise.all([currentLocale(), getDict()]);
+  const [locale, d, role] = await Promise.all([currentLocale(), getDict(), corporatePortalRole()]);
   const p = d.portal;
   const items: [PortalSection, string, string][] = [
     ["bookings", p.navBookings, localizedPath("/corporate-partner/account", locale)],
     ["new", p.navNew, localizedPath("/corporate-partner/account/new-booking", locale)],
-    ["billing", p.navBilling, localizedPath("/corporate-partner/account/billing", locale)],
+    ...(role === "authorised_booker" ? [] : [["billing", p.navBilling, localizedPath("/corporate-partner/account/billing", locale)] as [PortalSection, string, string]]),
   ];
   return (
     <CorporateShell route={route} heading={heading} intro={intro} centered={centered}>

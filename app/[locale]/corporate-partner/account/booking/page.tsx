@@ -4,6 +4,7 @@ import { after } from "next/server";
 import { Suspense } from "react";
 import { renderPartnerEvent } from "@/lib/admin/events";
 import { bookingInvoicesFor, bookingTimeline, getBooking, MESSAGEABLE } from "@/lib/corporate/bookings";
+import { getCorporatePortalBooking } from "@/lib/corporate/portal-data";
 import { formatBytes, formatPartnerAmount, formatPickup, formatStamp } from "@/lib/corporate/format";
 import { requirePartner } from "@/lib/corporate/portal";
 import { customerInvoices, payable } from "@/lib/moneybird/customer";
@@ -74,6 +75,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
   if (!reference) redirect(localizedPath("/corporate-partner/account", locale));
 
   const booking = await getBooking(reference);
+  const portalBooking = booking ? await getCorporatePortalBooking(reference) : null;
   const d = await getDict();
   const p = d.portal;
   // Someone else's reference, or none that exists: the same plain answer, so a reference reveals nothing
@@ -189,6 +191,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
 
       {/* Approved: paid online through Mollie (the client, 8 Nov 2026) */}
       {payment &&
+        !booking.invoiceTermsDays &&
         booking.status !== "cancelled" &&
         (booking.status === "confirmed" || booking.status === "completed" || payment.first || payment.rest) &&
         (payment.due > 0 || payment.state !== "none") && (
@@ -263,6 +266,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
               </Fact>
               {booking.returnAt && <Fact label={d.booking.summaryReturn}>{formatPickup(booking.returnAt, locale)}</Fact>}
               {booking.flightNumber && <Fact label={d.booking.flight}>{booking.flightNumber}</Fact>}
+              {booking.poReference ? <Fact label={p.poReference}>{booking.poReference}</Fact> : null}
               <Fact label={d.booking.reviewDistance}>{routeLine}</Fact>
               {bespoke ? (
                 booking.itinerary && (
@@ -313,6 +317,15 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
                 <div className="sm:col-span-2">
                   <Fact label={d.quoteForm.labelVehicle}>
                     <Pill>{convoyTitle(booking) ?? vehicleByKey(booking.vehicle)?.name ?? (booking.vehicle === "advise" ? d.quoteForm.vehicleAdvise : booking.vehicle)}</Pill>
+                  </Fact>
+                </div>
+              )}
+              {(booking.status === "confirmed" || booking.status === "paid" || booking.status === "completed") && (
+                <div className="sm:col-span-2">
+                  <Fact label={p.chauffeur}>
+                    {portalBooking?.chauffeur
+                      ? [portalBooking.chauffeur.name, portalBooking.chauffeur.phone, portalBooking.chauffeur.vehicle, portalBooking.chauffeur.plate].filter(Boolean).join(" · ")
+                      : p.chauffeurPending}
                   </Fact>
                 </div>
               )}

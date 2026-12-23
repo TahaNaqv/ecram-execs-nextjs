@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { SearchIcon, PlusIcon, XIcon, BriefcaseIcon } from "../../_components/icons";
 import type { CorporatePartnerRow } from "@/lib/admin/live-queries";
 import { deleteCorporatePartner } from "@/lib/admin/corporate-actions";
 import { refreshOnce } from "@/lib/nav/refresh-once";
-import { E164, corporateVatLiveError, kvkLiveError, maskCorporateVat, maskCountry, maskKvk } from "@/lib/validation/partner-fields";
+import { E164, billingEmailSchema, corporateVatLiveError, kvkLiveError, maskCorporateVat, maskCountry, maskKvk } from "@/lib/validation/partner-fields";
+import { AgreementAndSetup, AuthorisedUsersPanel } from "./corporate-drawer-ops";
 import { AdminPhoneField } from "../../_components/admin-phone-field";
 import { formatEuro, formatPickup, STATUS_STYLE } from "@/lib/admin/format";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
@@ -59,12 +60,14 @@ export function CorporateDirectoryHub({
   statuses,
   introducers = [],
   fleet = [],
+  openPartnerId = null,
 }: {
   initialPartners: CorporatePartnerRow[];
   copy: HubCopy;
   statuses: Dictionary["admin"]["statuses"];
   introducers?: { id: string; name: string; active: boolean }[];
   fleet?: { key: string; name: string }[];
+  openPartnerId?: string | null;
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -76,7 +79,7 @@ export function CorporateDirectoryHub({
   const [selectedPartner, setSelectedPartner] = useState<CorporatePartnerRow | null>(null);
   
   // Sub-drawers/modals inside the profile sidebar
-  const [activeTabDrawer, setActiveTabDrawer] = useState<"bookings" | "billing" | "edit" | null>(null);
+  const [activeTabDrawer, setActiveTabDrawer] = useState<"bookings" | "billing" | "edit" | "users" | null>(null);
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
@@ -96,6 +99,27 @@ export function CorporateDirectoryHub({
   useEffect(() => {
     refreshOnce(router);
   }, [router]);
+
+  const openedFromQuery = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openPartnerId) {
+      openedFromQuery.current = null;
+      return;
+    }
+    if (openedFromQuery.current === openPartnerId) return;
+    const match = partners.find((partner) => partner.id === openPartnerId);
+    if (!match) return;
+    openedFromQuery.current = openPartnerId;
+    setSelectedPartner(match);
+    setEditKvk(maskKvk(match.kvk === "—" ? "" : match.kvk, "NL"));
+    setFieldErrors({});
+    setActiveTabDrawer("edit");
+  }, [openPartnerId, partners]);
+
+  const closeDrawer = () => {
+    setSelectedPartner(null);
+    if (openPartnerId) router.replace("/admin/corporate");
+  };
 
   const filteredPartners = partners.filter((p) => {
     const matchesSearch =
@@ -169,15 +193,24 @@ export function CorporateDirectoryHub({
     }
     const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), "NL");
     const terms = String(formData.get("paymentTermsDays") ?? "");
-    if (kvkIssue || (terms !== "3" && terms !== "7")) {
-      setFieldErrors({ kvk: kvkIssue, paymentTermsDays: terms !== "3" && terms !== "7" ? "Payment terms must be 3 or 7 days." : "" });
-      pushToast(kvkIssue || "Payment terms must be 3 or 7 days.", false);
+    const billingEmail = String(formData.get("billingEmail") ?? "").trim().toLowerCase();
+    formData.set("billingEmail", billingEmail);
+    const billingIssue = billingEmailSchema.safeParse(billingEmail);
+    if (kvkIssue || (terms !== "3" && terms !== "7") || !billingIssue.success) {
+      const billingError = billingIssue.success ? "" : "Enter a valid billing email.";
+      setFieldErrors({
+        kvk: kvkIssue,
+        paymentTermsDays: terms !== "3" && terms !== "7" ? "Payment terms must be 3 or 7 days." : "",
+        billingEmail: billingError,
+      });
+      pushToast(kvkIssue || billingError || "Payment terms must be 3 or 7 days.", false);
       return;
     }
     startTransition(async () => {
       const response = await fetch(`/api/admin/corporate/${selectedPartner.id}`, { method: "PATCH", body: formData });
-      const res = await response.json().catch(() => ({ error: "Changes were not saved." })) as { error?: string };
+      const res = await response.json().catch(() => ({ error: "Changes were not saved." })) as { error?: string; fields?: Record<string, string> };
       if (!response.ok) {
+        setFieldErrors(res.fields ?? {});
         pushToast(res.error || "Changes were not saved.", false);
         return;
       }
@@ -310,7 +343,7 @@ export function CorporateDirectoryHub({
                   </p>
                 </div>
                 <button
-                  onClick={() => setSelectedPartner(null)}
+                  onClick={closeDrawer}
                   className="text-zinc-400 hover:text-zinc-900 p-1.5 rounded-lg hover:bg-zinc-100 cursor-pointer"
                 >
                   <XIcon size={18} />
@@ -358,6 +391,18 @@ export function CorporateDirectoryHub({
                 >
                   {copy.billingVat}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTabDrawer("users")}
+                  className={`rounded-full border px-4 py-2 text-xs font-semibold transition-colors ${
+                    activeTabDrawer === "users"
+                      ? "border-zinc-950 bg-zinc-950 text-white"
+                      : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
+                  }`}
+                >
+                  {copy.authorisedUsers}
+                </button>
               </div>
 
               {/* Conditional Sub-views inside the sidebar drawer */}
@@ -401,6 +446,8 @@ export function CorporateDirectoryHub({
                 </div>
               ) : activeTabDrawer === "billing" ? (
                 <BillingPanel partner={selectedPartner} copy={copy} />
+              ) : activeTabDrawer === "users" ? (
+                <AuthorisedUsersPanel partner={selectedPartner} />
               ) : activeTabDrawer === "edit" ? (
                 <form key={selectedPartner.id} onSubmit={handleUpdatePartner} className="rounded-2xl border border-zinc-200 bg-zinc-50 p-5 text-xs">
                   <h4 className="mb-4 text-sm font-bold text-zinc-950">{copy.editDetails}</h4>
@@ -495,6 +542,24 @@ export function CorporateDirectoryHub({
                     </div>
                   </div>
 
+                  <div className="mt-4">
+                    <label className="mb-1.5 block font-medium text-zinc-800">{copy.billingEmailField}</label>
+                    <input
+                      type="email"
+                      name="billingEmail"
+                      required
+                      maxLength={255}
+                      defaultValue={selectedPartner.billingEmail}
+                      onChange={(event) => {
+                        event.currentTarget.value = event.currentTarget.value.toLowerCase();
+                        setFieldErrors((current) => ({ ...current, billingEmail: "" }));
+                      }}
+                      aria-invalid={Boolean(fieldErrors.billingEmail)}
+                      className={`h-10 w-full rounded-lg border bg-white px-3 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${fieldErrors.billingEmail ? "border-red-500" : "border-zinc-200"}`}
+                    />
+                    {fieldErrors.billingEmail ? <p className="mt-1 text-xs text-red-600">{fieldErrors.billingEmail}</p> : null}
+                  </div>
+
                   <div className="mt-4 grid grid-cols-2 gap-3">
                     <div>
                       <label className="mb-1.5 block font-medium text-zinc-800">{copy.bookerName}</label>
@@ -552,7 +617,15 @@ export function CorporateDirectoryHub({
                     </button>
                   </div>
                 </form>
-              ) : (
+              ) : null}
+              {activeTabDrawer === "edit" ? (
+                <AgreementAndSetup
+                  partner={selectedPartner}
+                  agreementLabel={copy.agreementPdf}
+                  viewLabel={copy.viewAgreement}
+                  setupLabel={copy.sendSetupLink}
+                />
+              ) : activeTabDrawer === "users" || activeTabDrawer === "bookings" || activeTabDrawer === "billing" ? null : (
                 <>
                   {/* Compact Overview Cards */}
                   <div className="grid grid-cols-2 gap-3">
@@ -623,7 +696,7 @@ export function CorporateDirectoryHub({
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedPartner(null)}
+                onClick={closeDrawer}
                 className="bg-zinc-100 hover:bg-zinc-200 text-zinc-800 font-semibold px-4 py-2 rounded-xl text-xs transition cursor-pointer"
               >
                 {copy.close}

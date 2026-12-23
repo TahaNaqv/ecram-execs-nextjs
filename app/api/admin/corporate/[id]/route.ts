@@ -1,4 +1,4 @@
-import { savePartnerOps } from "@/app/(admin)/admin/(app)/corporate/[id]/ops-actions";
+import { savePartnerOps } from "@/app/(admin)/admin/(app)/corporate/ops-actions";
 import { updateCorporatePartner } from "@/lib/admin/corporate-actions";
 import { apiError, apiOk, requireAdminApi } from "@/lib/admin/partner-api";
 import {
@@ -38,7 +38,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (!email.success) return apiError(firstIssue(email.error), { billingEmail: firstIssue(email.error) });
   }
 
-  const ops = formData.has("kvkNumber") || formData.has("billingEmail") || (formData.has("preferredContact") && !formData.has("companyName"));
+  const ops = !formData.has("companyName") && (formData.has("kvkNumber") || formData.has("billingEmail") || formData.has("preferredContact"));
   if (ops) {
     const result = await savePartnerOps(formData);
     if (result && "error" in result) {
@@ -51,6 +51,6 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return apiOk({ ok: true, id });
   }
   const result = await updateCorporatePartner(formData);
-  if (result && !result.ok) return apiError(result.error || "Changes were not saved.");
+  if (result && !result.ok) return apiError(result.error || "Changes were not saved.", "fields" in result && result.fields ? result.fields : {});
   return apiOk({ ok: true, id });
 }

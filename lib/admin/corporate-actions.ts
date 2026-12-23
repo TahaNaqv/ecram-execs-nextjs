@@ -237,6 +237,11 @@ export async function updateCorporatePartner(formData: FormData) {
   const preferredVehicle = vehicleByKey(vehicleRaw) ? vehicleRaw : null;
   const introducerRaw = String(formData.get("introducerId") ?? "");
   const introducerId = /^[0-9a-f-]{36}$/i.test(introducerRaw) ? introducerRaw : null;
+  const billingRaw = String(formData.get("billingEmail") ?? "").trim().toLowerCase();
+  const billing = formData.has("billingEmail") ? billingEmailSchema.safeParse(billingRaw) : null;
+  if (formData.has("billingEmail") && (!billing || !billing.success)) {
+    return { ok: false, error: "Enter a valid billing email.", fields: { billingEmail: "Enter a valid billing email." } };
+  }
 
   if (!id || !companyName || !name) {
     return { ok: false, error: "Missing required fields" };
@@ -259,6 +264,7 @@ export async function updateCorporatePartner(formData: FormData) {
         ...(formData.has("paymentTermsDays") ? { paymentTermsDays } : {}),
         ...(formData.has("preferredVehicle") ? { preferredVehicle } : {}),
         ...(formData.has("introducerId") ? { introducerId } : {}),
+        ...(billing?.success ? { billingEmail: billing.data, invoiceEmail: billing.data } : {}),
         ...(lockedUntil !== undefined ? { lockedUntil } : {}),
         updatedAt: new Date(),
       })

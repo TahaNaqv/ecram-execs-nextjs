@@ -73,7 +73,7 @@ test("bug 2: a Corporate Partner page shows the current sign-in when the visitor
   await db`delete from corporate_access where contact_id = ${contactId}`;
   await db.end();
   await page.goBack();
-  await expect(page).toHaveURL(/\/en\/corporate-partner$/);
+  await expect(page).toHaveURL(/\/en\/corporate-partner\/login$/);
   await expect(page.getByRole("link", { name: t.goToAccount })).toHaveCount(0, { timeout: 15_000 });
 });
 

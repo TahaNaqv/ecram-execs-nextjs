@@ -386,6 +386,13 @@
       "when": 1798100000000,
       "tag": "0054_partner_field_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1798200000000,
+      "tag": "0055_corporate_credit_guards",
+      "breakpoints": true
     }
   ]
 }

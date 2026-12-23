@@ -136,7 +136,7 @@ test("a partner can sign out, sign in again, and sees their introductions", asyn
   await expect(page.getByRole("heading", { name: en.portal.headingBookings, level: 1 })).toBeVisible();
 
   // No bookings yet, and the account no longer asks for a separate company introduction
-  await expect(page.getByText(en.portal.emptyOpen)).toBeVisible();
+  await expect(page.getByText(en.portal.emptyNew)).toBeVisible();
   await expect(page.getByRole("heading", { name: en.portal.introCtaTitle })).toHaveCount(0);
   await expect(page.getByRole("link", { name: en.portal.navIntro })).toHaveCount(0);
 
@@ -147,7 +147,7 @@ test("a partner can sign out, sign in again, and sees their introductions", asyn
 
   // Sign out: the page closes, and signing back in with the password opens it again
   await page.getByRole("button", { name: t.signOut }).click();
-  await expect(page).toHaveURL(/\/en\/corporate-partner$/);
+  await expect(page).toHaveURL(/\/en\/corporate-partner\/login$/);
   await page.goto("/en/corporate-partner/account");
   await expect(page).toHaveURL(/\/login(\?.*)?$/);
   await logIn(page, email, PASSWORD);

@@ -44,6 +44,8 @@ import { invoiceBlocksDelete, isSent, liveInvoice } from "@/lib/moneybird/sync";
 import { bookingReceivedCents, paymentBlocksDelete } from "@/lib/mollie/pay";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { mollieConfig } from "@/lib/mollie/config";
+import { eq } from "drizzle-orm";
+import { db, schema } from "@/lib/db";
 import { can } from "@/lib/admin/access";
 import { requireAdmin } from "@/lib/auth/session";
 import { holdConflict } from "@/lib/fleet/availability";
@@ -122,9 +124,20 @@ async function RequestDetail({ params, fromEnquiries }: Pick<PageProps<"/admin/r
  * Uses actual receipts (Mollie and/or Moneybird), never booking Status alone.
  * Null only when there is no payment plan and nothing has been received (old quote flow).
  */
-async function payState(r: QuoteRequest, totalCents: number): Promise<PayState> {
+async function corporateCreditDays(r: QuoteRequest): Promise<number | null> {
+  if (r.invoiceTermsDays === 3 || r.invoiceTermsDays === 7 || r.invoiceTermsDays === 14 || r.invoiceTermsDays === 30) return r.invoiceTermsDays;
+  if (!r.corporateContactId) return null;
+  const [partner] = await db
+    .select({ days: schema.corporateContacts.paymentTermsDays })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, r.corporateContactId))
+    .limit(1);
+  return partner?.days === 3 || partner?.days === 7 ? partner.days : null;
+}
+
+async function payState(r: QuoteRequest, totalCents: number, creditDays: number | null): Promise<PayState> {
   // Corporate credit accounts are invoiced. The card-at-booking prompt does not apply.
-  if (r.invoiceTermsDays) return null;
+  if (creditDays) return null;
   const paid = await bookingReceivedCents(r.id, mollieConfig()?.mode);
   if (paid <= 0) {
     // No plan and no receipt: hide the fee/full review chrome; badge still uses OPEN/PENDING.
@@ -153,6 +166,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     events: Array<{ id: string; event: string; params: Record<string, string | number | null>; createdAt: Date; by: string | null }> 
   };
   const totalCents = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
+  const creditDays = await corporateCreditDays(r);
   const [chatId, invoiceOpen, currentInvoice, paidOnline, linked, conflict, paidSoFar, trailerGaps, cpCharges, cpRates, assignableFleet] = await Promise.all([
     chatForRequest(r.id),
     invoiceBlocksDelete(r.id),
@@ -160,7 +174,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
     paymentBlocksDelete(r.id),
     linkedDriversAt(parseInstant(r.pickupAt)),
     holdConflict(r),
-    payState(r, totalCents),
+    payState(r, totalCents, creditDays),
     // Trailer bookings: a linked driver without BE / Code 96 (the client, 28 Nov 2026)
     r.status === "cancelled" || r.status === "completed" ? Promise.resolve([] as string[]) : trailerLicenceGaps(r, parseInstant(r.pickupAt)),
     chargesFor(r.id),
@@ -216,7 +230,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           : r.paymentStatus;
   const bookedOn = amsterdamDay(r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt));
   const notice = leadNotice(r.pickupAt, bookedOn);
-  const leadCopy = r.invoiceTermsDays
+  const leadCopy = creditDays
     ? null
     : notice === "short"
       ? d.admin.review.windowShort
@@ -331,9 +345,9 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           {leadCopy ? <p className={feeOnly && r.status === "confirmed" ? "mt-1 leading-5 text-amber-900/80" : "leading-5"}>{leadCopy}</p> : null}
         </div>
       ) : null}
-      {r.invoiceTermsDays ? (
+      {creditDays ? (
         <p className={`${(feeOnly && r.status === "confirmed") || leadCopy ? "mt-2" : "mt-4"} rounded-lg bg-sky-50 px-4 py-3 text-sm text-sky-950 ring-1 ring-inset ring-sky-200`}>
-          {interpolate(d.admin.review.invoiceOnConfirm, { days: r.invoiceTermsDays })}
+          Corporate Credit — Net {creditDays} Days
         </p>
       ) : null}
 

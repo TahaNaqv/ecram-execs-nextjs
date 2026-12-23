@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from "@/lib/admin/booking-rules";
 import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
-import { mollieConfigured } from "@/lib/mollie/config";
 import { getBooking, latestPhone } from "@/lib/corporate/bookings";
 import { requirePartner } from "@/lib/corporate/portal";
 import { readAddonOffers } from "@/lib/addons/offers";
@@ -115,7 +114,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         closeProtectionRates={closeProtectionRates}
         booker={{ name: contact.name, email: contact.email, companyName: contact.companyName }}
         defaultPhone={phone ?? undefined}
-        payOnline={mollieConfigured()}
+        payOnline={false}
         initialTrip={trip}
         defaults={
           source

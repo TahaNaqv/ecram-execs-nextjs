@@ -97,7 +97,7 @@ test("the booking button inside a service scrolls to the form every time, and Co
   const corporate = details(page, s.corporateTitle).getByRole("link", { name: en.whoWeServe.cta });
   await expect(corporate).toHaveAttribute("href", "/en/corporate-partner");
   await corporate.click();
-  await expect(page).toHaveURL(/\/en\/corporate-partner$/);
+  await expect(page).toHaveURL(/\/en\/corporate-partner\/login$/);
 });
 
 test("the services read in Dutch for a Dutch visitor", async ({ page }) => {

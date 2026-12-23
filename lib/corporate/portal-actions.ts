@@ -27,10 +27,13 @@ import { amsterdamWall } from "@/lib/time/amsterdam";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { quoteSchema, type QuoteField } from "@/lib/quotes/validation";
 import { getCorporateContact } from "./access";
+import { getCorporatePortalUser } from "./portal-session";
+import { corporateBookingFieldsSchema, HOSPITALITY_KEYS } from "@/lib/validation/partner-fields";
+import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { MESSAGEABLE, REF_RE, partnerOwns } from "./bookings";
 import type { PortalState } from "./portal-state";
 import { syncAfter } from "@/lib/moneybird/after";
-import { confirmIfAutomatic, consentFromForm, markAnnounced, payAtBooking, planForNewBooking } from "@/lib/mollie/booking";
+import { confirmIfAutomatic, markAnnounced } from "@/lib/mollie/booking";
 import { invoiceTerms } from "@/lib/payments/schedule";
 
 const q = schema.quoteRequests;
@@ -51,7 +54,7 @@ const FIELDS = [
   "vehicle", "vehicles", "extras", "notes", "locale", "entity", "entityKvk",
   // Same ticks as the public booking form (lib/quotes/actions.ts): close protection + newsletter consent
   "closeProtection", "closeProtectionSelected", "closeProtectionTier", "closeProtectionLabel", "closeProtectionRateCents",
-  "marketingConsent",
+  "marketingConsent", "poCostCentreRef",
 ] as const;
 
 /** A new booking request from inside the portal: the partner's own details, the usual trip fields. */
@@ -60,11 +63,13 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   const { forms: f, corporatePartner: c } = dict;
   const locale = formLocale(formData);
   const values = Object.fromEntries(FIELDS.map((k) => [k, String(formData.get(k) ?? "")]));
-  const fail = (message: string, fieldErrors: Partial<Record<QuoteField, string>> = {}, stops: string[] = []) =>
+  const fail = (message: string, fieldErrors: Partial<Record<QuoteField | "poCostCentreRef", string>> = {}, stops: string[] = []) =>
     ({ status: "error", message, fieldErrors, values: { ...values, stops: stops.join("\n") } }) as const;
 
   const contact = await getCorporateContact();
+  const portalUser = await getCorporatePortalUser();
   if (!contact) return { status: "locked", message: c.sessionExpired };
+  if (portalUser && portalUser.corporateAccountId !== contact.id) return { status: "locked", message: c.sessionExpired };
 
   const rules = await bookingRules().catch((err) => {
     console.error("[portal] booking rules unavailable", err);
@@ -79,13 +84,25 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
 
   const parsed = quoteSchema({ ...f, pickupTooSoon: tooSoon }, stops, leadMinutes, minHours).safeParse({
     ...values,
-    name: contact.name,
-    email: contact.email,
+    name: portalUser?.name ?? contact.name,
+    email: portalUser?.email ?? contact.email,
     passengers: values.passengers || undefined,
     vehicle: values.vehicle || undefined,
     notes: values.notes || undefined,
   });
+  const bookingFields = corporateBookingFieldsSchema.safeParse({
+    poCostCentreRef: values.poCostCentreRef ?? "",
+    flightNumber: values.flightNumber ?? "",
+  });
+  if (!bookingFields.success) {
+    const issue = bookingFields.error.issues[0];
+    const field = issue?.path[0] === "flightNumber" ? "flightNumber" : "poCostCentreRef";
+    return failWithStops(f.checkHighlighted, { [field]: issue?.message ?? f.checkHighlighted });
+  }
   if (parsed.success) {
+    const extras = parsed.data.extras ?? [];
+    const allowed = new Set<string>([...HOSPITALITY_KEYS, TRAILER_KEY]);
+    if (extras.some((pick) => !allowed.has(pick.key))) return failWithStops(f.checkHighlighted, { extras: dict.booking.addonUnavailable });
     const chosen = [parsed.data.vehicle, ...(parsed.data.vehicles ?? []).map((car) => car.key)].filter((key): key is string => Boolean(key));
     const open = await bookableVehicleKeys();
     if ((await unknownFleetKeys(chosen)).length > 0) return failWithStops(f.checkHighlighted);
@@ -147,12 +164,12 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
       entity: parsed.data.entity || contact.companyName,
       entityKvk: parsed.data.entityKvk || contact.kvkNumber,
       corporateContactId: contact.id,
-      invoiceTermsDays: invoiceTerms(contact.paymentTermsDays),
+      corporateUserId: portalUser?.id ?? null,
+      poReference: bookingFields.data.poCostCentreRef,
+      invoiceTermsDays: invoiceTerms(contact.paymentTermsDays) ?? 7,
       source: "portal",
       ipHash,
       userAgent,
-      // Corporate credit accounts are invoiced. Card checkout stays for accounts with no invoice window.
-      ...(invoiceTerms(contact.paymentTermsDays) ? {} : planForNewBooking(parsed.data.pickupAt, priceEstimate)),
     });
     created = request;
     createdIp = ipHash;
@@ -167,7 +184,9 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   } catch (err) {
     console.error(`[portal] ${created.reference} automatic confirmation failed`, err);
   }
-  const payUrl = await payAtBooking(created, { consent: consentFromForm(formData, created), ipHash: createdIp, locale, who: "partner", stay: true });
+  // Corporate portal bookings are invoiced on the company's credit terms. No card checkout is opened.
+  const payUrl = undefined;
+  void createdIp;
   // Announced once the payment at booking is in (lib/mollie/schedule.ts), or now when there is none to make or no checkout
   // was opened (the partner pays on the booking's page then), and not again once paid
   if (!created.paymentPlan || !payUrl) {

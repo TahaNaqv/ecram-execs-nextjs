@@ -5,8 +5,9 @@ import { parseInstant } from "@/lib/drivers/time";
 import { carKey } from "@/lib/fleet/held";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
+import { getCorporateContact } from "./access";
 import { partnerOwns } from "./bookings";
-import { requireCorporatePortalUser, type CorporatePortalUser } from "./portal-session";
+import { corporatePortalRole, getCorporatePortalUser } from "./portal-session";
 
 const q = schema.quoteRequests;
 
@@ -70,8 +71,17 @@ export type CorporatePortalBooking = {
   chauffeur: { name: string; phone: string | null; vehicle: string; plate: string | null } | null;
 };
 
-function owns(user: CorporatePortalUser) {
-  return partnerOwns(user.corporateAccountId);
+/** Account id from the corporate user session, or the account-holder session when that is the only sign-in. */
+async function portalAccountId() {
+  const user = await getCorporatePortalUser();
+  if (user) return user.corporateAccountId;
+  const contact = await getCorporateContact();
+  if (!contact) throw new Error("Not signed in");
+  return contact.id;
+}
+
+function owns(accountId: string) {
+  return partnerOwns(accountId);
 }
 
 async function chauffeursFor(rows: { vehicle: string | null; pickupAt: string | null; status: string }[]) {
@@ -155,11 +165,11 @@ function present(row: {
 }
 
 export async function listCorporatePortalBookings(tab: CorporatePortalTab) {
-  const user = await requireCorporatePortalUser();
+  const accountId = await portalAccountId();
   const rows = await db
     .select(bookingColumns)
     .from(q)
-    .where(and(owns(user), tabFilter[tab]))
+    .where(and(owns(accountId), tabFilter[tab]))
     .orderBy(tab === "past" ? desc(q.createdAt) : asc(q.pickupAt))
     .limit(80);
   const links = await chauffeursFor(rows);
@@ -167,7 +177,7 @@ export async function listCorporatePortalBookings(tab: CorporatePortalTab) {
 }
 
 export async function corporatePortalTabCounts() {
-  const user = await requireCorporatePortalUser();
+  const accountId = await portalAccountId();
   const [row] = await db
     .select({
       new: sql<number>`count(*) filter (where ${tabFilter.new})`.mapWith(Number),
@@ -176,17 +186,17 @@ export async function corporatePortalTabCounts() {
       past: sql<number>`count(*) filter (where ${tabFilter.past})`.mapWith(Number),
     })
     .from(q)
-    .where(owns(user));
+    .where(owns(accountId));
   return row ?? { new: 0, confirmed: 0, upcoming: 0, past: 0 };
 }
 
 export async function getCorporatePortalBooking(reference: string) {
-  const user = await requireCorporatePortalUser();
+  const accountId = await portalAccountId();
   if (!/^EE-[A-Z0-9]{6}$/.test(reference)) return null;
   const [row] = await db
     .select(bookingColumns)
     .from(q)
-    .where(and(eq(q.reference, reference), owns(user)))
+    .where(and(eq(q.reference, reference), owns(accountId)))
     .limit(1);
   if (!row) return null;
   const links = await chauffeursFor([row]);
@@ -195,29 +205,34 @@ export async function getCorporatePortalBooking(reference: string) {
 
 /** Company details and active users for the billing tab. Never includes introducer or agreement fields. */
 export async function companyBillingProfile() {
-  const user = await requireCorporatePortalUser();
-  if (user.role !== "company_admin") return null;
+  if ((await corporatePortalRole()) !== "company_admin") return null;
+  const user = await getCorporatePortalUser();
+  const contact = user ? null : await getCorporateContact();
+  const accountId = user?.corporateAccountId ?? contact?.id;
+  if (!accountId) return null;
   const users = await db
     .select({
       id: schema.corporateUsers.id,
       name: schema.corporateUsers.name,
       email: schema.corporateUsers.email,
       role: schema.corporateUsers.role,
+      status: schema.corporateUsers.status,
       position: schema.corporateUsers.position,
     })
     .from(schema.corporateUsers)
-    .where(and(eq(schema.corporateUsers.corporateAccountId, user.corporateAccountId), eq(schema.corporateUsers.active, true)))
+    .where(eq(schema.corporateUsers.corporateAccountId, accountId))
     .orderBy(asc(schema.corporateUsers.name));
+  const terms = user?.paymentTermsDays ?? (contact?.paymentTermsDays === 3 || contact?.paymentTermsDays === 7 ? contact.paymentTermsDays : null);
   return {
-    companyName: user.companyName,
-    kvkNumber: user.kvkNumber,
-    vatNumber: user.vatNumber,
-    billingEmail: user.billingEmail,
-    paymentTermsDays: user.paymentTermsDays,
-    billingStreet: user.billingStreet,
-    billingPostcode: user.billingPostcode,
-    billingCity: user.billingCity,
-    billingCountry: user.billingCountry,
+    companyName: user?.companyName ?? contact?.companyName ?? null,
+    kvkNumber: user?.kvkNumber ?? contact?.kvkNumber ?? null,
+    vatNumber: user?.vatNumber ?? contact?.vatNumber ?? null,
+    billingEmail: user?.billingEmail ?? contact?.billingEmail ?? contact?.invoiceEmail ?? null,
+    paymentTermsDays: terms,
+    billingStreet: user?.billingStreet ?? contact?.billingStreet ?? null,
+    billingPostcode: user?.billingPostcode ?? contact?.billingPostcode ?? null,
+    billingCity: user?.billingCity ?? contact?.billingCity ?? null,
+    billingCountry: user?.billingCountry ?? contact?.billingCountry ?? "NL",
     users,
   };
 }

@@ -202,7 +202,7 @@ function IntroducerRow({ row, onView, onEdit, onEmail }: { row: IntroducerView; 
           <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
             {row.partners.map((partner) => (
               <li key={partner.id}>
-                <Link href={`/admin/corporate/${partner.id}`} className="inline-flex rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium leading-4 text-zinc-900 no-underline hover:bg-zinc-200">
+                <Link href={`/admin/corporate?partner=${partner.id}`} className="inline-flex rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium leading-4 text-zinc-900 no-underline hover:bg-zinc-200">
                   {partner.name}
                 </Link>
               </li>
@@ -584,7 +584,7 @@ function IntroducerDetails({
             <ul className="m-0 mt-1.5 flex list-none flex-wrap gap-1 p-0">
               {row.partners.map((partner) => (
                 <li key={partner.id}>
-                  <Link href={`/admin/corporate/${partner.id}`} className="inline-flex rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium leading-4 text-zinc-900 no-underline hover:bg-zinc-200">
+                  <Link href={`/admin/corporate?partner=${partner.id}`} className="inline-flex rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium leading-4 text-zinc-900 no-underline hover:bg-zinc-200">
                     {partner.name}
                   </Link>
                 </li>

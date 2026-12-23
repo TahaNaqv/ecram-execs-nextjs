@@ -18,10 +18,11 @@ export async function GET(request: NextRequest) {
   if (!contact?.key) return new Response("Not found", { status: 404 });
   const bytes = await readCorporateAgreement(contact.key);
   if (!bytes) return new Response("Not found", { status: 404 });
+  const download = request.nextUrl.searchParams.get("download") === "1";
   return new Response(bytes, {
     headers: {
       "Content-Type": "application/pdf",
-      "Content-Disposition": "inline",
+      "Content-Disposition": download ? 'attachment; filename="corporate-account-agreement.pdf"' : "inline",
       "Cache-Control": "private, no-store",
     },
   });

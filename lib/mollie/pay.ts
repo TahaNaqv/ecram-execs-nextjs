@@ -908,6 +908,8 @@ export async function paymentView(requestId: string, locale: "en" | "nl"): Promi
   let rest: PaymentView["rest"] = null;
   let paidLabel: string | null = null;
   const r = await booking(requestId);
+  // Corporate credit bookings are invoiced. The card checkout does not apply.
+  if (r?.invoiceTermsDays) return null;
   if (r) {
     const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
     const paid = await paidNet(requestId, mollieConfig()!.mode);

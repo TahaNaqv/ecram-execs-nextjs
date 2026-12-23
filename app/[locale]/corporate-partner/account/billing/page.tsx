@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
+import { companyBillingProfile } from "@/lib/corporate/portal-data";
 import { listConsolidatedInvoices } from "@/lib/corporate/portal-invoices";
 import { corporatePortalRole } from "@/lib/corporate/portal-session";
 import { getDict } from "@/lib/i18n/get-dictionary";
@@ -14,7 +15,7 @@ import { PortalPage } from "../../../_components/portal-shell";
 async function Billing() {
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing");
   if ((await corporatePortalRole()) === "authorised_booker") redirect(localizedPath("/corporate-partner/account", locale));
-  const [d, details, invoices] = await Promise.all([getDict(), billingDetails(contact.id), listConsolidatedInvoices()]);
+  const [d, details, invoices, profile] = await Promise.all([getDict(), billingDetails(contact.id), listConsolidatedInvoices(), companyBillingProfile()]);
   const t = d.portal.billing;
   const copy = d.corporatePartner;
   return (
@@ -27,6 +28,27 @@ async function Billing() {
         loginEmail={contact.email}
         copy={t}
       />
+      {profile ? (
+        <section className="flex w-full flex-col gap-3 text-left">
+          <h2 className="m-0 font-serif text-[24px] font-normal text-ink-950">{copy.companyDetailsHeading}</h2>
+          <dl className="m-0 grid gap-2 border border-ink-225 bg-white p-4 text-[14px] text-ink-800">
+            <div><dt className="text-ink-600">{copy.companyName}</dt><dd className="m-0 text-ink-950">{profile.companyName ?? "—"}</dd></div>
+            <div><dt className="text-ink-600">{copy.kvk}</dt><dd className="m-0 text-ink-950">{profile.kvkNumber ?? "—"}</dd></div>
+            <div><dt className="text-ink-600">{copy.vat}</dt><dd className="m-0 text-ink-950">{profile.vatNumber ?? "—"}</dd></div>
+            <div><dt className="text-ink-600">{copy.billingEmail}</dt><dd className="m-0 text-ink-950">{profile.billingEmail ?? "—"}</dd></div>
+            <div><dt className="text-ink-600">{copy.paymentTerms}</dt><dd className="m-0 text-ink-950">{profile.paymentTermsDays ? `${profile.paymentTermsDays}` : "—"}</dd></div>
+          </dl>
+          <h3 className="m-0 text-[15px] font-semibold text-ink-950">{copy.authorisedUsersHeading}</h3>
+          <ul className="m-0 grid list-none gap-2 p-0">
+            {profile.users.map((user) => (
+              <li key={user.id} className="border border-ink-225 bg-white p-3 text-[14px]">
+                <p className="m-0 font-medium text-ink-950">{user.name}</p>
+                <p className="m-0 text-ink-700">{user.email} · {user.role === "company_admin" ? copy.roleManager : copy.roleBooker} · {user.status}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <section className="flex w-full flex-col gap-3 text-left">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="m-0 font-serif text-[24px] font-normal text-ink-950">{copy.invoicesHeading}</h2>

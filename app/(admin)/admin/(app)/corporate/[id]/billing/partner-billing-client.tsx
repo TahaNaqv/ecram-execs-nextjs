@@ -28,7 +28,7 @@ export function PartnerBillingClient({
       <div className="flex items-center justify-between border-b border-zinc-200 pb-4">
         <div>
           <Link
-            href={`/admin/corporate/${partnerId}`}
+            href={`/admin/corporate?partner=${partnerId}`}
             className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500 hover:text-zinc-950 transition-colors mb-1.5"
           >
             <ArrowLeftIcon size={13} /> {copy.backToProfile}

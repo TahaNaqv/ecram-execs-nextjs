@@ -85,7 +85,7 @@ test("a partner is not asked to introduce the company from the bookings list", a
   await signedInPartner(page, context, "nointro");
   await page.goto("/en/corporate-partner/account");
   await expect(page.getByRole("heading", { name: p.introCtaTitle })).toHaveCount(0);
-  await expect(page.getByText(p.emptyOpen)).toBeVisible();
+  await expect(page.getByText(p.emptyNew)).toBeVisible();
 });
 
 test("a partner sees only their own bookings", async ({ page, context, browser }) => {
@@ -95,7 +95,7 @@ test("a partner sees only their own bookings", async ({ page, context, browser }
   await seedBooking({ contactId: mine.contactId, email: mine.email, status: "confirmed" });
 
   // Not in their list, and not reachable by its reference: it answers exactly like a booking that doesn't exist
-  await page.goto("/en/corporate-partner/account?tab=open");
+  await page.goto("/en/corporate-partner/account?tab=confirmed");
   await expect(page.getByText(stranger.reference)).toHaveCount(0);
   await page.goto(detail(stranger.reference));
   await expect(page.getByText(p.bookingNotFound)).toBeVisible();
@@ -123,8 +123,8 @@ test("a guest booking that shares the account email never appears, even if a con
   const guest = await seedBooking({ contactId: null, email: email.toUpperCase(), status: "confirmed", source: "website", destination: "Guest Only Lane" });
   const claimed = await seedBooking({ contactId, email, status: "completed", source: "website", destination: "Claimed By Email Lane" });
 
-  await page.goto("/en/corporate-partner/account?tab=open");
-  await expect(page.getByText(p.emptyOpen)).toBeVisible();
+  await page.goto("/en/corporate-partner/account?tab=confirmed");
+  await expect(page.getByText(p.emptyConfirmed)).toBeVisible();
   await expect(page.getByText(guest.reference)).toHaveCount(0);
   await expect(page.getByText("Guest Only Lane")).toHaveCount(0);
 
@@ -170,7 +170,7 @@ test("a login cannot send the partner to another site", async ({ page, context }
     await submit(page, t.loginCta);
     await expect(page).toHaveURL(/\/en\/corporate-partner\/account$/);
     await page.getByRole("button", { name: t.signOut }).click();
-    await expect(page).toHaveURL(/\/en\/corporate-partner$/);
+    await expect(page).toHaveURL(/\/en\/corporate-partner\/login$/);
   }
 });
 
@@ -463,7 +463,7 @@ test("the team can enter a phone booking for a partner, and it appears in their 
   await ownAddress(partnerContext);
   const partner = await partnerContext.newPage();
   await logIn(partner, email, PASSWORD);
-  await partner.goto("/en/corporate-partner/account?tab=open");
+  await partner.goto("/en/corporate-partner/account?tab=confirmed");
   await expect(partner.getByText("Eindhoven Airport → Amsterdam Zuid")).toBeVisible();
   await expect(partner.getByText(p.statuses.confirmed, { exact: true })).toBeVisible();
   await partnerContext.close();

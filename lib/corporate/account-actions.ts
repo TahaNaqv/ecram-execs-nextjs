@@ -488,5 +488,5 @@ export async function logout(formData: FormData) {
   } catch (err) {
     console.error("[corporate] revalidate failed", err);
   }
-  redirect(localizedPath("/corporate-partner", locale));
+  redirect(localizedPath("/corporate-partner/login", locale));
 }
