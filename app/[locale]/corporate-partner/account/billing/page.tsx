@@ -1,80 +1,97 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
 import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
 import { listConsolidatedInvoices } from "@/lib/corporate/portal-invoices";
-import { corporatePortalRole } from "@/lib/corporate/portal-session";
+import { corporatePaymentTerms, requireCompanyAdmin } from "@/lib/corporate/portal-session";
 import { getDict } from "@/lib/i18n/get-dictionary";
-import { localizedPath } from "@/lib/i18n/pathnames";
+import { interpolate } from "@/lib/i18n/interpolate";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
-import { BillingForm } from "../../../_components/portal-billing-form";
 import { PortalPage } from "../../../_components/portal-shell";
 
-/** Billing and invoices for the company admin. Authorised bookers are sent back to bookings. */
+const exportButton =
+  "inline-flex min-h-10 items-center justify-center border border-solid border-white/25 bg-transparent px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-white uppercase no-underline hover:bg-white/10";
+
+function euros(cents: number, locale: string) {
+  return new Intl.NumberFormat(locale === "nl" ? "nl-NL" : "en-GB", { style: "currency", currency: "EUR" }).format(cents / 100);
+}
+
+/** Invoices for the company admin. Authorised bookers receive 403. */
 async function Billing() {
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing");
-  if ((await corporatePortalRole()) !== "company_admin") redirect(localizedPath("/corporate-partner/account", locale));
-  const [d, details, invoices, profile] = await Promise.all([getDict(), billingDetails(contact.id), listConsolidatedInvoices(), companyBillingProfile()]);
-  const t = d.portal.billing;
+  const admin = await requireCompanyAdmin();
+  const [d, invoices, profile, details] = await Promise.all([getDict(), listConsolidatedInvoices(), companyBillingProfile(), billingDetails(contact.id)]);
   const copy = d.corporatePartner;
-  const termsLabel = profile?.paymentTermsDays === 3 ? copy.optDays3 : profile?.paymentTermsDays === 7 ? copy.optDays7 : "—";
-  const address = [profile?.billingStreet, profile?.billingPostcode, profile?.billingCity, profile?.billingCountry].filter(Boolean).join(", ");
+  const p = d.portal;
+  const terms = corporatePaymentTerms(profile?.paymentTermsDays ?? admin.paymentTermsDays);
+  const open = invoices.filter((invoice) => invoice.status === "Open");
+  const openTotal = open.reduce((sum, invoice) => sum + invoice.totalCents, 0);
+  const billingEmail = profile?.billingEmail || details?.invoiceEmail || "—";
+
   return (
-    <div className="mx-auto flex w-full max-w-[640px] flex-col items-center gap-6 text-center">
-      <p className="m-0 text-[15px] text-ink-700">{details?.complete ? t.intro : t.introMissing}</p>
-      <BillingForm
-        locale={locale}
-        initial={details ?? { street: "", postcode: "", city: "", country: "NL", vatNumber: "", invoiceEmail: "", complete: false }}
-        phone={contact.phone}
-        loginEmail={contact.email}
-        copy={t}
-      />
-      {profile ? (
-        <section className="flex w-full flex-col gap-3 text-left">
-          <h2 className="m-0 font-serif text-[24px] font-normal text-ink-950">{copy.companyDetailsHeading}</h2>
-          <dl className="m-0 grid gap-2 border border-ink-225 bg-white p-4 text-[14px] text-ink-800">
-            <div><dt className="text-ink-600">{copy.companyName}</dt><dd className="m-0 text-ink-950">{profile.companyName ?? "—"}</dd></div>
-            <div><dt className="text-ink-600">{copy.kvk}</dt><dd className="m-0 text-ink-950">{profile.kvkNumber ?? "—"}</dd></div>
-            <div><dt className="text-ink-600">{copy.vat}</dt><dd className="m-0 text-ink-950">{profile.vatNumber ?? "—"}</dd></div>
-            <div><dt className="text-ink-600">{copy.billingEmail}</dt><dd className="m-0 text-ink-950">{profile.billingEmail ?? "—"}</dd></div>
-            <div><dt className="text-ink-600">{copy.paymentTerms}</dt><dd className="m-0 text-ink-950">{termsLabel}</dd></div>
-            {address ? <div><dt className="text-ink-600">{t.heading}</dt><dd className="m-0 text-ink-950">{address}</dd></div> : null}
-          </dl>
-          <h3 className="m-0 text-[15px] font-semibold text-ink-950">{copy.authorisedUsersHeading}</h3>
-          <ul className="m-0 grid list-none gap-2 p-0">
-            {profile.users.map((user) => (
-              <li key={user.id} className="border border-ink-225 bg-white p-3 text-[14px]">
-                <p className="m-0 font-medium text-ink-950">{user.name}</p>
-                <p className="m-0 text-ink-700">{user.email} · {user.role === "company_admin" ? copy.roleManager : copy.roleBooker} · {user.status}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-      <section className="flex w-full flex-col gap-3 text-left">
+    <div className="flex w-full flex-col gap-6">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <article className="bg-[#0A1638] p-5 text-white">
+          <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.paymentTerms}</p>
+          <p className="mt-2 mb-0 font-serif text-[22px] leading-snug font-normal">{terms ? interpolate(p.paymentTermsNet, { days: terms }) : "—"}</p>
+        </article>
+        <article className="bg-[#0A1638] p-5 text-white">
+          <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.billingEmail}</p>
+          <p className="mt-2 mb-0 break-all font-serif text-[22px] leading-snug font-normal">{billingEmail}</p>
+        </article>
+        <article className="bg-[#0A1638] p-5 text-white">
+          <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{p.openInvoices}</p>
+          <p className="mt-2 mb-0 font-serif text-[22px] leading-snug font-normal">
+            {interpolate(p.openInvoicesValue, { count: open.length, amount: euros(openTotal, locale) })}
+          </p>
+        </article>
+      </div>
+
+      <section className="bg-[#0A1638] p-5 text-white md:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="m-0 font-serif text-[24px] font-normal text-ink-950">{copy.invoicesHeading}</h2>
-          <div className="flex gap-3 text-[13px]">
-            <a href="/api/corporate/invoices/export?format=csv" className="underline">{copy.invoiceExportCsv}</a>
-            <a href="/api/corporate/invoices/export?format=pdf" className="underline">{copy.invoiceExportPdf}</a>
+          <h2 className="m-0 font-serif text-[28px] font-normal text-white">{copy.invoicesHeading}</h2>
+          <div className="flex flex-wrap gap-3">
+            <a href="/api/corporate/invoices/export?format=csv" className={exportButton}>{copy.invoiceExportCsv}</a>
+            <a href="/api/corporate/invoices/export?format=pdf" className={exportButton}>{copy.invoiceExportPdf}</a>
           </div>
         </div>
-        {invoices.length === 0 ? <p className="m-0 text-[14px] text-ink-700">{copy.invoicesEmpty}</p> : null}
-        <ul className="m-0 grid list-none gap-3 p-0">
-          {invoices.map((invoice) => (
-            <li key={invoice.period} className="flex flex-wrap items-center justify-between gap-3 border border-ink-225 bg-white p-4 text-[14px]">
-              <div>
-                <p className="m-0 font-medium text-ink-950">{invoice.period}</p>
-                <p className="m-0 text-ink-700">{invoice.status} · {invoice.invoiceDate} · {invoice.dueDate ?? "—"}</p>
-              </div>
-              <div className="flex items-center gap-3">
-                <p className="m-0">€ {(invoice.totalCents / 100).toFixed(2)}</p>
-                <a href={`/api/corporate/invoices/${invoice.period}/pdf`} className="underline">{copy.invoiceDownload}</a>
-              </div>
-            </li>
-          ))}
-        </ul>
+        {invoices.length === 0 ? <p className="mt-4 mb-0 text-[14px] text-white/80">{copy.invoicesEmpty}</p> : null}
+        {invoices.length > 0 ? (
+          <div className="mt-5 overflow-x-auto">
+            <table className="w-full min-w-[720px] border-collapse text-left text-[14px] text-white">
+              <thead>
+                <tr className="border-b border-white/20 text-[11px] tracking-[0.16em] text-[#d4bc7d] uppercase">
+                  <th className="py-3 pr-4 font-semibold">{p.invoiceColPeriod}</th>
+                  <th className="py-3 pr-4 font-semibold">{p.invoiceColNumber}</th>
+                  <th className="py-3 pr-4 font-semibold">{p.invoiceColIssued}</th>
+                  <th className="py-3 pr-4 font-semibold">{p.invoiceColDue}</th>
+                  <th className="py-3 pr-4 font-semibold">{p.invoiceColTotal}</th>
+                  <th className="py-3 pr-4 font-semibold">{p.invoiceColStatus}</th>
+                  <th className="py-3 font-semibold"><span className="sr-only">{copy.invoiceDownload}</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {invoices.map((invoice) => (
+                  <tr key={invoice.period} className="border-b border-white/10">
+                    <td className="py-3 pr-4">{invoice.period}</td>
+                    <td className="py-3 pr-4">{invoice.invoiceNumber}</td>
+                    <td className="py-3 pr-4">{invoice.invoiceDate}</td>
+                    <td className="py-3 pr-4">{invoice.dueDate ?? "—"}</td>
+                    <td className="py-3 pr-4">{euros(invoice.totalCents, locale)}</td>
+                    <td className="py-3 pr-4">
+                      <span className={`inline-flex rounded-full px-3 py-1 text-[11px] font-semibold tracking-[0.12em] uppercase ${invoice.status === "Paid" ? "bg-white/15 text-white" : "bg-[#d4bc7d] text-[#0A1638]"}`}>
+                        {invoice.status === "Paid" ? p.invoiceStatusPaid : p.invoiceStatusOpen}
+                      </span>
+                    </td>
+                    <td className="py-3">
+                      <a href={`/api/corporate/invoices/${invoice.period}/pdf`} className={exportButton}>{copy.invoiceDownload}</a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
       </section>
     </div>
   );
@@ -83,7 +100,7 @@ async function Billing() {
 export default async function BillingPage() {
   const p = (await getDict()).portal;
   return (
-    <PortalPage route="/corporate-partner/account/billing" current="billing" heading={p.billing.heading} centered>
+    <PortalPage route="/corporate-partner/account/billing" current="billing" heading={p.invoicesPageHeading}>
       <Suspense fallback={<PanelSkeleton />}>
         <Billing />
       </Suspense>
@@ -93,5 +110,5 @@ export default async function BillingPage() {
 
 export async function generateMetadata() {
   const d = await getDict();
-  return corporateMetadata("/corporate-partner/account/billing", d.portal.billing.metaTitle, d.corporatePartner.metaDescription, false);
+  return corporateMetadata("/corporate-partner/account/billing", d.portal.invoicesMetaTitle, d.corporatePartner.metaDescription, false);
 }

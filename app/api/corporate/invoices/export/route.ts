@@ -21,7 +21,7 @@ export async function GET(request: Request) {
     });
   }
   const html = invoices.length === 0
-    ? invoiceHtml(companyName || "Corporate account", { period: "none", invoiceDate: "—", dueDate: null, status: "Open", totalCents: 0, lines: [] })
+    ? invoiceHtml(companyName || "Corporate account", { period: "none", invoiceDate: "—", invoiceNumber: "—", dueDate: null, status: "Open", totalCents: 0, lines: [] })
     : invoices.map((invoice) => invoiceHtml(companyName || "Corporate account", invoice)).join("<hr />");
   const pdf = await htmlToPdf(html);
   return new Response(pdf as BodyInit, {

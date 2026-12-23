@@ -8,6 +8,7 @@ import { requireCompanyAdmin } from "./portal-session";
 export type ConsolidatedInvoice = {
   period: string;
   invoiceDate: string;
+  invoiceNumber: string;
   dueDate: string | null;
   status: "Open" | "Paid";
   totalCents: number;
@@ -60,6 +61,7 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
       sentAt: schema.moneybirdInvoices.sentAt,
       paidAt: schema.moneybirdInvoices.paidAt,
       totalCents: schema.moneybirdInvoices.totalCents,
+      number: schema.moneybirdInvoices.number,
     })
     .from(schema.moneybirdInvoices)
     .where(and(inArray(schema.moneybirdInvoices.requestId, bookings.map((row) => row.id)), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)));
@@ -67,6 +69,7 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
   const byRequest = new Map(invoices.flatMap((row) => (row.requestId ? [[row.requestId, row] as const] : [])));
   const groups = new Map<string, ConsolidatedInvoice["lines"]>();
   const sent = new Map<string, string>();
+  const numbers = new Map<string, Set<string>>();
 
   for (const booking of bookings) {
     const invoice = byRequest.get(booking.id);
@@ -89,6 +92,11 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
       const current = sent.get(period);
       if (!current || day > current) sent.set(period, day);
     }
+    if (invoice?.number) {
+      const set = numbers.get(period) ?? new Set<string>();
+      set.add(invoice.number);
+      numbers.set(period, set);
+    }
   }
 
   const terms = paymentTermsDays;
@@ -96,9 +104,11 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([period, lines]) => {
       const invoiceDate = sent.get(period) ?? lastDay(period);
+      const issued = [...(numbers.get(period) ?? [])];
       return {
         period,
         invoiceDate,
+        invoiceNumber: issued.length === 1 ? issued[0] : `C-${period.replace("-", "")}`,
         dueDate: terms ? addDays(invoiceDate, terms) : null,
         status: lines.every((line) => line.paid) ? "Paid" : "Open",
         totalCents: lines.reduce((sum, line) => sum + line.amountCents, 0),

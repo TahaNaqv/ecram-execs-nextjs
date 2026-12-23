@@ -7,7 +7,7 @@ import { localizedPath, type AppRoute } from "@/lib/i18n/pathnames";
 import { ghostClass } from "./corporate-styles";
 import { CorporateShell } from "./corporate-shell";
 
-export type PortalSection = "bookings" | "new" | "billing";
+export type PortalSection = "bookings" | "new" | "billing" | "profile";
 
 /**
  * The frame of every page behind the partner's sign-in: the Corporate Partner shell plus the portal's own navigation.
@@ -19,7 +19,12 @@ async function PortalNav({ current }: { current: PortalSection }) {
   const items: [PortalSection, string, string][] = [
     ["bookings", p.navBookings, localizedPath("/corporate-partner/account", locale)],
     ["new", p.navNew, localizedPath("/corporate-partner/account/new-booking", locale)],
-    ...(role === "company_admin" ? [["billing", p.navBilling, localizedPath("/corporate-partner/account/billing", locale)] as [PortalSection, string, string]] : []),
+    ...(role === "company_admin"
+      ? ([
+          ["billing", p.navBilling, localizedPath("/corporate-partner/account/billing", locale)],
+          ["profile", p.navProfile, localizedPath("/corporate-partner/account/profile", locale)],
+        ] as [PortalSection, string, string][])
+      : []),
   ];
   return (
     <nav aria-label={p.navLabel} className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-white/20">

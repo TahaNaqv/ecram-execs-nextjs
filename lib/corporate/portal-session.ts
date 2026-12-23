@@ -11,6 +11,12 @@ import { currentLocale } from "@/lib/i18n/get-dictionary";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { getCorporateContact } from "./access";
 
+/** Company payment windows are 3 or 7 days. Coerce driver values so a numeric string still counts. */
+export function corporatePaymentTerms(value: unknown): 3 | 7 | null {
+  const days = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return days === 3 || days === 7 ? days : null;
+}
+
 export const CORPORATE_PORTAL_COOKIE = "ee_corporate_session";
 const SESSION_DAYS = 7;
 export const hashInviteToken = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -90,7 +96,7 @@ export const getCorporatePortalUser = cache(async (): Promise<CorporatePortalUse
     .where(and(eq(schema.corporateUserSessions.id, hashInviteToken(token)), gt(schema.corporateUserSessions.expiresAt, sql`now()`)))
     .limit(1);
   if (!row || !row.active || row.status !== "active" || row.archivedAt || (row.lockedUntil && row.lockedUntil > new Date()) || (row.contactLockedUntil && row.contactLockedUntil > new Date())) return null;
-  const terms = row.paymentTermsDays === 3 || row.paymentTermsDays === 7 ? row.paymentTermsDays : null;
+  const terms = corporatePaymentTerms(row.paymentTermsDays);
   return {
     id: row.id,
     corporateAccountId: row.corporateAccountId,
@@ -169,7 +175,7 @@ export async function corporateApiAccount(): Promise<{ account: CorporateApiAcco
   }
   const contact = await getCorporateContact();
   if (!contact || contact.id !== account.accountId) return { status: 401 };
-  const terms = contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : null;
+  const terms = corporatePaymentTerms(contact.paymentTermsDays);
   return { account: { accountId: contact.id, role: account.role, companyName: contact.companyName, paymentTermsDays: terms } };
 }
 
@@ -181,6 +187,6 @@ export async function requireCompanyAdmin(): Promise<{ id: string; companyName: 
   if (user) return { id: user.corporateAccountId, companyName: user.companyName, paymentTermsDays: user.paymentTermsDays };
   const contact = await getCorporateContact();
   if (!contact) redirect(await loginPath());
-  const terms = contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : null;
+  const terms = corporatePaymentTerms(contact.paymentTermsDays);
   return { id: contact.id, companyName: contact.companyName, paymentTermsDays: terms };
 }

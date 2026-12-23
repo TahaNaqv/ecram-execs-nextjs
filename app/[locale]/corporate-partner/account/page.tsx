@@ -34,7 +34,7 @@ async function Bookings({ searchParams }: Pick<PageProps<"/[locale]/corporate-pa
       {role !== "authorised_booker" && billing && !billing.complete && (
         <p className="m-0 border border-solid border-ink-225 bg-white p-4 text-[14px] text-ink-800">
           {p.billing.missingNotice}{" "}
-          <Link href={localizedPath("/corporate-partner/account/billing", locale)} className="text-ink-950 underline underline-offset-4">
+          <Link href={localizedPath("/corporate-partner/account/profile", locale)} className="text-ink-950 underline underline-offset-4">
             {p.billing.missingLink}
           </Link>
         </p>

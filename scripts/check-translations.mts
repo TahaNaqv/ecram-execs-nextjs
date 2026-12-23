@@ -28,6 +28,9 @@ const ALLOW_IDENTICAL = new Set([
   "admin.moneybird.billingPostcode",
   "admin.moneybird.states.open",
   "portal.invoiceStates.open",
+  "portal.invoiceStatusOpen",
+  "portal.invoiceColStatus",
+  "portal.openInvoicesValue",
   "portal.billing.postcode",
   // Mollie: "Open" is Dutch too, and "test" is Mollie's own word for its test mode
   "admin.payments.states.open",

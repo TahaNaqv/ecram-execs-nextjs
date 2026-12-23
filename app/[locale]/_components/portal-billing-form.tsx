@@ -18,7 +18,24 @@ const inputClass =
   "w-full box-border border border-solid border-ink-225 bg-white p-3 text-[15px] tracking-normal text-ink-950 placeholder:text-[#7d93c4] normal-case aria-invalid:border-error";
 
 /** The partner's billing details. Saving them lets the bookings that were waiting on them be invoiced. */
-export function BillingForm({ locale, initial, phone, loginEmail, copy: t }: { locale: Locale; initial: BillingDetails; phone: string | null; loginEmail: string; copy: Copy }) {
+export function BillingForm({
+  locale,
+  initial,
+  phone,
+  loginEmail,
+  copy: t,
+  addressOnly = false,
+  saveLabel,
+}: {
+  locale: Locale;
+  initial: BillingDetails;
+  phone: string | null;
+  loginEmail: string;
+  copy: Copy;
+  /** Company profile keeps VAT and the invoice email read-only, and still posts them so a save does not clear them. */
+  addressOnly?: boolean;
+  saveLabel?: string;
+}) {
   const [state, action, pending] = useActionState<BillingState, FormData>(savePartnerBilling, { status: "idle" });
   const err = state.status === "error" ? state.fieldErrors : {};
   const value = (key: Field) => (state.status === "error" && key in state.values ? state.values[key] : initial[key]);
@@ -75,13 +92,22 @@ export function BillingForm({ locale, initial, phone, loginEmail, copy: t }: { l
           </span>
         )}
       </label>
-      {input("vatNumber", t.vatNumber, { maxLength: 30, placeholder: "NL123456789B01" })}
-      {input("invoiceEmail", t.invoiceEmail, { type: "email", autoComplete: "email", maxLength: 254, placeholder: loginEmail })}
-      <p className="m-0 text-[13px] text-ink-600">{interpolate(t.invoiceEmailNote, { email: loginEmail })}</p>
+      {addressOnly ? (
+        <>
+          <input type="hidden" name="vatNumber" value={initial.vatNumber} />
+          <input type="hidden" name="invoiceEmail" value={initial.invoiceEmail} />
+        </>
+      ) : (
+        <>
+          {input("vatNumber", t.vatNumber, { maxLength: 30, placeholder: "NL123456789B01" })}
+          {input("invoiceEmail", t.invoiceEmail, { type: "email", autoComplete: "email", maxLength: 254, placeholder: loginEmail })}
+          <p className="m-0 text-[13px] text-ink-600">{interpolate(t.invoiceEmailNote, { email: loginEmail })}</p>
+        </>
+      )}
       <input type="hidden" name="locale" value={locale} />
-      <div className="mt-6 flex w-full justify-center">
-        <button type="submit" disabled={pending} className={`${submitClass} mx-auto block`}>
-          {pending ? t.saving : t.save}
+      <div className="mt-2 flex w-full justify-start">
+        <button type="submit" disabled={pending} className={`${submitClass} block`}>
+          {pending ? t.saving : (saveLabel ?? t.save)}
         </button>
       </div>
       <Status error={state.status === "error" || state.status === "locked"}>

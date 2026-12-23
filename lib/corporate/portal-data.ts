@@ -7,7 +7,7 @@ import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { getCorporateContact } from "./access";
 import { partnerOwns } from "./bookings";
-import { corporatePortalAccount, getCorporatePortalUser } from "./portal-session";
+import { corporatePaymentTerms, corporatePortalAccount, getCorporatePortalUser } from "./portal-session";
 
 const q = schema.quoteRequests;
 
@@ -220,7 +220,7 @@ export async function companyBillingProfile() {
     .from(schema.corporateUsers)
     .where(eq(schema.corporateUsers.corporateAccountId, accountId))
     .orderBy(asc(schema.corporateUsers.name));
-  const terms = user?.paymentTermsDays ?? (contact?.paymentTermsDays === 3 || contact?.paymentTermsDays === 7 ? contact.paymentTermsDays : null);
+  const terms = corporatePaymentTerms(user?.paymentTermsDays ?? contact?.paymentTermsDays);
   return {
     companyName: user?.companyName ?? contact?.companyName ?? null,
     kvkNumber: user?.kvkNumber ?? contact?.kvkNumber ?? null,
