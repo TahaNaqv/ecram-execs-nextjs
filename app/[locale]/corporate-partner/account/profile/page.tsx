@@ -72,7 +72,7 @@ async function Profile() {
                 </span>
               </div>
               <p className="mt-3 mb-0">
-                <span className="inline-flex rounded-full bg-[#0A1638] px-2.5 py-1 text-[11px] font-semibold tracking-[0.08em] text-white uppercase">
+                <span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-semibold tracking-[0.08em] uppercase ${user.role === "company_admin" ? "border-amber-300/30 bg-amber-400/15 text-amber-200" : "border-[#ffffff]/20 bg-[#ffffff]/10 text-slate-200"}`}>
                   {user.role === "company_admin" ? copy.roleManager : copy.roleBooker}
                 </span>
               </p>
