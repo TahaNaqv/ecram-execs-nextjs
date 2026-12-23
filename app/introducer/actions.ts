@@ -6,6 +6,8 @@ import { db, schema } from "@/lib/db";
 import { hashPassword, verifyPassword, DUMMY_HASH } from "@/lib/auth/password";
 import { createIntroducerSession, destroyIntroducerSession, hashInviteToken, requireIntroducer } from "@/lib/introducers/session";
 import { approveIntroducerInvoice, reportIntroducerDiscrepancy } from "@/lib/introducers/invoices";
+import { localizedPath } from "@/lib/i18n/pathnames";
+import { introducerLoginPath, localeFromForm } from "@/lib/introducers/login-path";
 import { passwordMeetsRules } from "@/lib/validation/partner-fields";
 
 const LOGIN_LOCK = { max: 8, minutes: 15 };
@@ -28,7 +30,7 @@ export async function loginIntroducer(formData: FormData) {
         })
         .where(eq(schema.introducers.id, person.id));
     }
-    redirect("/introducer/login?error=1");
+    redirect(`${localizedPath("/introducer/login", localeFromForm(formData))}?error=1`);
   }
   await db.update(schema.introducers).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date() }).where(eq(schema.introducers.id, person.id));
   await createIntroducerSession(person.id);
@@ -37,20 +39,21 @@ export async function loginIntroducer(formData: FormData) {
 
 export async function logoutIntroducer() {
   await destroyIntroducerSession();
-  redirect("/introducer/login");
+  redirect(await introducerLoginPath());
 }
 
 export async function setupIntroducerPassword(formData: FormData) {
   const token = String(formData.get("token") ?? "");
   const password = String(formData.get("password") ?? "");
   const confirm = String(formData.get("confirm") ?? "");
-  if (!passwordMeetsRules(password) || password !== confirm) redirect(`/introducer/setup-password?token=${encodeURIComponent(token)}&error=1`);
+  const locale = localeFromForm(formData);
+  if (!passwordMeetsRules(password) || password !== confirm) redirect(`${localizedPath("/introducer/setup-password", locale)}?token=${encodeURIComponent(token)}&error=1`);
   const [person] = await db
     .select()
     .from(schema.introducers)
     .where(and(eq(schema.introducers.inviteToken, hashInviteToken(token)), gt(schema.introducers.inviteTokenExpiresAt, new Date())))
     .limit(1);
-  if (!person || person.status !== "active") redirect("/introducer/setup-password?error=expired");
+  if (!person || person.status !== "active") redirect(`${localizedPath("/introducer/setup-password", locale)}?error=expired`);
   await db
     .update(schema.introducers)
     .set({ passwordHash: await hashPassword(password), passwordSetAt: new Date(), inviteToken: null, inviteTokenExpiresAt: null, failedLogins: 0, lockedUntil: null })

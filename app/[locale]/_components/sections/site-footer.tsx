@@ -29,7 +29,7 @@ export async function SiteFooter({ newsletter = true }: { newsletter?: boolean }
               {d.footer.blurb}
             </p>
           </div>
-          <div className="grid grid-cols-2 items-start gap-x-6 gap-y-6 md:grid-cols-3 md:gap-x-8">
+          <div className="grid grid-cols-2 items-start gap-x-6 gap-y-6 md:grid-cols-2 lg:grid-cols-4 md:gap-x-8">
             <nav className="gap-[10px] flex flex-col items-start text-[14px]" aria-label={d.footer.servicesLabel}>
               <span className="text-ink-450 text-[11px] tracking-[0.24em]">
                 {d.footer.servicesLabel}
@@ -72,7 +72,18 @@ export async function SiteFooter({ newsletter = true }: { newsletter?: boolean }
               </Link>
               
             </nav>
-            <div className="col-span-2 flex flex-col items-start gap-[10px] text-[14px] text-ink-250 md:col-span-1">
+            <nav className="gap-[10px] flex flex-col items-start text-[14px]" aria-label={d.footer.partnerPortalsLabel}>
+              <span className="text-ink-450 text-[11px] tracking-[0.24em]">
+                {d.footer.partnerPortalsLabel}
+              </span>
+              <Link className="navlink no-underline" href={localizedPath("/corporate-partner/login", locale)}>
+                {d.footer.corporatePartnerLogin}
+              </Link>
+              <Link className="navlink no-underline" href={localizedPath("/introducer/login", locale)}>
+                {d.footer.introducerPortalLogin}
+              </Link>
+            </nav>
+            <div className="col-span-2 flex flex-col items-start gap-[10px] text-[14px] text-ink-250 md:col-span-2 lg:col-span-1">
               <span className="text-ink-450 text-[11px] tracking-[0.24em]">
                 {d.footer.contactLabel}
               </span>

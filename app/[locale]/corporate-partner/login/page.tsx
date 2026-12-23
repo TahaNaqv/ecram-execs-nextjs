@@ -22,6 +22,9 @@ async function Form({ searchParams }: Pick<PageProps<"/[locale]/corporate-partne
         signupHref={localizedPath("/corporate-partner/signup", locale)}
         next={typeof next === "string" ? next : undefined}
       />
+      <Link href={localizedPath("/introducer/login", locale)} className="text-center text-[13px] text-ink-700 underline underline-offset-4">
+        {d.corporatePartner.introducerSwitch}
+      </Link>
     </div>
   );
 }

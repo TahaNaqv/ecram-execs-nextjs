@@ -334,7 +334,10 @@
     "fleet": "Fleet",
     "destinations": "Destinations",
     "corporate": "Corporate",
-    "concierge": "Concierge"
+    "concierge": "Concierge",
+    "partnerLogin": "Partner Login",
+    "corporatePortal": "Corporate Partner Portal",
+    "introducerPortal": "Introducer Portal"
   },
   "hero": {
     "imageAlt": "Ecram Execs chauffeur waiting beside an electric Mercedes VLE as an executive leaves a private jet at dusk",
@@ -637,6 +640,9 @@
     "servicesLabel": "SERVICES",
     "companyLabel": "COMPANY",
     "contactLabel": "CONTACT",
+    "partnerPortalsLabel": "PARTNER PORTALS",
+    "corporatePartnerLogin": "Corporate Partner Login",
+    "introducerPortalLogin": "Introducer Portal Login",
     "linkBusiness": "Business Travel",
     "linkProtection": "Close Protection",
     "linkCorporate": "Corporate Accounts",
@@ -2764,6 +2770,7 @@
     "loginMetaTitle": "Log In — Corporate Partner — Ecram Execs",
     "loginHeading": "Log In",
     "loginIntro": "Enter the email address and password of your corporate partner account.",
+    "introducerSwitch": "Are you an Introducer? Sign in to the Introducer Portal →",
     "labelPassword": "Password",
     "loginCta": "Log In",
     "loggingIn": "Logging in…",
@@ -3491,5 +3498,21 @@
     "cpAccepted": "Thank you: it is charged with the balance.",
     "cpAcceptFailed": "That did not work. Please reload the page and try again, or reply to us below.",
     "viewMollieReceipt": "View payment receipt"
+  },
+  "introducerPortal": {
+    "metaTitle": "Introducer Portal — Ecram Execs",
+    "loginHeading": "Introducer Portal",
+    "loginIntro": "Sign in to review commission and self-billing invoices.",
+    "email": "Email",
+    "password": "Password",
+    "signIn": "Sign in",
+    "loginError": "Those sign-in details were not accepted.",
+    "corporateSwitch": "Are you a Corporate Partner? Sign in to the Corporate Portal →",
+    "setupHeading": "Choose your password",
+    "setupIntro": "Use at least 12 characters, with uppercase, lowercase, a number, and a symbol. Ecram Execs never sees this password.",
+    "confirmPassword": "Confirm password",
+    "savePassword": "Save password",
+    "setupExpired": "This setup link has expired. Ask Ecram Execs to send a new one.",
+    "setupInvalid": "Enter the same password twice, and meet the password rules."
   }
 }

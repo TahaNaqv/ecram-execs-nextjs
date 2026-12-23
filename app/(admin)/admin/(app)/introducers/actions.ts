@@ -6,6 +6,8 @@ import { refreshClientRouter } from "@/lib/admin/refresh-client";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { TEMPLATE_DEFAULTS, templateOverride } from "@/lib/admin/templates";
 import { requireArea } from "@/lib/auth/session";
+import { LANDING_LOCALE } from "@/lib/i18n/config";
+import { localizedPath } from "@/lib/i18n/pathnames";
 import { db, schema } from "@/lib/db";
 import { formatCurrency } from "@/lib/pricing/rates";
 import { commissionFor, isMonth, monthLabel, shiftMonth } from "@/lib/admin/introducers";
@@ -294,7 +296,7 @@ export async function sendAccountSetupLink(formData: FormData): Promise<{ ok: tr
   const sent = await sendIntroducerInvite({
     to: person.email,
     name: person.legalName || person.name,
-    link: `${site}/introducer/setup-password?token=${encodeURIComponent(token)}`,
+    link: `${site}${localizedPath("/introducer/setup-password", LANDING_LOCALE)}?token=${encodeURIComponent(token)}`,
   });
   if (!sent) return { error: "The setup email could not be sent." };
   refreshBoard();

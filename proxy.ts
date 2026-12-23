@@ -51,13 +51,22 @@ export function proxy(request: NextRequest) {
     return rememberLocale(NextResponse.redirect(url), request, locale);
   }
 
-  // Introducer portal: never locale-prefixed. The setup link and login stay public; every other page re-checks the session.
+  // Introducer sign-in and setup live under the public locale prefix. Older unprefixed links redirect there.
+  if (pathname === "/introducer/login" || pathname === "/introducer/setup-password") {
+    const locale = detectLocale(request);
+    const route = pathname === "/introducer/setup-password" ? "/introducer/setup-password" : "/introducer/login";
+    const url = new URL(localizedPath(route, locale), request.url);
+    url.search = request.nextUrl.search;
+    return rememberLocale(NextResponse.redirect(url), request, locale);
+  }
+
+  // Introducer portal: never locale-prefixed. Every page re-checks the session.
   if (pathname === "/introducer" || pathname.startsWith("/introducer/")) {
-    if (pathname === "/introducer/login" || pathname === "/introducer/setup-password") return;
     if (!request.cookies.has("ee_introducer_session")) {
-      const url = new URL("/introducer/login", request.url);
+      const locale = detectLocale(request);
+      const url = new URL(localizedPath("/introducer/login", locale), request.url);
       url.searchParams.set("next", pathname);
-      return NextResponse.redirect(url);
+      return rememberLocale(NextResponse.redirect(url), request, locale);
     }
     return NextResponse.next();
   }

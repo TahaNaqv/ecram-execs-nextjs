@@ -1031,7 +1031,7 @@ body:has(dialog[open]) {
   }
 }
 
-/* ---------- Mobile menu (≤1279px) ---------- */
+/* ---------- Mobile menu (below 1280px) ---------- */
 .nav-toggle {
   position: absolute;
   width: 1px;
@@ -1040,8 +1040,57 @@ body:has(dialog[open]) {
   pointer-events: none;
 }
 
+.partner-login {
+  position: relative;
+}
+
+.partner-login summary {
+  list-style: none;
+}
+
+.partner-login summary::-webkit-details-marker,
+.partner-login summary::marker {
+  display: none;
+  content: none;
+}
+
+.partner-login-menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 50;
+  display: flex;
+  min-width: 220px;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--color-ink-850);
+  background: var(--color-ink-950);
+  padding: 8px;
+}
+
+.partner-login-menu a {
+  padding: 10px 12px;
+  color: var(--color-ink-150);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+}
+
+.partner-login-menu a:hover {
+  color: #fff;
+}
+
+.partner-login-drawer {
+  display: none;
+}
+
 .nav-burger {
   display: none;
+}
+
+/* Below the desktop bar, the action group dissolves so Partner Login and the reservation button keep their existing mobile order. */
+.nav-end {
+  display: contents;
 }
 
 .nav-toggle:focus-visible ~ .nav-burger {
@@ -1053,9 +1102,39 @@ body:has(dialog[open]) {
   .nav-toggle {
     display: none;
   }
+
+  .site-header-bar {
+    flex-wrap: nowrap;
+    gap: 12px;
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+
+  .nav-end {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .primary-nav {
+    flex-wrap: nowrap;
+  }
 }
 
-@media (max-width: 1279px) {
+@media (min-width: 1800px) {
+  .site-header-bar {
+    gap: 24px;
+    padding-left: 32px;
+    padding-right: 32px;
+  }
+
+  .nav-end {
+    gap: 24px;
+  }
+}
+
+@media (max-width: 1279.98px) {
   .nav-burger {
     display: flex;
     flex-direction: column;
@@ -1140,7 +1219,12 @@ body:has(dialog[open]) {
     background-image: none;
   }
 
-  .nav-toggle:checked ~ .nav-actions {
+  .nav-toggle:checked ~ .primary-nav .partner-login-drawer {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .nav-toggle:checked ~ .nav-end .nav-actions {
     display: flex !important;
     flex-direction: column-reverse;
     align-items: stretch !important;

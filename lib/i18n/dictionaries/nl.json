@@ -334,7 +334,10 @@
     "fleet": "Vloot",
     "destinations": "Bestemmingen",
     "corporate": "Zakelijk",
-    "concierge": "Concierge"
+    "concierge": "Concierge",
+    "partnerLogin": "Partnerlogin",
+    "corporatePortal": "Zakelijk partnerportaal",
+    "introducerPortal": "Introductieportaal"
   },
   "hero": {
     "imageAlt": "Een chauffeur van Ecram Execs wacht bij een elektrische Mercedes VLE terwijl een executive bij schemer een privéjet verlaat",
@@ -641,6 +644,9 @@
     "servicesLabel": "DIENSTEN",
     "companyLabel": "BEDRIJF",
     "contactLabel": "CONTACT",
+    "partnerPortalsLabel": "PARTNERPORTALEN",
+    "corporatePartnerLogin": "Inloggen zakelijke partner",
+    "introducerPortalLogin": "Inloggen introducerportaal",
     "linkBusiness": "Zakelijk vervoer",
     "linkProtection": "Persoonsbeveiliging",
     "linkCorporate": "Zakelijke accounts",
@@ -2769,6 +2775,7 @@
     "loginMetaTitle": "Inloggen — Zakelijke partner — Ecram Execs",
     "loginHeading": "Inloggen",
     "loginIntro": "Voer het e-mailadres en wachtwoord van uw account voor zakelijke partners in.",
+    "introducerSwitch": "Bent u een introducer? Log in op het introducerportaal →",
     "labelPassword": "Wachtwoord",
     "loginCta": "Inloggen",
     "loggingIn": "Inloggen…",
@@ -3496,5 +3503,21 @@
     "cpAccepted": "Dank u: het wordt met het restbedrag betaald.",
     "cpAcceptFailed": "Dat lukte niet. Herlaad de pagina en probeer het opnieuw, of stuur ons hieronder een bericht.",
     "viewMollieReceipt": "Betalingsbewijs bekijken"
+  },
+  "introducerPortal": {
+    "metaTitle": "Introductieportaal — Ecram Execs",
+    "loginHeading": "Introductieportaal",
+    "loginIntro": "Log in om commissie en self-billingfacturen te bekijken.",
+    "email": "E-mail",
+    "password": "Wachtwoord",
+    "signIn": "Inloggen",
+    "loginError": "Deze inloggegevens zijn niet geaccepteerd.",
+    "corporateSwitch": "Bent u een zakelijke partner? Log in op het zakelijke portaal →",
+    "setupHeading": "Kies uw wachtwoord",
+    "setupIntro": "Gebruik minstens 12 tekens, met een hoofdletter, een kleine letter, een cijfer en een symbool. Ecram Execs ziet dit wachtwoord nooit.",
+    "confirmPassword": "Bevestig wachtwoord",
+    "savePassword": "Wachtwoord opslaan",
+    "setupExpired": "Deze instellink is verlopen. Vraag Ecram Execs om een nieuwe.",
+    "setupInvalid": "Voer tweemaal hetzelfde wachtwoord in en voldoe aan de wachtwoordregels."
   }
 }

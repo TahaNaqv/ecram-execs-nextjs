@@ -62,7 +62,10 @@ export const getIntroducer = cache(async (): Promise<IntroducerSession | null> =
 
 export async function requireIntroducer(): Promise<IntroducerSession> {
   const introducer = await getIntroducer();
-  if (!introducer) redirect("/introducer/login");
+  if (!introducer) {
+    const { introducerLoginPath } = await import("./login-path");
+    redirect(await introducerLoginPath());
+  }
   return introducer;
 }
 

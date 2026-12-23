@@ -21,6 +21,8 @@ const SETTINGS: Record<AppRoute, Pick<MetadataRoute.Sitemap[number], "changeFreq
   "/privacy": { changeFrequency: "yearly", priority: 0.2 },
   "/terms": { changeFrequency: "yearly", priority: 0.2 },
   "/newsletter-confirmed": null,
+  "/introducer/login": null,
+  "/introducer/setup-password": null,
   "/book": { changeFrequency: "monthly", priority: 0.6 },
   "/booking": null,
 };
