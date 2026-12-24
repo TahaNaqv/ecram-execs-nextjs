@@ -8,8 +8,8 @@ import { saveCorporateAgreement } from "@/lib/corporate/files";
 import { sendCorporateSetupLink } from "@/lib/corporate/invite";
 import { db, schema } from "@/lib/db";
 import { CORPORATE_USER_ROLES, type CorporateUserRole } from "@/lib/db/schema";
-import { emailTaken } from "@/lib/partners/email-unique";
-import { billingEmailSchema, corporateUserSchema, corporateVatSchema, dutchKvkSchema, fieldIssues, firstIssue, paymentTermsSchema, pdfBytesIssue, pdfUploadIssue } from "@/lib/validation/partner-fields";
+import { corporateUserOnAccount } from "@/lib/partners/email-unique";
+import { billingEmailSchema, corporateUserSchema, corporateVatSchema, dutchKvkSchema, fieldIssues, firstIssue, paymentTermsDaysFrom, paymentTermsSchema, pdfBytesIssue, pdfUploadIssue } from "@/lib/validation/partner-fields";
 
 async function audit(contactId: string, adminId: string, field: string, before: string | null, after: string | null) {
   if (before === after) return;
@@ -49,11 +49,11 @@ export async function savePartnerOps(formData: FormData) {
   const preferredRaw = String(formData.get("preferredContact") ?? "");
   const preferred = preferredRaw === "email" || preferredRaw === "phone" || preferredRaw === "whatsapp" ? preferredRaw : null;
   const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
-  if (formData.has("paymentTermsDays") && termsRaw !== "3" && termsRaw !== "7") {
-    return { error: "Payment terms must be 3 or 7 days.", fields: { paymentTermsDays: "Payment terms must be 3 or 7 days." } };
+  const terms = formData.has("paymentTermsDays") ? paymentTermsDaysFrom(termsRaw) : null;
+  if (formData.has("paymentTermsDays") && terms == null) {
+    return { error: "Payment terms must be Immediate, 3 days, or 7 days.", fields: { paymentTermsDays: "Payment terms must be Immediate, 3 days, or 7 days." } };
   }
-  const terms = termsRaw === "3" || termsRaw === "7" ? Number(termsRaw) : null;
-  if (terms != null && !paymentTermsSchema.safeParse(terms).success) return { error: "Payment terms must be 3 or 7 days." };
+  if (terms != null && !paymentTermsSchema.safeParse(terms).success) return { error: "Payment terms must be Immediate, 3 days, or 7 days." };
   if (formData.has("preferredContact")) {
     await db.update(schema.corporateContacts).set({ preferredContact: preferred, paymentTermsDays: terms }).where(eq(schema.corporateContacts.id, id));
     await audit(id, admin.id, "preferredContact", current.preferredContact, preferred);
@@ -171,20 +171,31 @@ export async function addAuthorisedUser(formData: FormData) {
   });
   if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
   if (!parsed.data.phone) return { error: "Enter the phone number.", fields: { phone: "Enter the phone number." } };
-  if (await emailTaken(parsed.data.email)) return { error: "This email is already used by another login.", fields: { email: "This email is already used by another login." } };
-  const [user] = await db
-    .insert(schema.corporateUsers)
-    .values({
-      corporateAccountId: contactId,
-      name: parsed.data.fullName,
-      email: parsed.data.email,
-      phone: parsed.data.phone,
-      position: String(formData.get("position") ?? "").trim() || null,
-      role: "authorised_booker",
-      status: "invited",
-      active: true,
-    })
-    .returning({ id: schema.corporateUsers.id });
+  const alreadyAdded = "This email is already added to this corporate account";
+  if (await corporateUserOnAccount(contactId, parsed.data.email)) return { error: alreadyAdded, fields: { email: alreadyAdded } };
+  let user: { id: string } | undefined;
+  try {
+    [user] = await db
+      .insert(schema.corporateUsers)
+      .values({
+        corporateAccountId: contactId,
+        name: parsed.data.fullName,
+        email: parsed.data.email.trim().toLowerCase(),
+        phone: parsed.data.phone,
+        position: String(formData.get("position") ?? "").trim() || null,
+        role: "authorised_booker",
+        status: "invited",
+        active: true,
+      })
+      .returning({ id: schema.corporateUsers.id });
+  } catch (error) {
+    const top = error as { code?: string; message?: string; cause?: { code?: string; message?: string; constraint_name?: string } };
+    const detail = `${top.cause?.constraint_name ?? ""} ${top.cause?.message ?? ""} ${top.message ?? ""}`.toLowerCase();
+    if (top.code === "23505" || top.cause?.code === "23505" || detail.includes("corporate_users_account_email_key") || detail.includes("duplicate key")) {
+      return { error: alreadyAdded, fields: { email: alreadyAdded } };
+    }
+    throw error;
+  }
   await audit(contactId, admin.id, "authorisedUser", null, parsed.data.email);
   const invite = user ? await sendCorporateSetupLink(user.id) : { error: "The user was saved, but the setup link could not be sent." };
   saved(contactId);
@@ -240,8 +251,9 @@ export async function updateAuthorisedUser(formData: FormData) {
     role: roleOf(formData.get("role")),
   });
   if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
-  if (await emailTaken(parsed.data.email, { corporateUserId: id })) {
-    return { error: "This email is already used by another login.", fields: { email: "This email is already used by another login." } };
+  const alreadyAdded = "This email is already added to this corporate account";
+  if (await corporateUserOnAccount(current.corporateAccountId, parsed.data.email, id)) {
+    return { error: alreadyAdded, fields: { email: alreadyAdded } };
   }
   if (current.role === "company_admin" && parsed.data.role !== "company_admin" && current.active && current.status !== "suspended") {
     const admins = await activeManagers(current.corporateAccountId);
@@ -249,7 +261,7 @@ export async function updateAuthorisedUser(formData: FormData) {
   }
   await db
     .update(schema.corporateUsers)
-    .set({ name: parsed.data.fullName, email: parsed.data.email, phone: parsed.data.phone, role: parsed.data.role })
+    .set({ name: parsed.data.fullName, email: parsed.data.email.trim().toLowerCase(), phone: parsed.data.phone, role: parsed.data.role })
     .where(eq(schema.corporateUsers.id, id));
   await audit(current.corporateAccountId, admin.id, "authorisedUser", current.email, parsed.data.email);
   saved(current.corporateAccountId);
@@ -336,11 +348,8 @@ export async function sendPartnerSetupLink(formData: FormData) {
       corporateAccountId: schema.corporateUsers.corporateAccountId,
     })
     .from(schema.corporateUsers)
-    .where(sql`lower(${schema.corporateUsers.email}) = ${email}`)
+    .where(and(eq(schema.corporateUsers.corporateAccountId, contactId), sql`lower(${schema.corporateUsers.email}) = ${email}`))
     .limit(1);
-  if (existing && existing.corporateAccountId !== contactId) {
-    return { error: "This email is already used by another login." };
-  }
 
   let managerId = existing?.id;
   if (existing) {
@@ -349,7 +358,6 @@ export async function sendPartnerSetupLink(formData: FormData) {
       .set({ name: contact.name, phone: contact.phone, role: "company_admin" })
       .where(and(eq(schema.corporateUsers.id, existing.id), eq(schema.corporateUsers.corporateAccountId, contactId)));
   } else {
-    if (await emailTaken(email)) return { error: "This email is already used by another login." };
     const [created] = await db
       .insert(schema.corporateUsers)
       .values({

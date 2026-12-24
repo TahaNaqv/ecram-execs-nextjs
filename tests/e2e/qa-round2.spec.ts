@@ -169,8 +169,8 @@ test("W6, W7: the login button is as wide as the fields, and the forgot link sit
   expect(b!.y).toBeGreaterThan(l!.y + l!.height - 1);
   expect(l!.y - (f!.y + f!.height)).toBeLessThan(32);
   // W9: the whole form is on screen without scrolling, on a laptop-sized window
-  const signup = page.getByRole("link", { name: t.signupLink });
-  const s = await signup.boundingBox();
+  const home = page.getByRole("link", { name: t.back });
+  const s = await home.boundingBox();
   expect(s!.y + s!.height).toBeLessThan(800);
 });
 
@@ -186,7 +186,7 @@ test("W8: the show/hide button on a password stays and works every time", async 
   }
 });
 
-test("W5: someone who is signed in still gets the sign-up form, with a note about what it does", async ({ page, context }) => {
+test("W5: someone who is signed in still sees the sign-in form, and can open sign-up", async ({ page, context }) => {
   await ownAddress(context);
   const email = newEmail("signedin");
   await seedContact(email, PASSWORD, "Anouk Jansen", "Orion Holdings B.V.");
@@ -194,12 +194,12 @@ test("W5: someone who is signed in still gets the sign-up form, with a note abou
   await expect(page).toHaveURL(/\/en\/corporate-partner\/account$/);
 
   await page.goto("/en/corporate-partner/login");
-  await page.getByRole("link", { name: t.signupLink }).click();
-  await expect(page).toHaveURL(/\/en\/corporate-partner\/signup$/);
-  await expect(page.getByText(t.signedInSignupNote)).toBeVisible();
-  // (the login page we came from stays in the DOM, hidden, so only the visible one counts)
+  await expect(page.getByText(t.signedInAs.replace("{email}", email))).toBeVisible();
+  await expect(page.getByRole("link", { name: t.signupLink })).toBeVisible();
   await expect(page.locator("#c-email:visible")).toBeVisible();
-  await expect(page.getByRole("button", { name: t.sendCode })).toBeVisible();
+  await page.goto("/en/corporate-partner/signup");
+  await expect(page).toHaveURL(/\/en\/corporate-partner\/signup$/);
+  await expect(page.locator("main form").first()).toBeVisible();
 });
 
 test("W4: the concierge answers what it can in the visitor's language, and says what it can help with when it cannot", async ({ playwright, baseURL }) => {

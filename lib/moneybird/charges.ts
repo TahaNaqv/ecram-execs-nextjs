@@ -127,7 +127,7 @@ export async function issueChargeInvoice(chargeId: string): Promise<ChargeResult
           reference,
           currency: "EUR",
           prices_are_incl_tax: false,
-          first_due_interval: dueInDays(corporate, r.pickupAt, amsterdamToday(), CORPORATE_TERM_DAYS),
+          first_due_interval: corporate && (partner?.paymentTermsDays === 0 || r.invoiceTermsDays === 0) ? 0 : dueInDays(corporate, r.pickupAt, amsterdamToday(), CORPORATE_TERM_DAYS),
           language: "en",
           ...(workflowId ? { workflow_id: workflowId } : {}),
           details_attributes: [

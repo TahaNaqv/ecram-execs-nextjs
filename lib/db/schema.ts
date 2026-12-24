@@ -122,7 +122,7 @@ export const quoteRequests = pgTable(
     // 30 days before, approved by itself), B = fee now, the rest 30 days before, C = 30 days or less (everything now).
     // Null for a booking made before these rules, or one with no date or price yet: it is paid in full after approval.
     paymentPlan: text("payment_plan", { enum: ["A", "B", "C"] }),
-    /** Corporate invoice terms for the balance (3 or 7 days; 14 and 30 remain on older bookings). Null: the saved card is charged. */
+    /** Corporate invoice terms for the balance (0 Immediate, 3 or 7 days; 14 and 30 remain on older bookings). Null: the saved card is charged. */
     invoiceTermsDays: integer("invoice_terms_days"),
     /** How the guest said they found Ecram Execs. */
     hearAbout: text("hear_about"),
@@ -183,7 +183,7 @@ export const quoteRequests = pgTable(
     index("quote_requests_entity_trgm").using("gin", sql`${t.entity} gin_trgm_ops`),
     check("quote_requests_vehicle_count_positive", sql`${t.vehicleCount} >= 1`),
     check("quote_requests_quoted_nonneg", sql`${t.quotedAmount} is null or ${t.quotedAmount} >= 0`),
-    check("quote_requests_invoice_terms", sql`${t.invoiceTermsDays} is null or ${t.invoiceTermsDays} in (3, 7, 14, 30)`),
+    check("quote_requests_invoice_terms", sql`${t.invoiceTermsDays} is null or ${t.invoiceTermsDays} in (0, 3, 7, 14, 30)`),
     check("quote_requests_po_reference", sql`${t.poReference} is null or char_length(${t.poReference}) <= 60`),
     check(
       "quote_requests_journey_required",
@@ -865,9 +865,9 @@ export const corporateContacts = pgTable(
     index("corporate_contacts_domain_idx").on(t.emailDomain),
     index("corporate_contacts_company_trgm").using("gin", sql`${t.companyName} gin_trgm_ops`),
     index("corporate_contacts_name_trgm").using("gin", sql`${t.name} gin_trgm_ops`),
-    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (3, 7)`),
+    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (0, 3, 7)`),
     check("corporate_contacts_preferred", sql`${t.preferredContact} is null or ${t.preferredContact} in ('email', 'phone', 'whatsapp')`),
-    check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (3, 7)`),
+    check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (0, 3, 7)`),
   ],
 );
 
@@ -1085,7 +1085,7 @@ export const corporateUsers = pgTable(
       .$onUpdate(() => new Date()),
   },
   (t) => [
-    uniqueIndex("corporate_users_email_key").on(sql`lower(${t.email})`),
+    uniqueIndex("corporate_users_account_email_key").on(t.corporateAccountId, sql`lower(${t.email})`),
     uniqueIndex("corporate_users_invite_token_key").on(t.inviteToken).where(sql`${t.inviteToken} is not null`),
     index("corporate_users_account_idx").on(t.corporateAccountId),
     check("corporate_users_status_known", sql`${t.status} in ('invited', 'active', 'suspended')`),

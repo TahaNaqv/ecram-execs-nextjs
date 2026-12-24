@@ -7,6 +7,7 @@ import { currentLocale, getDictionary } from "@/lib/i18n/get-dictionary";
 import { CaretScroll } from "@/components/caret-scroll";
 import { WhatsAppFloat } from "@/components/whatsapp-float";
 import { localizedPath } from "@/lib/i18n/pathnames";
+import { configuredOrigin } from "@/lib/site-origin";
 import { siteTheme, themeColor } from "@/lib/site-theme";
 import { CookieConsent } from "./_components/cookie-consent";
 import { SameHashScroll } from "./_components/same-hash-scroll";
@@ -22,7 +23,7 @@ export async function generateMetadata(): Promise<Metadata> {
   const d = await getDictionary(locale);
 
   return {
-    metadataBase: new URL(process.env.SITE_URL ?? "https://ecramexecs.vercel.app"),
+    metadataBase: new URL(configuredOrigin() ?? "https://www.ecramexecs.com"),
     title: d.meta.title,
     description: d.meta.description,
     openGraph: {

@@ -25,6 +25,25 @@ export async function GET(req: NextRequest) {
   const stay = params.get("stay") === "1";
   const home = NextResponse.redirect(`${origin}${localizedPath("/", locale)}`, 303);
   try {
+    if (params.get("for") === "moneybird-receipt") {
+      const moneybirdId = params.get("id") ?? "";
+      const receipt = `${origin}/api/moneybird/external/${encodeURIComponent(moneybirdId)}/sales_invoice?returned=1`;
+      if (/^mock_[0-9a-f-]{36}$/i.test(moneybirdId)) {
+        const { db, schema } = await import("@/lib/db");
+        const { and, eq, isNull } = await import("drizzle-orm");
+        const [invoice] = await db
+          .select({ requestId: schema.moneybirdInvoices.requestId })
+          .from(schema.moneybirdInvoices)
+          .where(and(eq(schema.moneybirdInvoices.moneybirdId, moneybirdId), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)))
+          .limit(1);
+        if (invoice?.requestId && withinLimit(`paid-return:${invoice.requestId}`, 6, 10 * 60_000)) {
+          await refreshOnReturn(invoice.requestId);
+          after(() => runPaymentSteps(invoice.requestId!));
+        }
+      }
+      return NextResponse.redirect(receipt, 303);
+    }
+
     if (!REF_RE.test(ref)) return stay ? closeTabResponse(locale, ref || "—", null, `${origin}${localizedPath("/", locale)}`) : home;
 
     if (params.get("for") === "partner") {

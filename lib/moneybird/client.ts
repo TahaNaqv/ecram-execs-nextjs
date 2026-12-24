@@ -1,5 +1,5 @@
 import "server-only";
-import { moneybirdConfig, moneybirdInvoiceLink, type MoneybirdConfig } from "./config";
+import { mockReceiptUrl, moneybirdConfig, moneybirdInvoiceLink, type MoneybirdConfig } from "./config";
 
 /**
  * A thin client for the parts of Moneybird's API v2 the invoices use. Ids are kept as strings (they are larger than a
@@ -84,7 +84,7 @@ type MockInvoice = {
 const mockInvoices = new Map<string, MockInvoice>();
 
 function mockInvoiceUrl(id: string) {
-  return moneybirdInvoiceLink(id);
+  return mockReceiptUrl(id) ?? moneybirdInvoiceLink(id);
 }
 
 function rememberMock(inv: MockInvoice): MockInvoice {
@@ -199,21 +199,29 @@ function handleMockMoneybird<T>(method: string, path: string, body: unknown): T 
       state: "paid",
     } as T;
   }
-  if (method === "POST" && path.includes("/payments.json")) {
+    if (method === "POST" && path.includes("/payments.json")) {
     const id = path.split("/")[1];
-    const prev = mockInvoices.get(id);
-    if (prev) {
-      const payment = reqBody?.payment as { price?: string } | undefined;
-      const paidCents = Math.round(Number(payment?.price ?? prev.total_unpaid) * 100);
-      const unpaidCents = Math.max(0, Math.round(Number(prev.total_unpaid) * 100) - paidCents);
-      const unpaid = (unpaidCents / 100).toFixed(2);
-      rememberMock({
-        ...prev,
-        total_unpaid: unpaid,
-        state: unpaidCents <= 0 ? "paid" : prev.state,
-        paid_at: unpaidCents <= 0 ? new Date().toISOString() : prev.paid_at,
-      });
-    }
+    const payment = reqBody?.payment as { price?: string } | undefined;
+    const paidCents = Math.round(Number(payment?.price ?? "0") * 100);
+    const prev = mockInvoices.get(id) ?? {
+      id,
+      invoice_id: mockNumber(),
+      reference: "EE-MOCK",
+      state: "open",
+      total_price_incl_tax: ((Number.isFinite(paidCents) ? paidCents : 0) / 100).toFixed(2),
+      total_unpaid: ((Number.isFinite(paidCents) ? paidCents : 0) / 100).toFixed(2),
+      url: mockInvoiceUrl(id),
+      payment_url: mockInvoiceUrl(id),
+      sent_at: new Date().toISOString(),
+    };
+    const unpaidCents = Math.max(0, Math.round(Number(prev.total_unpaid) * 100) - (Number.isFinite(paidCents) ? paidCents : 0));
+    const unpaid = (unpaidCents / 100).toFixed(2);
+    rememberMock({
+      ...prev,
+      total_unpaid: unpaid,
+      state: unpaidCents <= 0 ? "paid" : prev.state,
+      paid_at: unpaidCents <= 0 ? new Date().toISOString() : prev.paid_at,
+    });
     return { id: mockId() } as T;
   }
   if (method === "PATCH" && path.startsWith("sales_invoices/")) {

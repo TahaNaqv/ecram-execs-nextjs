@@ -337,6 +337,7 @@ export async function deleteDraft(id: string): Promise<void> {
  */
 function firstDueDays(r: Booking, partner: Partner | null, row: Row): number {
   const corporate = Boolean(partner) || isCorporateBooking(r);
+  if (corporate && (partner?.paymentTermsDays === 0 || r.invoiceTermsDays === 0)) return 0;
   const balanceOn = isFeeRow(row) ? null : balanceDueOn(r.paymentPlan, r.pickupAt);
   const today = amsterdamToday();
   return r.paymentPlan ? (balanceOn ? Math.max(0, daysBetween(today, balanceOn)) : 0) : dueInDays(corporate, r.pickupAt, today, CORPORATE_TERM_DAYS);

@@ -128,7 +128,7 @@ export async function setCustomCloseProtectionQuoteAction(
   const updatedPrice = before.priceEstimate ? applyCustomCloseProtectionRate(before.priceEstimate, netCents) : null;
   const grossCents = updatedPrice ? updatedPrice.total : netCents + closeProtectionVatCents(netCents);
   const newQuotedAmount = (grossCents / 100).toFixed(2);
-  const paymentPlan = before.invoiceTermsDays ? null : before.paymentPlan ?? (mollieConfigured() ? planFor(before.pickupAt, amsterdamDay()) : null);
+  const paymentPlan = before.invoiceTermsDays != null ? null : before.paymentPlan ?? (mollieConfigured() ? planFor(before.pickupAt, amsterdamDay()) : null);
 
   const updatedRow = await db.transaction(async (tx) => {
     const [saved] = await tx

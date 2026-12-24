@@ -193,7 +193,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
 
       {/* Approved: paid online through Mollie (the client, 8 Nov 2026) */}
       {payment &&
-        !booking.invoiceTermsDays &&
+        booking.invoiceTermsDays == null &&
         booking.status !== "cancelled" &&
         (booking.status === "confirmed" || booking.status === "completed" || payment.first || payment.rest) &&
         (payment.due > 0 || payment.state !== "none") && (

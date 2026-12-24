@@ -35,7 +35,8 @@ async function Introducers() {
     templateOverride("introducer_commission"),
     db
       .select({ id: schema.introducers.id, phone: schema.introducers.phone, company: schema.introducers.company, notes: schema.introducers.notes })
-      .from(schema.introducers),
+      .from(schema.introducers)
+      .orderBy(asc(schema.introducers.createdAt), asc(schema.introducers.id)),
     db
       .select({
         id: schema.corporateContacts.id,

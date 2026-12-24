@@ -11,7 +11,7 @@ import { sendAccountDeleted } from "@/lib/email";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { splitDialPhone } from "@/lib/phone";
 import { emailTaken } from "@/lib/partners/email-unique";
-import { billingEmailSchema, corporateVatSchema, dutchKvkSchema, E164, paymentTermsSchema, toE164 } from "@/lib/validation/partner-fields";
+import { billingEmailSchema, corporateVatSchema, dutchKvkSchema, E164, paymentTermsDaysFrom, paymentTermsSchema, toE164 } from "@/lib/validation/partner-fields";
 
 const phoneError = "Enter the phone in international format, starting with + and the country code.";
 
@@ -48,8 +48,9 @@ export async function addCorporatePartner(formData: FormData) {
   const vatRaw = (formData.get("vatNumber") as string)?.trim() ?? "";
   const invoiceEmail = ((formData.get("billingEmail") as string)?.trim() || (formData.get("invoiceEmail") as string)?.trim() || "").toLowerCase();
   const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
-  if (termsRaw !== "3" && termsRaw !== "7") return { ok: false, error: "Payment terms must be 3 or 7 days." };
-  const paymentTermsDays = paymentTermsSchema.parse(Number(termsRaw));
+  const paymentTermsDays = paymentTermsDaysFrom(termsRaw);
+  if (paymentTermsDays == null) return { ok: false, error: "Payment terms must be Immediate, 3 days, or 7 days." };
+  paymentTermsSchema.parse(paymentTermsDays);
   if (billingStreet.length < 2 || billingPostcode.length < 2 || !billingCity) {
     return { ok: false, error: "Street, postcode and city are required for billing." };
   }
@@ -227,10 +228,10 @@ export async function updateCorporatePartner(formData: FormData) {
   const preferredRaw = String(formData.get("preferredContact") ?? "");
   const preferredContact = preferredRaw === "email" || preferredRaw === "phone" || preferredRaw === "whatsapp" ? preferredRaw : null;
   const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
-  if (formData.has("paymentTermsDays") && termsRaw !== "3" && termsRaw !== "7") {
-    return { ok: false, error: "Payment terms must be 3 or 7 days." };
+  const paymentTermsDays = formData.has("paymentTermsDays") ? paymentTermsDaysFrom(termsRaw) : null;
+  if (formData.has("paymentTermsDays") && paymentTermsDays == null) {
+    return { ok: false, error: "Payment terms must be Immediate, 3 days, or 7 days." };
   }
-  const paymentTermsDays = termsRaw === "3" || termsRaw === "7" ? Number(termsRaw) : null;
   const kvk = dutchKvkSchema.safeParse(kvkNumber ?? "");
   if (!kvk.success) return { ok: false, error: "KvK number must be exactly 8 digits" };
   const vehicleRaw = String(formData.get("preferredVehicle") ?? "");

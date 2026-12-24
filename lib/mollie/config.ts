@@ -1,8 +1,11 @@
+import { configuredOrigin } from "@/lib/site-origin";
+
 /**
  * Mollie (online payments): on when MOLLIE_API_KEY is set. A test_ key makes test payments (no real money); live_ real
  * ones. A test key is refused on the live site unless MOLLIE_ALLOW_TEST=1, so no customer can "pay" there with test money.
  * MOLLIE_API_URL points the e2e tests at a stand-in (tests/e2e); never set in production.
  */
+
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/;
 
 /** This machine, not a site a customer can open. */
@@ -20,16 +23,9 @@ const LIVE_SITE = /^https:\/\/(www\.)?ecramexecs\.(com|nl)\/?$/;
 export type MollieMode = "test" | "live";
 export type MollieConfig = { key: string; mode: MollieMode; api: string };
 
-/** The site's own address, for the links Mollie sends the customer back to. Null when SITE_URL is not an absolute address. */
+/** The site's own address, for the links Mollie sends the customer back to. Null when no absolute origin is configured. */
 export function siteOrigin(): string | null {
-  const raw = process.env.SITE_URL?.trim();
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
-  } catch {
-    return null;
-  }
+  return configuredOrigin();
 }
 
 /** Mollie only calls back a public address: none for a site running on this machine. */

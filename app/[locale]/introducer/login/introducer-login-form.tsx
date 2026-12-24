@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
 import { loginIntroducer } from "@/app/introducer/actions";
 import { submitFullClass } from "../../_components/corporate-styles";
@@ -14,8 +13,6 @@ export function IntroducerLoginForm({
   passwordLabel,
   signInLabel,
   error,
-  corporateSwitch,
-  corporateHref,
 }: {
   locale: string;
   emailLabel: string;
@@ -23,8 +20,6 @@ export function IntroducerLoginForm({
   passwordLabel: string;
   signInLabel: string;
   error?: string;
-  corporateSwitch: string;
-  corporateHref: string;
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -66,9 +61,6 @@ export function IntroducerLoginForm({
         </Field>
         <button className={`${submitFullClass} box-border`}>{signInLabel}</button>
       </form>
-      <Link href={corporateHref} className="text-center font-sans text-[13px] text-ink-700 underline underline-offset-4">
-        {corporateSwitch}
-      </Link>
     </div>
   );
 }

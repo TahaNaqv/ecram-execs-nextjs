@@ -171,7 +171,7 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
       corporateContactId: contact.id,
       corporateUserId: portalUser?.id ?? null,
       poReference: bookingFields.data.poCostCentreRef,
-      invoiceTermsDays: contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : 7,
+      invoiceTermsDays: contact.paymentTermsDays === 0 || contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : 7,
       source: "portal",
       ipHash,
       userAgent,

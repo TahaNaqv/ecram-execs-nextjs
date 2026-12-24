@@ -185,8 +185,6 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
     // A new sign-up has no partner row yet; the details sit on the challenge until this step.
     const [challengeRow] = await db.select().from(schema.corporateChallenges).where(eq(schema.corporateChallenges.id, id)).limit(1);
     if (!challengeRow) return { status: "locked", message: c.codeExpired };
-    // Public sign-up is closed. Password reset still finishes here; invited users set a password from their setup link.
-    if (challengeRow.purpose === "signup") return fail(c.signupClosed);
     const signup = (challengeRow.pendingSignup ?? null) as {
       email?: string;
       name?: string;
@@ -353,7 +351,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
     }
   } catch (err) {
     if (err instanceof Error && err.message === "CORPORATE_ALREADY_REGISTERED") {
-      return fail(c.signupClosed, { password: c.signupClosed });
+      return fail("This email is already registered.", { password: "This email is already registered." });
     }
     console.error("[corporate] complete failed", err);
     return fail(c.serverError);
@@ -389,7 +387,7 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
     if (!isDev && !withinLimit(`cp-login:${ipHash}`, LOGIN_IP_LIMIT.max, LOGIN_IP_LIMIT.windowMs)) return refuse(c.rateLimited);
 
     const users = schema.corporateUsers;
-    const [portalUser] = await db
+    const candidates = await db
       .select({
         id: users.id,
         accountId: users.corporateAccountId,
@@ -403,8 +401,22 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
       })
       .from(users)
       .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, users.corporateAccountId))
-      .where(sql`lower(${users.email}) = ${email}`)
-      .limit(1);
+      .where(sql`lower(${users.email}) = ${email}`);
+
+    let portalUser = candidates.length === 1 ? candidates[0] : undefined;
+    if (candidates.length > 1) {
+      // The same email may belong to more than one corporate account. Sign in the account whose password matches.
+      for (const candidate of candidates) {
+        if (candidate.passwordHash && (await verifyPassword(password, candidate.passwordHash))) {
+          portalUser = candidate;
+          break;
+        }
+      }
+      if (!portalUser) {
+        await verifyPassword(password, DUMMY_HASH);
+        return refuse(c.loginFailed);
+      }
+    }
 
     if (portalUser) {
       if (!portalUser.active || portalUser.status === "suspended" || portalUser.archivedAt) {

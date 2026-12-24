@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { composeDialPhone, splitDialPhone } from "@/lib/phone";
 import { phoneLiveError } from "@/lib/validation/partner-fields";
 import { AdminPhoneField } from "../../_components/admin-phone-field";
@@ -79,6 +79,7 @@ export function IntroducerBoard({
 }) {
   // `key` changes on every open, so the form always starts from the latest saved values.
   const router = useRouter();
+  const [items, setItems] = useState(rows);
   const [editor, setEditor] = useState<{ key: number; row: IntroducerView | null } | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [viewingId, setViewingId] = useState<string | null>(null);
@@ -87,8 +88,21 @@ export function IntroducerBoard({
     if (row) router.push(`/admin/introducers/${row.id}`);
     else setEditor({ key: Date.now(), row });
   };
-  const names = useMemo(() => new Map(rows.map((row) => [row.id, row.name])), [rows]);
-  const byId = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
+  // Keep card positions fixed when a save refreshes the board: replace the edited row in place.
+  useEffect(() => {
+    setItems((current) => {
+      const incoming = new Map(rows.map((row) => [row.id, row]));
+      const kept = current.flatMap((row) => {
+        const next = incoming.get(row.id);
+        return next ? [next] : [];
+      });
+      const seen = new Set(kept.map((row) => row.id));
+      const added = rows.filter((row) => !seen.has(row.id));
+      return added.length === 0 && kept.length === current.length ? kept.map((row) => incoming.get(row.id)!) : [...kept, ...added];
+    });
+  }, [rows]);
+  const names = useMemo(() => new Map(items.map((row) => [row.id, row.name])), [items]);
+  const byId = useMemo(() => new Map(items.map((row) => [row.id, row])), [items]);
   // Look the open dialogs up on each render so a save or reload cannot leave them on the previous figures.
   const viewing = viewingId ? byId.get(viewingId) ?? null : null;
   const preview = previewId ? byId.get(previewId) ?? null : null;
@@ -111,7 +125,7 @@ export function IntroducerBoard({
           </div>
         }
       />
-      {rows.length === 0 ? (
+      {items.length === 0 ? (
         <Card className="mt-6 overflow-hidden">
           <EmptyState
             icon={<UsersIcon />}
@@ -122,7 +136,7 @@ export function IntroducerBoard({
         </Card>
       ) : (
         <div className="mt-6">
-          <PaginatedList key={rows.length} items={rows} pageSize={LIST_PAGE_SIZE} always noun={rows.length === 1 ? "introducer" : "introducers"}>
+          <PaginatedList key={items.length} items={items} pageSize={LIST_PAGE_SIZE} always noun={items.length === 1 ? "introducer" : "introducers"}>
             {(slice) => (
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {slice.map((row) => (

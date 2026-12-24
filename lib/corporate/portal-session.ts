@@ -9,12 +9,16 @@ import type { CorporateUserRole, CorporateUserStatus } from "@/lib/db/schema";
 import { forbidden } from "next/navigation";
 import { currentLocale } from "@/lib/i18n/get-dictionary";
 import { localizedPath } from "@/lib/i18n/pathnames";
+import { rethrowControlFlow } from "@/lib/errors/report";
 import { getCorporateContact } from "./access";
 
-/** Company payment windows are 3 or 7 days. Coerce driver values so a numeric string still counts. */
-export function corporatePaymentTerms(value: unknown): 3 | 7 | null {
+export type CorporatePaymentTerms = 0 | 3 | 7;
+
+/** Company payment windows are Immediate (0), 3, or 7 days. Coerce driver values so a numeric string still counts. */
+export function corporatePaymentTerms(value: unknown): CorporatePaymentTerms | null {
+  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return 0;
   const days = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
-  return days === 3 || days === 7 ? days : null;
+  return days === 0 || days === 3 || days === 7 ? days : null;
 }
 
 export const CORPORATE_PORTAL_COOKIE = "ee_corporate_session";
@@ -34,7 +38,7 @@ export type CorporatePortalUser = {
   kvkNumber: string | null;
   vatNumber: string | null;
   billingEmail: string | null;
-  paymentTermsDays: 3 | 7 | null;
+  paymentTermsDays: CorporatePaymentTerms | null;
   billingStreet: string | null;
   billingPostcode: string | null;
   billingCity: string | null;
@@ -63,59 +67,65 @@ export async function destroyCorporatePortalSession() {
 }
 
 export const getCorporatePortalUser = cache(async (): Promise<CorporatePortalUser | null> => {
-  const token = (await cookies()).get(CORPORATE_PORTAL_COOKIE)?.value;
-  if (!token) return null;
-  const [row] = await db
-    .select({
-      id: schema.corporateUsers.id,
-      corporateAccountId: schema.corporateUsers.corporateAccountId,
-      name: schema.corporateUsers.name,
-      email: schema.corporateUsers.email,
-      phone: schema.corporateUsers.phone,
-      position: schema.corporateUsers.position,
-      role: schema.corporateUsers.role,
-      status: schema.corporateUsers.status,
-      active: schema.corporateUsers.active,
-      lockedUntil: schema.corporateUsers.lockedUntil,
-      archivedAt: schema.corporateContacts.archivedAt,
-      contactLockedUntil: schema.corporateContacts.lockedUntil,
-      companyName: schema.corporateContacts.companyName,
-      kvkNumber: schema.corporateContacts.kvkNumber,
-      vatNumber: schema.corporateContacts.vatNumber,
-      billingEmail: schema.corporateContacts.billingEmail,
-      invoiceEmail: schema.corporateContacts.invoiceEmail,
-      paymentTermsDays: schema.corporateContacts.paymentTermsDays,
-      billingStreet: schema.corporateContacts.billingStreet,
-      billingPostcode: schema.corporateContacts.billingPostcode,
-      billingCity: schema.corporateContacts.billingCity,
-      billingCountry: schema.corporateContacts.billingCountry,
-    })
-    .from(schema.corporateUserSessions)
-    .innerJoin(schema.corporateUsers, eq(schema.corporateUsers.id, schema.corporateUserSessions.userId))
-    .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, schema.corporateUsers.corporateAccountId))
-    .where(and(eq(schema.corporateUserSessions.id, hashInviteToken(token)), gt(schema.corporateUserSessions.expiresAt, sql`now()`)))
-    .limit(1);
-  if (!row || !row.active || row.status !== "active" || row.archivedAt || (row.lockedUntil && row.lockedUntil > new Date()) || (row.contactLockedUntil && row.contactLockedUntil > new Date())) return null;
-  const terms = corporatePaymentTerms(row.paymentTermsDays);
-  return {
-    id: row.id,
-    corporateAccountId: row.corporateAccountId,
-    name: row.name,
-    email: row.email,
-    phone: row.phone,
-    position: row.position,
-    role: row.role,
-    status: row.status,
-    companyName: row.companyName,
-    kvkNumber: row.kvkNumber,
-    vatNumber: row.vatNumber,
-    billingEmail: row.billingEmail || row.invoiceEmail,
-    paymentTermsDays: terms,
-    billingStreet: row.billingStreet,
-    billingPostcode: row.billingPostcode,
-    billingCity: row.billingCity,
-    billingCountry: row.billingCountry || "NL",
-  };
+  try {
+    const token = (await cookies()).get(CORPORATE_PORTAL_COOKIE)?.value;
+    if (!token) return null;
+    const [row] = await db
+      .select({
+        id: schema.corporateUsers.id,
+        corporateAccountId: schema.corporateUsers.corporateAccountId,
+        name: schema.corporateUsers.name,
+        email: schema.corporateUsers.email,
+        phone: schema.corporateUsers.phone,
+        position: schema.corporateUsers.position,
+        role: schema.corporateUsers.role,
+        status: schema.corporateUsers.status,
+        active: schema.corporateUsers.active,
+        lockedUntil: schema.corporateUsers.lockedUntil,
+        archivedAt: schema.corporateContacts.archivedAt,
+        contactLockedUntil: schema.corporateContacts.lockedUntil,
+        companyName: schema.corporateContacts.companyName,
+        kvkNumber: schema.corporateContacts.kvkNumber,
+        vatNumber: schema.corporateContacts.vatNumber,
+        billingEmail: schema.corporateContacts.billingEmail,
+        invoiceEmail: schema.corporateContacts.invoiceEmail,
+        paymentTermsDays: schema.corporateContacts.paymentTermsDays,
+        billingStreet: schema.corporateContacts.billingStreet,
+        billingPostcode: schema.corporateContacts.billingPostcode,
+        billingCity: schema.corporateContacts.billingCity,
+        billingCountry: schema.corporateContacts.billingCountry,
+      })
+      .from(schema.corporateUserSessions)
+      .innerJoin(schema.corporateUsers, eq(schema.corporateUsers.id, schema.corporateUserSessions.userId))
+      .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, schema.corporateUsers.corporateAccountId))
+      .where(and(eq(schema.corporateUserSessions.id, hashInviteToken(token)), gt(schema.corporateUserSessions.expiresAt, sql`now()`)))
+      .limit(1);
+    if (!row || !row.active || row.status !== "active" || row.archivedAt || (row.lockedUntil && row.lockedUntil > new Date()) || (row.contactLockedUntil && row.contactLockedUntil > new Date())) return null;
+    const terms = corporatePaymentTerms(row.paymentTermsDays);
+    return {
+      id: row.id,
+      corporateAccountId: row.corporateAccountId,
+      name: row.name,
+      email: row.email,
+      phone: row.phone,
+      position: row.position,
+      role: row.role,
+      status: row.status,
+      companyName: row.companyName,
+      kvkNumber: row.kvkNumber,
+      vatNumber: row.vatNumber,
+      billingEmail: row.billingEmail || row.invoiceEmail,
+      paymentTermsDays: terms,
+      billingStreet: row.billingStreet,
+      billingPostcode: row.billingPostcode,
+      billingCity: row.billingCity,
+      billingCountry: row.billingCountry || "NL",
+    };
+  } catch (err) {
+    rethrowControlFlow(err);
+    console.error("[corporate] portal session lookup failed", err);
+    return null;
+  }
 });
 
 async function loginPath() {
@@ -131,9 +141,15 @@ export async function requireCorporatePortalUser(): Promise<CorporatePortalUser>
 
 /** True when a portal cookie is present but the user is suspended, inactive, or the company is closed. */
 export async function corporatePortalSessionRejected(): Promise<boolean> {
-  const token = (await cookies()).get(CORPORATE_PORTAL_COOKIE)?.value;
-  if (!token) return false;
-  return (await getCorporatePortalUser()) === null;
+  try {
+    const token = (await cookies()).get(CORPORATE_PORTAL_COOKIE)?.value;
+    if (!token) return false;
+    return (await getCorporatePortalUser()) === null;
+  } catch (err) {
+    rethrowControlFlow(err);
+    console.error("[corporate] portal session check failed", err);
+    return false;
+  }
 }
 
 async function accountHasPortalUsers(accountId: string) {
@@ -161,7 +177,7 @@ export type CorporateApiAccount = {
   accountId: string;
   role: "company_admin" | "authorised_booker";
   companyName: string | null;
-  paymentTermsDays: 3 | 7 | null;
+  paymentTermsDays: CorporatePaymentTerms | null;
 };
 
 /** Portal API identity. Suspended users and closed companies answer 403; a missing session answers 401. */
@@ -179,7 +195,7 @@ export async function corporateApiAccount(): Promise<{ account: CorporateApiAcco
   return { account: { accountId: contact.id, role: account.role, companyName: contact.companyName, paymentTermsDays: terms } };
 }
 
-export async function requireCompanyAdmin(): Promise<{ id: string; companyName: string | null; paymentTermsDays: 3 | 7 | null }> {
+export async function requireCompanyAdmin(): Promise<{ id: string; companyName: string | null; paymentTermsDays: CorporatePaymentTerms | null }> {
   const role = await corporatePortalRole();
   if (!role) redirect(await loginPath());
   if (role !== "company_admin") forbidden();

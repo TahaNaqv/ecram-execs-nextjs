@@ -12,7 +12,7 @@ const READY_TRIP = `/en/book?from=Kurhaus&to=Hotel+Des+Indes&at=${new Date().get
 
 test("the Corporate Partner screens keep their own colours on hover instead of turning white on white", async ({ page }) => {
   await page.goto("/en/corporate-partner/login");
-  const link = page.getByRole("link", { name: en.corporatePartner.signupLink });
+  const link = page.getByRole("link", { name: en.corporatePartner.forgotLink });
   const colour = () => link.evaluate((el) => getComputedStyle(el).color);
   const before = await colour();
   await link.hover();

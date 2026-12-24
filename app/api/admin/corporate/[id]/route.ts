@@ -22,7 +22,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   if (formData.has("paymentTermsDays")) {
     const terms = paymentTermsFieldSchema.safeParse(String(formData.get("paymentTermsDays") ?? ""));
-    if (!terms.success) return apiError("Payment terms must be 3 or 7 days.", { paymentTermsDays: "Payment terms must be 3 or 7 days." });
+    if (!terms.success) return apiError("Payment terms must be Immediate, 3 days, or 7 days.", { paymentTermsDays: "Payment terms must be Immediate, 3 days, or 7 days." });
 
   }
   if (formData.has("kvk") || formData.has("kvkNumber")) {

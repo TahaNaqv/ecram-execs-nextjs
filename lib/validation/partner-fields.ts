@@ -253,11 +253,21 @@ export const discrepancyNoteSchema = z
 
 export const billingEmailSchema = emailField;
 
-export const paymentTermsSchema = z.union([z.literal(3), z.literal(7)], { error: "Payment terms must be 3 or 7 days." });
+const PAYMENT_TERMS_MESSAGE = "Payment terms must be Immediate, 3 days, or 7 days.";
+
+export function paymentTermsDaysFrom(value: unknown): 0 | 3 | 7 | null {
+  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return 0;
+  const raw = typeof value === "string" ? value.trim() : value;
+  if (raw === "" || raw == null) return null;
+  const days = typeof raw === "string" ? Number(raw) : raw;
+  return days === 0 || days === 3 || days === 7 ? days : null;
+}
+
+export const paymentTermsSchema = z.union([z.literal(0), z.literal(3), z.literal(7)], { error: PAYMENT_TERMS_MESSAGE });
 
 export const paymentTermsFieldSchema = z
-  .union([z.literal("3"), z.literal("7"), z.literal(3), z.literal(7)], { error: "Payment terms must be 3 or 7 days." })
-  .transform((value) => (value === 3 || value === "3" ? 3 : 7) as 3 | 7);
+  .union([z.literal("0"), z.literal("3"), z.literal("7"), z.literal("immediate"), z.literal(0), z.literal(3), z.literal(7)], { error: PAYMENT_TERMS_MESSAGE })
+  .transform((value) => (value === 0 || value === "0" || value === "immediate" ? 0 : value === 3 || value === "3" ? 3 : 7) as 0 | 3 | 7);
 
 export const dutchKvkSchema = z
   .string()

@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { connection } from "next/server";
 import { cache } from "react";
 import { db, schema } from "@/lib/db";
+import { rethrowControlFlow } from "@/lib/errors/report";
 import { contactColumns, type CorporateContactPublic } from "./columns";
 import { ACCESS_COOKIE, CHALLENGE_COOKIE, MAX_ATTEMPTS, VERIFIED_COOKIE, hashToken, verifiedValid } from "./otp";
 
@@ -17,30 +18,37 @@ import { ACCESS_COOKIE, CHALLENGE_COOKIE, MAX_ATTEMPTS, VERIFIED_COOKIE, hashTok
  * includes the password hash.
  */
 export const getCorporateContact = cache(async (): Promise<CorporateContactPublic | null> => {
-  await connection();
-  const token = (await cookies()).get(ACCESS_COOKIE)?.value;
-  if (!token) return null;
-  const [row] = await db
-    .select({ contact: contactColumns })
-    .from(schema.corporateAccess)
-    .innerJoin(schema.corporateContacts, eq(schema.corporateAccess.contactId, schema.corporateContacts.id))
-    .where(
-      and(
-        eq(schema.corporateAccess.id, hashToken(token)),
-        gt(schema.corporateAccess.expiresAt, sql`now()`),
-        sql`${schema.corporateContacts.archivedAt} is null`,
-        sql`(${schema.corporateContacts.lockedUntil} is null or ${schema.corporateContacts.lockedUntil} <= now())`,
-        sql`(${schema.corporateContacts.passwordHash} is not null or exists (
-          select 1 from ${schema.corporateUsers}
-          where ${schema.corporateUsers.corporateAccountId} = ${schema.corporateContacts.id}
-            and ${schema.corporateUsers.passwordHash} is not null
-            and ${schema.corporateUsers.active} = true
-            and ${schema.corporateUsers.status} <> 'suspended'
-        ))`,
-      ),
-    )
-    .limit(1);
-  return row?.contact ?? null;
+  try {
+    await connection();
+    const token = (await cookies()).get(ACCESS_COOKIE)?.value;
+    if (!token) return null;
+    const [row] = await db
+      .select({ contact: contactColumns })
+      .from(schema.corporateAccess)
+      .innerJoin(schema.corporateContacts, eq(schema.corporateAccess.contactId, schema.corporateContacts.id))
+      .where(
+        and(
+          eq(schema.corporateAccess.id, hashToken(token)),
+          gt(schema.corporateAccess.expiresAt, sql`now()`),
+          sql`${schema.corporateContacts.archivedAt} is null`,
+          sql`(${schema.corporateContacts.lockedUntil} is null or ${schema.corporateContacts.lockedUntil} <= now())`,
+          sql`(${schema.corporateContacts.passwordHash} is not null or exists (
+            select 1 from ${schema.corporateUsers}
+            where ${schema.corporateUsers.corporateAccountId} = ${schema.corporateContacts.id}
+              and ${schema.corporateUsers.passwordHash} is not null
+              and ${schema.corporateUsers.active} = true
+              and ${schema.corporateUsers.status} <> 'suspended'
+          ))`,
+        ),
+      )
+      .limit(1);
+    return row?.contact ?? null;
+  } catch (err) {
+    // A stale cookie, a missing column, or a dropped connection must not take down the sign-in page.
+    rethrowControlFlow(err);
+    console.error("[corporate] session lookup failed", err);
+    return null;
+  }
 });
 
 /**

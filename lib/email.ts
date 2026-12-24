@@ -156,7 +156,7 @@ function confirmationPayment(q: QuoteRequest, t: EmailCopy): string {
 
 /** True when confirmation copy may nudge the customer to pay online now. */
 function wantsPayNowCopy(q: QuoteRequest): boolean {
-  return mollieConfigured() && !q.invoiceTermsDays;
+  return mollieConfigured() && q.invoiceTermsDays == null;
 }
 
 function statusFollowUp(q: QuoteRequest, t: EmailCopy, kind: PartnerEmailKind | EnquiryEmailKind): string {

@@ -41,7 +41,7 @@ async function Profile() {
           <Fact label={p.kvkNumber} value={profile?.kvkNumber || "—"} />
           <Fact label={copy.vat} value={profile?.vatNumber || details?.vatNumber || "—"} />
           <Fact label={copy.billingEmail} value={profile?.billingEmail || details?.invoiceEmail || "—"} />
-          <Fact label={copy.paymentTerms} value={terms ? interpolate(p.paymentTermsShort, { days: terms }) : "—"} />
+          <Fact label={copy.paymentTerms} value={terms === 0 ? p.paymentTermsImmediate : terms ? interpolate(p.paymentTermsShort, { days: terms }) : "—"} />
         </dl>
         <div className="my-6 border-t border-ink-225" />
         <h3 className="m-0 font-serif text-[22px] font-normal text-ink-950">{p.billingAddressHeading}</h3>

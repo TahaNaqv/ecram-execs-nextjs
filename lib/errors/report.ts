@@ -19,9 +19,9 @@ export function logServerError(scope: string, error: unknown, context?: Record<s
 export function rethrowControlFlow(error: unknown): void {
   if (typeof error !== "object" || error === null) return;
   const digest = "digest" in error && typeof (error as { digest?: unknown }).digest === "string" ? (error as { digest: string }).digest : "";
-  if (digest.startsWith("NEXT_REDIRECT") || digest.startsWith("NEXT_HTTP_ERROR_FALLBACK")) throw error;
-  if (!(error instanceof Error)) return;
-  if (error.message.includes("Dynamic server usage") || error.message.includes("Bail out to client-side rendering")) throw error;
+  if (digest.startsWith("NEXT_REDIRECT") || digest.startsWith("NEXT_HTTP_ERROR_FALLBACK") || digest === "HANGING_PROMISE_REJECTION" || digest === "DYNAMIC_SERVER_USAGE") throw error;
+  const message = error instanceof Error ? error.message : typeof (error as { message?: unknown }).message === "string" ? (error as { message: string }).message : "";
+  if (/Dynamic server usage|Bail out to client-side rendering|During prerendering|rejects when the prerender is complete/i.test(message)) throw error;
 }
 
 /**

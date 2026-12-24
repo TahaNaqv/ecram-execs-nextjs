@@ -1,22 +1,36 @@
-import { htmlToPdf } from "@/lib/introducers/invoice-pdf";
-import { consolidatedInvoiceFor, invoiceHtml } from "@/lib/corporate/portal-invoices";
+import { renderConsolidatedInvoicePdf } from "@/lib/corporate/invoice-pdf";
+import { consolidatedInvoiceFor } from "@/lib/corporate/portal-invoices";
 import { corporateApiAccount } from "@/lib/corporate/portal-session";
+import { rethrowControlFlow } from "@/lib/errors/report";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
 
+function json(status: number, error: string) {
+  return Response.json({ error }, { status, headers: NO_STORE });
+}
+
 export async function GET(_request: Request, ctx: { params: Promise<{ period: string }> }) {
-  const gate = await corporateApiAccount();
-  if ("status" in gate) return new Response(gate.status === 403 ? "Forbidden" : "Unauthorized", { status: gate.status, headers: NO_STORE });
-  if (gate.account.role !== "company_admin") return new Response("Forbidden", { status: 403, headers: NO_STORE });
-  const { period } = await ctx.params;
-  const invoice = await consolidatedInvoiceFor(gate.account.accountId, gate.account.paymentTermsDays, period);
-  if (!invoice) return new Response("Not found", { status: 404, headers: NO_STORE });
-  const pdf = await htmlToPdf(invoiceHtml(gate.account.companyName || "Corporate account", invoice));
-  return new Response(pdf as BodyInit, {
-    headers: {
-      ...NO_STORE,
-      "Content-Type": "application/pdf",
-      "Content-Disposition": `attachment; filename="ecram-invoice-${invoice.period}.pdf"`,
-    },
-  });
+  try {
+    const gate = await corporateApiAccount();
+    if ("status" in gate) return json(gate.status, gate.status === 403 ? "Forbidden" : "Unauthorized");
+    if (gate.account.role !== "company_admin") return json(403, "Forbidden");
+
+    const { period } = await ctx.params;
+    const invoice = await consolidatedInvoiceFor(gate.account.accountId, gate.account.paymentTermsDays, period);
+    if (!invoice) return json(404, "Invoice not found");
+
+    const pdf = await renderConsolidatedInvoicePdf(gate.account.companyName || "Corporate account", invoice);
+    const filename = `ecram-invoice-${invoice.period}.pdf`;
+    return new Response(Buffer.from(pdf), {
+      headers: {
+        ...NO_STORE,
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `inline; filename="${filename}"`,
+      },
+    });
+  } catch (err) {
+    rethrowControlFlow(err);
+    console.error("[corporate] invoice PDF failed", err);
+    return json(500, "Invoice could not be prepared");
+  }
 }

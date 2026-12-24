@@ -192,18 +192,19 @@ export function CorporateDirectoryHub({
       return;
     }
     const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), "NL");
-    const terms = String(formData.get("paymentTermsDays") ?? "");
+    const terms = String(formData.get("paymentTermsDays") ?? "").trim().toLowerCase();
+    const termsOk = terms === "0" || terms === "immediate" || terms === "3" || terms === "7";
     const billingEmail = String(formData.get("billingEmail") ?? "").trim().toLowerCase();
     formData.set("billingEmail", billingEmail);
     const billingIssue = billingEmailSchema.safeParse(billingEmail);
-    if (kvkIssue || (terms !== "3" && terms !== "7") || !billingIssue.success) {
+    if (kvkIssue || !termsOk || !billingIssue.success) {
       const billingError = billingIssue.success ? "" : "Enter a valid billing email.";
       setFieldErrors({
         kvk: kvkIssue,
-        paymentTermsDays: terms !== "3" && terms !== "7" ? "Payment terms must be 3 or 7 days." : "",
+        paymentTermsDays: termsOk ? "" : "Payment terms must be Immediate, 3 days, or 7 days.",
         billingEmail: billingError,
       });
-      pushToast(kvkIssue || billingError || "Payment terms must be 3 or 7 days.", false);
+      pushToast(kvkIssue || billingError || "Payment terms must be Immediate, 3 days, or 7 days.", false);
       return;
     }
     startTransition(async () => {
@@ -528,16 +529,17 @@ export function CorporateDirectoryHub({
                       <label className="mb-1.5 block font-medium text-zinc-800">{copy.paymentWindow}</label>
                       <select
                         name="paymentTermsDays"
-                        defaultValue={selectedPartner.paymentTermsDays === 3 || selectedPartner.paymentTermsDays === 7 ? String(selectedPartner.paymentTermsDays) : ""}
+                        defaultValue={selectedPartner.paymentTermsDays === 0 || selectedPartner.paymentTermsDays === 3 || selectedPartner.paymentTermsDays === 7 ? String(selectedPartner.paymentTermsDays) : ""}
                         required
                         className="h-10 w-full cursor-pointer rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
                       >
-                        <option value="" disabled>Choose 3 or 7 days</option>
+                        <option value="" disabled>Choose a payment window</option>
+                        <option value="0">{copy.days0}</option>
                         <option value="3">{copy.days3}</option>
                         <option value="7">{copy.days7}</option>
                       </select>
-                      {selectedPartner.requestedPaymentTermsDays && !selectedPartner.paymentTermsDays ? (
-                        <p className="m-0 mt-1.5 text-xs font-medium text-amber-800">{interpolate(copy.requestedWindow, { days: selectedPartner.requestedPaymentTermsDays })}</p>
+                      {selectedPartner.requestedPaymentTermsDays != null && selectedPartner.paymentTermsDays == null ? (
+                        <p className="m-0 mt-1.5 text-xs font-medium text-amber-800">{selectedPartner.requestedPaymentTermsDays === 0 ? copy.days0 : interpolate(copy.requestedWindow, { days: selectedPartner.requestedPaymentTermsDays })}</p>
                       ) : null}
                     </div>
                   </div>
@@ -668,7 +670,7 @@ export function CorporateDirectoryHub({
                       <div className="flex justify-between gap-4">
                         <span className="text-zinc-500">{copy.paymentWindow}</span>
                         <span className="font-semibold text-zinc-900">
-                          {selectedPartner.paymentTermsDays === 3 ? copy.days3 : selectedPartner.paymentTermsDays === 7 ? copy.days7 : copy.notSet}
+                          {selectedPartner.paymentTermsDays === 0 ? copy.days0 : selectedPartner.paymentTermsDays === 3 ? copy.days3 : selectedPartner.paymentTermsDays === 7 ? copy.days7 : copy.notSet}
                         </span>
                       </div>
                       <div className="flex justify-between gap-4">
@@ -832,6 +834,7 @@ export function CorporateDirectoryHub({
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-zinc-700 mb-1">{copy.paymentWindow}</label>
                   <select name="paymentTermsDays" defaultValue="7" required className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900">
+                    <option value="0">{copy.days0}</option>
                     <option value="3">{copy.days3}</option>
                     <option value="7">{copy.days7}</option>
                   </select>

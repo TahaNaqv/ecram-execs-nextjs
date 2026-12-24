@@ -1,5 +1,5 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 
 /** Keeps the company admin portal user in step with the account login used by the existing partner pages. */
@@ -21,7 +21,7 @@ export async function syncCompanyAdmin(contactId: string) {
   const [existing] = await db
     .select({ id: schema.corporateUsers.id })
     .from(schema.corporateUsers)
-    .where(sql`lower(${schema.corporateUsers.email}) = ${contact.email.toLowerCase()}`)
+    .where(and(eq(schema.corporateUsers.corporateAccountId, contact.id), sql`lower(${schema.corporateUsers.email}) = ${contact.email.toLowerCase()}`))
     .limit(1);
   if (existing) {
     await db

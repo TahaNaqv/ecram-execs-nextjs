@@ -3,6 +3,8 @@
  * The two ledger accounts are required on purpose: booking revenue to the wrong account would have to be put right by hand.
  * MONEYBIRD_API_URL points the e2e tests at a stand-in (tests/e2e/global-setup.ts); never set in production.
  */
+import { configuredOrigin } from "@/lib/site-origin";
+
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/;
 
 export type MoneybirdConfig = {
@@ -41,11 +43,45 @@ function isExternalInvoiceUrl(candidate: string | null | undefined): candidate i
   if (!candidate) return false;
   const trimmed = candidate.trim();
   if (!trimmed || trimmed.startsWith("/")) return false;
+  if (isMockReceiptUrl(trimmed)) return true;
   if (trimmed.startsWith("https://")) return true;
   const apiUrl = typeof process !== "undefined" ? process.env.MONEYBIRD_API_URL?.trim() : undefined;
   if (!apiUrl) return false;
   try {
     return new URL(trimmed).origin === new URL(apiUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Local stand-in is on when the Moneybird token is the mock token. Used by invoice receipts. */
+export function mockMoneybirdEnabled() {
+  const token = process.env.MONEYBIRD_TOKEN?.trim() ?? "";
+  return token === "mock" || token.startsWith("mock");
+}
+
+const MOCK_RECEIPT_PATH = /^\/api\/moneybird\/external\/[^/]+\/sales_invoice\/?$/;
+
+/**
+ * The hosted receipt for a mock invoice. Real Moneybird publishes `/external/…/sales_invoice`;
+ * the local stand-in serves the same kind of page from this app so Pay now can open it.
+ */
+export function mockReceiptUrl(moneybirdId: string | null | undefined): string | null {
+  if (!moneybirdId || !mockMoneybirdEnabled()) return null;
+  const origin = configuredOrigin() ?? "http://localhost:3000";
+  return `${origin}/api/moneybird/external/${encodeURIComponent(moneybirdId)}/sales_invoice`;
+}
+
+/** A mock receipt on this site. Other hosts and the Moneybird login page are not this. */
+export function isMockReceiptUrl(candidate: string | null | undefined): boolean {
+  if (!candidate || !mockMoneybirdEnabled()) return false;
+  try {
+    const url = new URL(candidate.trim());
+    if (!MOCK_RECEIPT_PATH.test(url.pathname)) return false;
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    const origin = configuredOrigin();
+    if (origin && url.origin === origin) return true;
+    return url.hostname === "localhost" || url.hostname === "127.0.0.1";
   } catch {
     return false;
   }
@@ -89,7 +125,7 @@ export function isMoneybirdExternalInvoiceUrl(candidate: string | null | undefin
   if (!isExternalInvoiceUrl(candidate)) return false;
   try {
     const path = new URL(candidate.trim()).pathname.replace(/\/+$/, "");
-    return /\/external\/.+\/sales_invoice$/.test(path);
+    return /\/external\/.+\/sales_invoice$/.test(path) || MOCK_RECEIPT_PATH.test(path);
   } catch {
     return false;
   }

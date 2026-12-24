@@ -125,19 +125,19 @@ async function RequestDetail({ params, fromEnquiries }: Pick<PageProps<"/admin/r
  * Null only when there is no payment plan and nothing has been received (old quote flow).
  */
 async function corporateCreditDays(r: QuoteRequest): Promise<number | null> {
-  if (r.invoiceTermsDays === 3 || r.invoiceTermsDays === 7 || r.invoiceTermsDays === 14 || r.invoiceTermsDays === 30) return r.invoiceTermsDays;
+  if (r.invoiceTermsDays === 0 || r.invoiceTermsDays === 3 || r.invoiceTermsDays === 7 || r.invoiceTermsDays === 14 || r.invoiceTermsDays === 30) return r.invoiceTermsDays;
   if (!r.corporateContactId) return null;
   const [partner] = await db
     .select({ days: schema.corporateContacts.paymentTermsDays })
     .from(schema.corporateContacts)
     .where(eq(schema.corporateContacts.id, r.corporateContactId))
     .limit(1);
-  return partner?.days === 3 || partner?.days === 7 ? partner.days : null;
+  return partner?.days === 0 || partner?.days === 3 || partner?.days === 7 ? partner.days : null;
 }
 
 async function payState(r: QuoteRequest, totalCents: number, creditDays: number | null): Promise<PayState> {
   // Corporate credit accounts are invoiced. The card-at-booking prompt does not apply.
-  if (creditDays) return null;
+  if (creditDays != null) return null;
   const paid = await bookingReceivedCents(r.id, mollieConfig()?.mode);
   if (paid <= 0) {
     // No plan and no receipt: hide the fee/full review chrome; badge still uses OPEN/PENDING.
@@ -230,7 +230,7 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           : r.paymentStatus;
   const bookedOn = amsterdamDay(r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt));
   const notice = leadNotice(r.pickupAt, bookedOn);
-  const leadCopy = creditDays
+  const leadCopy = creditDays != null
     ? null
     : notice === "short"
       ? d.admin.review.windowShort
@@ -345,9 +345,9 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           {leadCopy ? <p className={feeOnly && r.status === "confirmed" ? "mt-1 leading-5 text-amber-900/80" : "leading-5"}>{leadCopy}</p> : null}
         </div>
       ) : null}
-      {creditDays ? (
+      {creditDays != null ? (
         <p className={`${(feeOnly && r.status === "confirmed") || leadCopy ? "mt-2" : "mt-4"} rounded-lg bg-sky-50 px-4 py-3 text-sm text-sky-950 ring-1 ring-inset ring-sky-200`}>
-          Corporate Credit — Net {creditDays} Days
+          {creditDays === 0 ? "Corporate Credit — Immediate" : `Corporate Credit — Net ${creditDays} Days`}
         </p>
       ) : null}
 

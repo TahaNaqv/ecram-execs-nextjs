@@ -438,7 +438,7 @@ export type CorporatePartnerRow = {
   preferredVehicle: string;
   preferredVehicleKey: string | null;
   preferredContact: "email" | "phone" | "whatsapp" | null;
-  paymentTermsDays: 3 | 7 | null;
+  paymentTermsDays: 0 | 3 | 7 | null;
   /** What the partner asked for at sign-up; the team decides paymentTermsDays */
   requestedPaymentTermsDays: number | null;
   introducerId: string | null;
@@ -608,7 +608,7 @@ export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[
       preferredVehicle,
       preferredVehicleKey,
       preferredContact: contact.preferredContact === "email" || contact.preferredContact === "phone" || contact.preferredContact === "whatsapp" ? contact.preferredContact : null,
-      paymentTermsDays: contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : null,
+      paymentTermsDays: contact.paymentTermsDays === 0 || contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : null,
       requestedPaymentTermsDays: contact.requestedPaymentTermsDays ?? null,
       introducerId: contact.introducerId,
       introducerName: contact.introducerId ? (introducerNames.get(contact.introducerId) ?? null) : null,
@@ -668,7 +668,7 @@ export const getCorporatePartnerDetail = cache(async (id: string): Promise<Corpo
     preferredVehicle: contact.preferredVehicle && vehicleByKey(contact.preferredVehicle) ? (vehicleByKey(contact.preferredVehicle)?.name ?? contact.preferredVehicle) : "—",
     preferredVehicleKey: contact.preferredVehicle && vehicleByKey(contact.preferredVehicle) ? contact.preferredVehicle : null,
     preferredContact: contact.preferredContact === "email" || contact.preferredContact === "phone" || contact.preferredContact === "whatsapp" ? contact.preferredContact : null,
-    paymentTermsDays: contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : null,
+    paymentTermsDays: contact.paymentTermsDays === 0 || contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : null,
     requestedPaymentTermsDays: contact.requestedPaymentTermsDays ?? null,
     introducerId: contact.introducerId,
     introducerName: contact.introducerId

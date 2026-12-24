@@ -363,7 +363,7 @@ export async function dueNow(requestId: string): Promise<Due> {
   if (!chargeAllowed(r.paymentPlan, r.status)) return NOTHING;
   if (paid < upfront) return { cents: upfront - paid, purpose: "upfront", first: true };
   if (!payable(r.status)) return NOTHING;
-  if (r.invoiceTermsDays) return NOTHING;
+  if (r.invoiceTermsDays != null) return NOTHING;
   const due = balanceDueOn(r.paymentPlan, r.pickupAt);
   if (r.paymentPlan === "C" || r.balanceAttemptedAt || (due && amsterdamDay() >= due)) {
     return { cents: await amountDue(requestId), purpose: "pay", first: false };
@@ -909,14 +909,14 @@ export async function paymentView(requestId: string, locale: "en" | "nl"): Promi
   let paidLabel: string | null = null;
   const r = await booking(requestId);
   // Corporate credit bookings are invoiced. The card checkout does not apply.
-  if (r?.invoiceTermsDays) return null;
+  if (r?.invoiceTermsDays != null) return null;
   if (r) {
     const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
     const paid = await paidNet(requestId, mollieConfig()!.mode);
     const left = total - paid - (summary.first ? summary.due : 0);
     if (paid > 0 && left > 0) {
       paidLabel = formatCents(paid, locale);
-      const restOn = !r.balanceAttemptedAt && !r.invoiceTermsDays && (summary.first || r.mollieMandateId) ? balanceDueOn(r.paymentPlan, r.pickupAt) : null;
+      const restOn = !r.balanceAttemptedAt && r.invoiceTermsDays == null && (summary.first || r.mollieMandateId) ? balanceDueOn(r.paymentPlan, r.pickupAt) : null;
       rest = { label: formatCents(left, locale), on: restOn ? formatDay(new Date(`${restOn}T12:00:00Z`), locale) : "" };
     }
   }

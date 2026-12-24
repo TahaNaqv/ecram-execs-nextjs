@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { getCorporateContact } from "@/lib/corporate/access";
+import { rethrowControlFlow } from "@/lib/errors/report";
 import { PUBLIC_LOCALES } from "@/lib/i18n/config";
 import { currentLocale, getDict } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -87,8 +88,17 @@ export function PanelSkeleton() {
 
 /** Reads the sign-in, so it belongs inside <Suspense>. Shown above a form that a signed-in visitor doesn't need. */
 export async function SignedInNotice({ explain }: { explain?: boolean }) {
-  const [locale, d, contact] = await Promise.all([currentLocale(), getDict(), getCorporateContact()]);
-  if (!contact) return null;
+  let contact: Awaited<ReturnType<typeof getCorporateContact>> = null;
+  let locale: Awaited<ReturnType<typeof currentLocale>> = "en";
+  let d: Awaited<ReturnType<typeof getDict>> | null = null;
+  try {
+    [locale, d, contact] = await Promise.all([currentLocale(), getDict(), getCorporateContact()]);
+  } catch (err) {
+    rethrowControlFlow(err);
+    console.error("[corporate] signed-in notice failed", err);
+    return null;
+  }
+  if (!contact || !d) return null;
   const t = d.corporatePartner;
   return (
     <div className="mb-8 flex flex-col items-center text-center gap-3 border border-ink-225 bg-white p-5">

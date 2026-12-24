@@ -64,7 +64,7 @@ export async function payAtBooking(
   { consent, ipHash, locale, who, stay = false }: { consent: boolean; ipHash: string | null; locale: Locale; who: "guest" | "partner"; stay?: boolean },
 ): Promise<string | undefined> {
   // Invoice-terms partners settle on invoice; never open a Mollie checkout at booking.
-  if (!request.paymentPlan || !consent || request.invoiceTermsDays) return undefined;
+  if (!request.paymentPlan || !consent || request.invoiceTermsDays != null) return undefined;
   try {
     await recordConsent(request.id, ipHash);
     const back = await returnUrlFor(request, locale, who, stay);

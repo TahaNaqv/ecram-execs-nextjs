@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { amsterdamToday } from "@/lib/drivers/time";
 import { grossEuros, vatOf } from "./financials-vat";
@@ -165,7 +165,7 @@ export async function commissionFor(introducerId: string, month: string): Promis
 
 /** Every introducer with this month, this year and the last 12 months, and the invoice requests sent for them. */
 export async function introducerBoard(): Promise<IntroducerRow[]> {
-  const people = await db.select().from(schema.introducers).orderBy(schema.introducers.name);
+  const people = await db.select().from(schema.introducers).orderBy(asc(schema.introducers.createdAt), asc(schema.introducers.id));
   const partners = await db
     .select({
       id: schema.corporateContacts.id,
