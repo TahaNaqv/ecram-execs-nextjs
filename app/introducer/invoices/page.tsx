@@ -4,8 +4,15 @@ import { requireIntroducer } from "@/lib/introducers/session";
 import { db, schema } from "@/lib/db";
 import { formatCurrency } from "@/lib/pricing/rates";
 import { PortalShell } from "../shell";
+import { portalCard, portalHeading, portalMuted } from "../styles";
 
 export const instant = false;
+
+function statusClass(status: string) {
+  if (status === "paid") return "bg-[#ffffff]/15 text-[#ffffff]";
+  if (status === "pending_review" || status === "discrepancy_reported") return "bg-[#d4bc7d] text-[#0A1638]";
+  return "bg-white/10 text-[#ffffff]";
+}
 
 export default async function IntroducerInvoicesPage() {
   const introducer = await requireIntroducer();
@@ -23,13 +30,18 @@ export default async function IntroducerInvoicesPage() {
     .orderBy(desc(schema.introducerInvoices.billingPeriodStart));
   return (
     <PortalShell name={introducer.legalName || introducer.name}>
-      <h1 className="font-display text-3xl text-[#000f4d]">Self-billing invoices</h1>
+      <h1 className={portalHeading}>Self-billing invoices</h1>
       <div className="mt-6 grid gap-3">
-        {invoices.length === 0 ? <p className="text-sm text-[#556080]">No invoices have been generated yet.</p> : null}
+        {invoices.length === 0 ? <p className={portalMuted}>No invoices have been generated yet.</p> : null}
         {invoices.map((invoice) => (
-          <Link key={invoice.id} href={`/introducer/invoices/${invoice.id}`} className="rounded-2xl border border-[#d7dae2] bg-white p-4">
-            <p className="font-medium text-[#000f4d]">{invoice.invoiceNumber}</p>
-            <p className="mt-1 text-sm text-[#556080]">{invoice.billingPeriodStart} – {invoice.billingPeriodEnd} · {invoice.status.replaceAll("_", " ")} · {formatCurrency(invoice.totalIncVat / 100)}</p>
+          <Link key={invoice.id} href={`/introducer/invoices/${invoice.id}`} className={`${portalCard} block p-4 no-underline`}>
+            <span className="flex flex-wrap items-center justify-between gap-3">
+              <span className="font-sans text-[15px] font-semibold tracking-[0.04em] text-[#ffffff]">{invoice.invoiceNumber}</span>
+              <span className={`inline-flex rounded-full px-3 py-1 font-sans text-[11px] font-semibold tracking-[0.12em] uppercase ${statusClass(invoice.status)}`}>
+                {invoice.status.replaceAll("_", " ")}
+              </span>
+            </span>
+            <span className={`mt-2 block ${portalMuted}`}>{invoice.billingPeriodStart} – {invoice.billingPeriodEnd} · {formatCurrency(invoice.totalIncVat / 100)}</span>
           </Link>
         ))}
       </div>

@@ -13,8 +13,8 @@ import { passwordMeetsRules } from "@/lib/validation/partner-fields";
 const LOGIN_LOCK = { max: 8, minutes: 15 };
 
 export async function loginIntroducer(formData: FormData) {
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  const password = String(formData.get("password") ?? "");
+  const email = String(formData.get("portal_email") ?? formData.get("email") ?? "").trim().toLowerCase();
+  const password = String(formData.get("portal_secret") ?? formData.get("password") ?? "");
   const [person] = email
     ? await db.select().from(schema.introducers).where(sql`lower(${schema.introducers.email}) = ${email}`).limit(1)
     : [];

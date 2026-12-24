@@ -374,8 +374,8 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
 export async function login(_prev: CorporateState, formData: FormData): Promise<CorporateState> {
   const { corporatePartner: c } = await dictionaryFromForm(formData);
   const locale = formLocale(formData);
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  const password = normalizePassword(String(formData.get("password") ?? ""));
+  const email = String(formData.get("portal_email") ?? formData.get("email") ?? "").trim().toLowerCase();
+  const password = normalizePassword(String(formData.get("portal_secret") ?? formData.get("password") ?? ""));
   // Only the address is sent back to the form, never the password
   const values = { email };
   const refuse = (message: string) => ({ status: "error", message, fieldErrors: {}, values }) as const;

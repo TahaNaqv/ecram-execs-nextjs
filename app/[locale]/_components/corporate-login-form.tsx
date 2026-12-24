@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useState } from "react";
 import { login } from "@/lib/corporate/account-actions";
 import type { CorporateState } from "@/lib/corporate/state";
 import type { Locale } from "@/lib/i18n/config";
 import { Honeypot, Status, ghostClass, submitFullClass } from "@/app/[locale]/_components/corporate-ui";
 import { control, Field } from "@/app/[locale]/_components/form-field";
 import { EyeIcon, EyeOffIcon } from "@/app/(admin)/admin/_components/icons";
+import { useLoginAutofillLock } from "./portal-login-guard";
 
 export type LoginCopy = Record<
   "labelEmail" | "phEmail" | "labelPassword" | "loginCta" | "loggingIn" | "forgotLink" | "noAccount" | "signupLink" | "showPassword" | "hidePassword",
@@ -28,32 +29,28 @@ export function LoginForm({
   next?: string;
 }) {
   const [state, action, pending] = useActionState<CorporateState, FormData>(login, { status: "idle" });
-  const email = state.status === "error" ? state.values.email : "";
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [reveal, setReveal] = useState(false);
-
-  const [enabled, setEnabled] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setEnabled(true), 100);
-    return () => clearTimeout(timer);
-  }, []);
+  const emailLock = useLoginAutofillLock();
+  const passwordLock = useLoginAutofillLock();
 
   return (
-    <div className="mx-auto flex w-full max-w-[460px] flex-col gap-8">
-      <input type="text" name="prevent_autofill" id="prevent_autofill" defaultValue="" style={{ display: 'none' }} tabIndex={-1} />
-      <input type="password" name="password_prevent_autofill" id="password_prevent_autofill" defaultValue="" style={{ display: 'none' }} tabIndex={-1} />
-
-      <form key={state.status === "error" ? state.message + email : "fresh"} action={action} noValidate autoComplete="off" className="flex flex-col gap-6">
+    <div className="portal-login mx-auto flex w-full max-w-[460px] flex-col gap-8 font-sans">
+      <form action={action} noValidate autoComplete="off" className="flex flex-col gap-6">
         <Field idPrefix="c" label={t.labelEmail} name="email" className="border border-ink-225">
           <input
             id="c-email"
-            name="email"
-            type={enabled ? "email" : "text"}
+            name="portal_email"
+            type="email"
             required
             maxLength={200}
-            autoComplete="new-email"
+            autoComplete="new-password"
             placeholder={t.phEmail}
-            defaultValue={email}
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
             className={control}
+            {...emailLock}
           />
         </Field>
         <div className="flex flex-col gap-3">
@@ -61,12 +58,15 @@ export function LoginForm({
             <div className="relative w-full">
               <input
                 id="c-password"
-                name="password"
-                type={reveal ? "text" : (enabled ? "password" : "text")}
+                name="portal_secret"
+                type={reveal ? "text" : "password"}
                 required
                 autoComplete="new-password"
                 placeholder={t.phPassword ?? "••••••••"}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
                 className={`${control} pr-11`}
+                {...passwordLock}
               />
               <button
                 type="button"

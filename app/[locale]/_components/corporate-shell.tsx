@@ -20,12 +20,15 @@ export async function CorporateShell({
   route,
   heading,
   intro,
+  eyebrow,
   centered = false,
   children,
 }: {
   route: AppRoute;
   heading: string;
   intro?: string;
+  /** Overrides the Corporate Partner eyebrow, for the introducer sign-in screens that share this shell. */
+  eyebrow?: string;
   /** A primary form: the panel sits in the middle of the page, the same width as the other account forms. */
   centered?: boolean;
   children: ReactNode;
@@ -52,7 +55,7 @@ export async function CorporateShell({
         <section className="border-b border-ink-850">
           <div className="mx-auto flex max-w-[1280px] flex-col gap-5 px-4 pt-6 pb-8 sm:px-6 md:gap-6 md:px-8 md:pt-8 md:pb-10 2xl:max-w-[1440px]">
             <div className="mx-auto flex max-w-[720px] flex-col items-center gap-3 text-center md:gap-4">
-              <span className="font-display text-[11px] tracking-[0.28em] text-ink-450 md:text-[12px] md:tracking-[0.42em]">{t.eyebrow}</span>
+              <span className="font-display text-[11px] tracking-[0.28em] text-ink-450 md:text-[12px] md:tracking-[0.42em]">{eyebrow ?? t.eyebrow}</span>
               <h1 className="m-0 font-serif text-[clamp(30px,8vw,40px)] leading-[1.08] font-light text-white md:text-[clamp(36px,4.2vw,56px)]">
                 {heading}
               </h1>

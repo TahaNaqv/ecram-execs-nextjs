@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { requireIntroducer } from "@/lib/introducers/session";
 import { db, schema } from "@/lib/db";
 import { PortalShell } from "../shell";
+import { portalCard, portalHeading, portalLabel, portalMuted, portalValue } from "../styles";
 
 export const instant = false;
 
@@ -44,13 +45,13 @@ export default async function IntroducerProfilePage() {
   ];
   return (
     <PortalShell name={person.legalName || person.name}>
-      <h1 className="font-display text-3xl text-[#000f4d]">Profile</h1>
-      <p className="mt-2 text-sm text-[#556080]">These details are read-only. Contact Ecram Execs to update your identity, VAT, or bank information.</p>
-      <dl className="mt-6 grid gap-4 rounded-2xl border border-[#d7dae2] bg-white p-5 sm:grid-cols-2">
+      <h1 className={portalHeading}>Profile</h1>
+      <p className={`mt-2 ${portalMuted}`}>These details are read-only. Contact Ecram Execs to update your identity, VAT, or bank information.</p>
+      <dl className={`mt-6 grid gap-4 p-5 sm:grid-cols-2 ${portalCard}`}>
         {rows.map(([label, value]) => (
           <div key={label}>
-            <dt className="text-xs uppercase tracking-wide text-[#556080]">{label}</dt>
-            <dd className="mt-1 text-sm">{value}</dd>
+            <dt className={portalLabel}>{label}</dt>
+            <dd className={portalValue}>{value}</dd>
           </div>
         ))}
       </dl>

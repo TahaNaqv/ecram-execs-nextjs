@@ -12,5 +12,9 @@ export function ReviewCountdown({ deadline }: { deadline: string }) {
   const hours = Math.floor(left / 3_600_000);
   const minutes = Math.floor((left % 3_600_000) / 60_000);
   const seconds = Math.floor((left % 60_000) / 1000);
-  return <p className="text-sm text-[#000f4d]">Review window: {hours}h {minutes}m {seconds}s remaining</p>;
+  return (
+    <p className="m-0 font-sans text-[13px] tracking-[0.08em] text-[#d4bc7d] uppercase">
+      Review window: {hours}h {minutes}m {seconds}s remaining
+    </p>
+  );
 }

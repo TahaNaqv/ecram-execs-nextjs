@@ -3506,9 +3506,11 @@
   },
   "introducerPortal": {
     "metaTitle": "Introductieportaal — Ecram Execs",
+    "eyebrow": "INTRODUCTIEPORTAAL",
     "loginHeading": "Introductieportaal",
     "loginIntro": "Log in om commissie en self-billingfacturen te bekijken.",
     "email": "E-mail",
+    "phEmail": "u@bedrijf.nl",
     "password": "Wachtwoord",
     "signIn": "Inloggen",
     "loginError": "Deze inloggegevens zijn niet geaccepteerd.",

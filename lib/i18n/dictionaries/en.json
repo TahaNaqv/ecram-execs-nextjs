@@ -3501,9 +3501,11 @@
   },
   "introducerPortal": {
     "metaTitle": "Introducer Portal — Ecram Execs",
+    "eyebrow": "INTRODUCER PORTAL",
     "loginHeading": "Introducer Portal",
     "loginIntro": "Sign in to review commission and self-billing invoices.",
     "email": "Email",
+    "phEmail": "you@company.com",
     "password": "Password",
     "signIn": "Sign in",
     "loginError": "Those sign-in details were not accepted.",

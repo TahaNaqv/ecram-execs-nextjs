@@ -1443,3 +1443,15 @@ select:focus-visible {
   -webkit-text-fill-color: #081b62 !important;
   opacity: 1 !important;
 }
+
+/* Login autofill must keep the navy field colour and light text, including Chrome's yellow wash. */
+.portal-login input:-webkit-autofill,
+.portal-login input:-webkit-autofill:hover,
+.portal-login input:-webkit-autofill:focus,
+.portal-login input:-webkit-autofill:active {
+  -webkit-text-fill-color: #ffffff !important;
+  caret-color: #ffffff;
+  box-shadow: 0 0 0 1000px #0A1638 inset !important;
+  -webkit-box-shadow: 0 0 0 1000px #0A1638 inset !important;
+  transition: background-color 99999s ease-out;
+}
