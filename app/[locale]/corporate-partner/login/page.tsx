@@ -7,7 +7,7 @@ import { CorporateShell, SignedInNotice, corporateMetadata } from "../../_compon
 
 /** The form, with the page the visitor came from (read from the address, so it sits behind <Suspense>). */
 async function Form({ searchParams }: Pick<PageProps<"/[locale]/corporate-partner/login">, "searchParams">) {
-  const [locale, d, { next }] = await Promise.all([currentLocale(), getDict(), searchParams]);
+  const [locale, d, { next, setup }] = await Promise.all([currentLocale(), getDict(), searchParams]);
 
   return (
     <div className="mx-auto flex w-full max-w-[460px] flex-col gap-4">
@@ -15,11 +15,11 @@ async function Form({ searchParams }: Pick<PageProps<"/[locale]/corporate-partne
       <Suspense fallback={null}>
         <SignedInNotice />
       </Suspense>
+      {setup === "success" ? <p className="m-0 text-center text-[14px] text-ink-700">{d.corporatePartner.setupSuccess}</p> : null}
       <LoginForm
         locale={locale}
         copy={d.corporatePartner}
         forgotHref={localizedPath("/corporate-partner/forgot-password", locale)}
-        signupHref={localizedPath("/corporate-partner/signup", locale)}
         next={typeof next === "string" ? next : undefined}
       />
       <Link href={localizedPath("/introducer/login", locale)} className="text-center text-[13px] text-ink-700 underline underline-offset-4">

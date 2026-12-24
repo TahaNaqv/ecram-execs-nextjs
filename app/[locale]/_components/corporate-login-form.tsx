@@ -11,7 +11,7 @@ import { EyeIcon, EyeOffIcon } from "@/app/(admin)/admin/_components/icons";
 import { useLoginAutofillLock } from "./portal-login-guard";
 
 export type LoginCopy = Record<
-  "labelEmail" | "phEmail" | "labelPassword" | "loginCta" | "loggingIn" | "forgotLink" | "noAccount" | "signupLink" | "showPassword" | "hidePassword",
+  "labelEmail" | "phEmail" | "labelPassword" | "loginCta" | "loggingIn" | "forgotLink" | "signupClosed" | "showPassword" | "hidePassword",
   string
 > & { phPassword?: string };
 
@@ -19,13 +19,11 @@ export function LoginForm({
   locale,
   copy: t,
   forgotHref,
-  signupHref,
   next,
 }: {
   locale: Locale;
   copy: LoginCopy;
   forgotHref: string;
-  signupHref: string;
   next?: string;
 }) {
   const [state, action, pending] = useActionState<CorporateState, FormData>(login, { status: "idle" });
@@ -93,12 +91,7 @@ export function LoginForm({
         </button>
         <Status compact error={state.status === "error"}>{state.status === "error" ? state.message : undefined}</Status>
       </form>
-      <p className="m-0 text-[14px] text-ink-700">
-        {t.noAccount}{" "}
-        <Link href={signupHref} className="text-ink-950 underline underline-offset-4">
-          {t.signupLink}
-        </Link>
-      </p>
+      <p className="m-0 text-center text-[14px] text-ink-700">{t.signupClosed}</p>
     </div>
   );
 }

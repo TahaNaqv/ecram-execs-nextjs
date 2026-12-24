@@ -16,8 +16,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ loca
   const locale: Locale = raw === "nl" ? "nl" : "en";
   const id = req.nextUrl.searchParams.get("c")?.trim() ?? "";
   const code = req.nextUrl.searchParams.get("code")?.trim() ?? "";
-  const signup = localizedPath("/corporate-partner/signup", locale);
-  const fail = () => NextResponse.redirect(new URL(signup, req.url));
+  const login = localizedPath("/corporate-partner/login", locale);
+  const fail = () => NextResponse.redirect(new URL(login, req.url));
 
   // Require a real challenge id — never accept a bare 6-digit code without one.
   if (!/^[0-9a-f-]{36}$/i.test(id) || !/^[0-9]{6}$/.test(code)) {
@@ -57,5 +57,6 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ loca
     expires: new Date(until),
   });
 
-  return NextResponse.redirect(new URL(signup, req.url));
+  // Public sign-up is closed. An old activation link now lands on sign-in; invited users use the setup link.
+  return NextResponse.redirect(new URL(login, req.url));
 }

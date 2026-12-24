@@ -185,6 +185,8 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
     // A new sign-up has no partner row yet; the details sit on the challenge until this step.
     const [challengeRow] = await db.select().from(schema.corporateChallenges).where(eq(schema.corporateChallenges.id, id)).limit(1);
     if (!challengeRow) return { status: "locked", message: c.codeExpired };
+    // Public sign-up is closed. Password reset still finishes here; invited users set a password from their setup link.
+    if (challengeRow.purpose === "signup") return fail(c.signupClosed);
     const signup = (challengeRow.pendingSignup ?? null) as {
       email?: string;
       name?: string;
@@ -351,7 +353,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
     }
   } catch (err) {
     if (err instanceof Error && err.message === "CORPORATE_ALREADY_REGISTERED") {
-      return fail("This email is already registered.", { password: "This email is already registered." });
+      return fail(c.signupClosed, { password: c.signupClosed });
     }
     console.error("[corporate] complete failed", err);
     return fail(c.serverError);
@@ -368,28 +370,22 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
 }
 
 /**
- * Signs in with email and password. Every way of not getting in — unknown address, no password yet, wrong password,
- * a paused account — gives the same answer in the same time, so the form says nothing about who has an account.
+ * Signs in an existing corporate user. This never creates an account and never rejects an address for already being registered.
  */
 export async function login(_prev: CorporateState, formData: FormData): Promise<CorporateState> {
   const { corporatePartner: c } = await dictionaryFromForm(formData);
   const locale = formLocale(formData);
   const email = String(formData.get("portal_email") ?? formData.get("email") ?? "").trim().toLowerCase();
   const password = normalizePassword(String(formData.get("portal_secret") ?? formData.get("password") ?? ""));
-  // Only the address is sent back to the form, never the password
   const values = { email };
   const refuse = (message: string) => ({ status: "error", message, fieldErrors: {}, values }) as const;
-  const generic = () => refuse(interpolate(c.loginFailed, { max: LOGIN_LOCK.max, minutes: LOGIN_LOCK.minutes }));
 
-  if (String(formData.get("company_website") ?? "") !== "") return generic();
-  // Cheap refusals that hash nothing and say nothing about any account
-  if (!email || !password || email.length > 200 || password.length > PASSWORD_MAX) return generic();
+  if (String(formData.get("company_website") ?? "") !== "") return refuse(c.loginFailed);
+  if (!email || !password || email.length > 200 || password.length > PASSWORD_MAX) return refuse(c.loginFailed);
 
-  let signedIn = false;
   try {
     const { ipHash } = await visitor();
     const isDev = process.env.NODE_ENV !== "production";
-    // Counted before any hashing: hashing is the expensive part, and this form is linked from the home page
     if (!isDev && !withinLimit(`cp-login:${ipHash}`, LOGIN_IP_LIMIT.max, LOGIN_IP_LIMIT.windowMs)) return refuse(c.rateLimited);
 
     const users = schema.corporateUsers;
@@ -410,17 +406,20 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
       .where(sql`lower(${users.email}) = ${email}`)
       .limit(1);
 
-    if (portalUser && (!portalUser.active || portalUser.status !== "active" || portalUser.locked || portalUser.archivedAt || portalUser.contactLocked)) {
-      await verifyPassword(password, portalUser.passwordHash ?? DUMMY_HASH);
-      return generic();
-    }
-    if (portalUser?.passwordHash && portalUser.active && portalUser.status === "active" && !portalUser.locked && !portalUser.archivedAt && !portalUser.contactLocked) {
-      if (await verifyPassword(password, portalUser.passwordHash)) {
-        await db.update(users).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date() }).where(eq(users.id, portalUser.id));
-        await startSession(portalUser.accountId);
-        await createCorporatePortalSession(portalUser.id);
-        signedIn = true;
-      } else {
+    if (portalUser) {
+      if (!portalUser.active || portalUser.status === "suspended" || portalUser.archivedAt) {
+        await verifyPassword(password, portalUser.passwordHash ?? DUMMY_HASH);
+        return refuse(c.loginSuspended);
+      }
+      if (portalUser.status === "invited" || !portalUser.passwordHash) {
+        await verifyPassword(password, DUMMY_HASH);
+        return refuse(c.loginSetupIncomplete);
+      }
+      if (portalUser.locked || portalUser.contactLocked) {
+        await verifyPassword(password, portalUser.passwordHash);
+        return refuse(c.loginFailed);
+      }
+      if (!(await verifyPassword(password, portalUser.passwordHash))) {
         const nextLock = portalUser.failedLogins + 1 >= LOGIN_LOCK.max;
         await db
           .update(users)
@@ -429,54 +428,64 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
             lockedUntil: nextLock ? new Date(Date.now() + LOGIN_LOCK.minutes * 60 * 1000) : undefined,
           })
           .where(eq(users.id, portalUser.id));
+        return refuse(c.loginFailed);
       }
-    }
-
-    const t = schema.corporateContacts;
-    const [contact] = await db
-      .select({ id: t.id, passwordHash: t.passwordHash, locked: sql<boolean>`coalesce(${t.lockedUntil} > now(), false)`, archivedAt: t.archivedAt })
-      .from(t)
-      .where(eq(t.email, email))
-      .limit(1);
-
-    if (!signedIn && (!contact?.passwordHash || contact.locked || contact.archivedAt)) {
-      if (isDev && contact?.locked) {
-        console.warn(`[corporate] [DEV MODE] Account ${email} is currently locked due to failed attempts.`);
-      }
-      await verifyPassword(password, DUMMY_HASH); // the same work as a real check
-      return generic();
-    }
-    if (!signedIn && contact?.passwordHash && !(await verifyPassword(password, contact.passwordHash))) {
-      // One atomic statement, so parallel guesses can't all be counted as the first. The pause is a number the visitor
-      // is told about in advance and never confirmed afterwards, and a password reset lifts it.
-      const next = sql`${t.failedLogins} + 1 >= ${sql.raw(String(LOGIN_LOCK.max))}`;
-      await db
-        .update(t)
-        .set({
-          failedLogins: sql`case when ${next} then 0 else ${t.failedLogins} + 1 end`,
-          lockedUntil: sql`case when ${next} then now() + interval '${sql.raw(String(LOGIN_LOCK.minutes))} minutes' else ${t.lockedUntil} end`,
+      await db.update(users).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date() }).where(eq(users.id, portalUser.id));
+      await startSession(portalUser.accountId);
+      await createCorporatePortalSession(portalUser.id);
+    } else {
+      // Legacy company logins that predate corporate_users still live on the account contact.
+      const t = schema.corporateContacts;
+      const [contact] = await db
+        .select({
+          id: t.id,
+          passwordHash: t.passwordHash,
+          locked: sql<boolean>`coalesce(${t.lockedUntil} > now(), false)`,
+          archivedAt: t.archivedAt,
+          failedLogins: t.failedLogins,
         })
-        .where(and(eq(t.id, contact!.id), sql`(${t.lockedUntil} is null or ${t.lockedUntil} <= now())`));
-      return generic();
-    }
-
-    if (!signedIn && contact) {
-      const [adminUser] = await db
-        .select({ id: schema.corporateUsers.id, active: schema.corporateUsers.active, status: schema.corporateUsers.status })
-        .from(schema.corporateUsers)
-        .where(and(eq(schema.corporateUsers.corporateAccountId, contact.id), sql`lower(${schema.corporateUsers.email}) = ${email}`))
+        .from(t)
+        .where(sql`lower(${t.email}) = ${email}`)
         .limit(1);
-      if (adminUser && (!adminUser.active || adminUser.status !== "active")) return generic();
+      if (!contact) {
+        await verifyPassword(password, DUMMY_HASH);
+        return refuse(c.loginFailed);
+      }
+      if (contact.archivedAt) {
+        await verifyPassword(password, contact.passwordHash ?? DUMMY_HASH);
+        return refuse(c.loginSuspended);
+      }
+      if (!contact.passwordHash) {
+        await verifyPassword(password, DUMMY_HASH);
+        return refuse(c.loginSetupIncomplete);
+      }
+      if (contact.locked || !(await verifyPassword(password, contact.passwordHash))) {
+        if (!contact.locked) {
+          const nextLock = contact.failedLogins + 1 >= LOGIN_LOCK.max;
+          await db
+            .update(t)
+            .set({
+              failedLogins: nextLock ? 0 : contact.failedLogins + 1,
+              lockedUntil: nextLock ? new Date(Date.now() + LOGIN_LOCK.minutes * 60 * 1000) : contact.locked ? undefined : null,
+            })
+            .where(eq(t.id, contact.id));
+        }
+        return refuse(c.loginFailed);
+      }
       await db.update(t).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date(), lastAccessAt: new Date() }).where(eq(t.id, contact.id));
       await startSession(contact.id);
       await syncCompanyAdmin(contact.id);
+      const [adminUser] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.corporateAccountId, contact.id), sql`lower(${users.email}) = ${email}`))
+        .limit(1);
       if (adminUser) await createCorporatePortalSession(adminUser.id);
     }
   } catch (err) {
     console.error("[corporate] login failed", err);
     return refuse(c.serverError);
   }
-  // Back to the page the visitor was sent from, if it is one of the portal's
   redirect(safeNext(String(formData.get("next") ?? ""), locale) ?? localizedPath("/corporate-partner/account", locale));
 }
 

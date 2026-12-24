@@ -20,7 +20,7 @@ import { fillAdminLogin, CONSENTED_STATE } from "./helpers";
 
 test.skip(!SECRET, "Set CORPORATE_OTP_SECRET (the same value the server runs with) to run the Corporate Partner flow");
 
-const failedMessage = t.loginFailed.replace("{max}", "5").replace("{minutes}", "15");
+const failedMessage = t.loginFailed;
 
 /**
  * Waits for a refused sign-in to have been answered. The form is replaced after every answer, which empties the

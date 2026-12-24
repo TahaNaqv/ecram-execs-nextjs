@@ -22,8 +22,9 @@ export async function setupCorporatePassword(formData: FormData) {
   const confirm = normalizePassword(String(formData.get("confirm") ?? ""));
   const setup = localizedPath("/corporate-partner/setup-password", locale);
   const fail = `${setup}?token=${encodeURIComponent(token)}&error=1`;
-  if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX || password !== confirm || !passwordStrong(password)) redirect(fail);
+  if (!token || password.length < PASSWORD_MIN || password.length > PASSWORD_MAX || password !== confirm || !passwordStrong(password)) redirect(fail);
 
+  const tokenHash = hashInviteToken(token);
   const [user] = await db
     .select({
       id: schema.corporateUsers.id,
@@ -36,20 +37,22 @@ export async function setupCorporatePassword(formData: FormData) {
     })
     .from(schema.corporateUsers)
     .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, schema.corporateUsers.corporateAccountId))
-    .where(and(eq(schema.corporateUsers.inviteToken, hashInviteToken(token)), gt(schema.corporateUsers.inviteTokenExpiresAt, new Date())))
+    .where(and(eq(schema.corporateUsers.inviteToken, tokenHash), gt(schema.corporateUsers.inviteTokenExpiresAt, new Date())))
     .limit(1);
   if (!user || !user.active || user.status === "suspended" || user.archivedAt) redirect(`${setup}?error=expired`);
 
   const passwordHash = await hashPassword(password);
-  await db
+  const [saved] = await db
     .update(schema.corporateUsers)
     .set({ passwordHash, passwordSetAt: new Date(), inviteToken: null, inviteTokenExpiresAt: null, failedLogins: 0, lockedUntil: null, status: "active", active: true })
-    .where(eq(schema.corporateUsers.id, user.id));
+    .where(and(eq(schema.corporateUsers.id, user.id), eq(schema.corporateUsers.inviteToken, tokenHash), gt(schema.corporateUsers.inviteTokenExpiresAt, new Date())))
+    .returning({ id: schema.corporateUsers.id });
+  if (!saved) redirect(`${setup}?error=expired`);
   if (user.role === "company_admin") {
     await db
       .update(schema.corporateContacts)
       .set({ passwordHash, passwordSetAt: new Date(), verifiedAt: new Date(), failedLogins: 0, lockedUntil: null })
       .where(and(eq(schema.corporateContacts.id, user.corporateAccountId), sql`lower(${schema.corporateContacts.email}) = ${user.email.toLowerCase()}`));
   }
-  redirect(localizedPath("/corporate-partner/login", locale));
+  redirect(`${localizedPath("/corporate-partner/login", locale)}?setup=success`);
 }
