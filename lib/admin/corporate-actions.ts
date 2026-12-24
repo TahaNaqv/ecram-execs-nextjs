@@ -2,7 +2,7 @@
 
 import { db } from "@/lib/db";
 import { corporateContacts, quoteRequests, requestEvents } from "@/lib/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth/session";
 import { sendCorporateSetupLink } from "@/lib/corporate/invite";
@@ -10,7 +10,7 @@ import { corporateUsers } from "@/lib/db/schema";
 import { sendAccountDeleted } from "@/lib/email";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { splitDialPhone } from "@/lib/phone";
-import { emailTaken } from "@/lib/partners/email-unique";
+import { corporateContactEmailTaken } from "@/lib/partners/email-unique";
 import { billingEmailSchema, corporateVatSchema, dutchKvkSchema, E164, paymentTermsDaysFrom, paymentTermsSchema, toE164 } from "@/lib/validation/partner-fields";
 
 const phoneError = "Enter the phone in international format, starting with + and the country code.";
@@ -63,15 +63,8 @@ export async function addCorporatePartner(formData: FormData) {
   if (!billing.success) return { ok: false, error: "Enter a valid billing email." };
   const vatNumber = vat.data || null;
   const emailDomain = email.split("@")[1] || "corporate.nl";
-  const duplicateEmail = "An account with this email address already exists. Please use a unique email.";
-  if (await emailTaken(email)) return { ok: false, error: duplicateEmail };
-
-  const [existing] = await db
-    .select({ id: corporateContacts.id })
-    .from(corporateContacts)
-    .where(sql`lower(${corporateContacts.email}) = ${email}`)
-    .limit(1);
-  if (existing) return { ok: false, error: duplicateEmail };
+  const duplicateEmail = "This email is already used by an active corporate account.";
+  if (await corporateContactEmailTaken(email)) return { ok: false, error: duplicateEmail };
 
   try {
     const now = new Date();

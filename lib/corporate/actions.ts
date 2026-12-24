@@ -1,6 +1,6 @@
 "use server";
 
-import { and, count, eq, gt, isNotNull } from "drizzle-orm";
+import { and, count, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { after } from "next/server";
 import { db, schema } from "@/lib/db";
@@ -56,7 +56,7 @@ export async function requestCode(_prev: CorporateState, formData: FormData): Pr
     const [existingContact] = await db
       .select({ id: schema.corporateContacts.id })
       .from(schema.corporateContacts)
-      .where(and(eq(schema.corporateContacts.email, email), isNotNull(schema.corporateContacts.passwordHash)))
+      .where(and(sql`lower(${schema.corporateContacts.email}) = ${email}`, isNotNull(schema.corporateContacts.passwordHash), isNull(schema.corporateContacts.archivedAt)))
       .limit(1);
 
     if (existingContact) {

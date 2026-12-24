@@ -66,9 +66,9 @@ export default async function IntroducerDetailPage({ params }: { params: Promise
       />
       <Link
         href="/admin/introducers"
-        className="mt-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-zinc-500 transition-colors hover:text-zinc-950"
+        className="mt-3 inline-flex items-center gap-2 text-sm font-medium text-neutral-600 no-underline hover:text-neutral-900"
       >
-        <ArrowLeftIcon size={14} />
+        <ArrowLeftIcon size={16} />
         Back to Introducers
       </Link>
       {secrets ? <SetupInviteButton id={person.id} email={person.email ?? ""} passwordSet={Boolean(person.passwordSetAt)} /> : null}

@@ -805,7 +805,7 @@ export const corporateContacts = pgTable(
   "corporate_contacts",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    email: text("email").notNull().unique(),
+    email: text("email").notNull(),
     emailDomain: text("email_domain").notNull(),
     name: text("name").notNull(),
     position: text("position").notNull(),
@@ -860,6 +860,7 @@ export const corporateContacts = pgTable(
       .$onUpdate(() => new Date()),
   },
   (t) => [
+    uniqueIndex("corporate_contacts_email_active_key").on(sql`lower(${t.email})`).where(sql`${t.archivedAt} is null`),
     index("corporate_contacts_created_idx").on(t.createdAt),
     index("corporate_contacts_introducer_idx").on(t.introducerId),
     index("corporate_contacts_domain_idx").on(t.emailDomain),

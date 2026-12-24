@@ -414,6 +414,13 @@
       "when": 1798500000000,
       "tag": "0058_corporate_user_removed",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1798600000000,
+      "tag": "0059_corporate_contact_email_active",
+      "breakpoints": true
     }
   ]
 }

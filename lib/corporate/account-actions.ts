@@ -250,7 +250,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
         const [existing] = await tx
           .select({ id: schema.corporateContacts.id, passwordHash: schema.corporateContacts.passwordHash })
           .from(schema.corporateContacts)
-          .where(eq(schema.corporateContacts.email, signup.email))
+          .where(and(sql`lower(${schema.corporateContacts.email}) = ${signup.email.toLowerCase()}`, isNull(schema.corporateContacts.archivedAt)))
           .limit(1);
         // Admin-created accounts already have a password and wait for email proof; this step verifies them.
         if (existing?.passwordHash && !challenge.contactId) throw new Error("CORPORATE_ALREADY_REGISTERED");

@@ -12,7 +12,7 @@ import { commissionFor, isMonth, monthLabel, shiftMonth } from "@/lib/admin/intr
 import { amsterdamToday } from "@/lib/drivers/time";
 import { saveIntroducerPdf } from "@/lib/introducers/files";
 import { generateIntroducerInvoices, markIntroducerInvoicePaid, resolveIntroducerDiscrepancy } from "@/lib/introducers/invoices";
-import { emailTaken } from "@/lib/partners/email-unique";
+import { introducerEmailTaken } from "@/lib/partners/email-unique";
 import {
   fieldIssues,
   firstIssue,
@@ -103,8 +103,8 @@ export async function saveIntroducer(formData: FormData): Promise<SaveResult> {
   });
   if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
   const profile = parsed.data;
-  if (await emailTaken(profile.email, id ? { introducerId: id } : undefined)) {
-    return { error: "This email is already used by an introducer or another login.", fields: { email: "This email is already used by an introducer or another login." } };
+  if (await introducerEmailTaken(profile.email, id || undefined)) {
+    return { error: "This email is already used by another introducer.", fields: { email: "This email is already used by another introducer." } };
   }
 
   const agreement = secrets ? await pdfFromForm(formData.get("agreementPdf")) : null;
