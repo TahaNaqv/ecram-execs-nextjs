@@ -122,7 +122,7 @@ export function AgreementAndSetup({ partner, agreementLabel, viewLabel, setupLab
 
 export function AuthorisedUsersPanel({ partner, copy }: { partner: CorporatePartnerRow; copy: HubCopy }) {
   const router = useRouter();
-  const bookers = partner.users.filter((user) => user.role === "authorised_booker");
+  const bookers = partner.users.filter((user) => user.status !== "removed");
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -229,7 +229,7 @@ export function AuthorisedUsersPanel({ partner, copy }: { partner: CorporatePart
           <li key={user.id} className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs">
             <p className="m-0 font-semibold text-zinc-950">{user.name}</p>
             <p className="m-0 mt-1 text-zinc-600">{user.email}{user.phone ? ` · ${user.phone}` : ""}</p>
-            <p className="m-0 mt-1 text-zinc-700">{statusLabel(user.status, copy)}</p>
+            <p className="m-0 mt-1 text-zinc-700">{user.role === "company_admin" ? "Main Account Manager" : "Authorised booker"} · {statusLabel(user.status, copy)}</p>
             <div className="mt-3 flex flex-wrap gap-2">
                 <form
                 onSubmit={async (event) => {

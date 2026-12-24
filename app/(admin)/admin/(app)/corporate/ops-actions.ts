@@ -8,7 +8,7 @@ import { saveCorporateAgreement } from "@/lib/corporate/files";
 import { sendCorporateSetupLink } from "@/lib/corporate/invite";
 import { db, schema } from "@/lib/db";
 import { CORPORATE_USER_ROLES, type CorporateUserRole } from "@/lib/db/schema";
-import { corporateUserOnAccount } from "@/lib/partners/email-unique";
+import { corporateUserBlocksAdd, corporateUserOnAccount } from "@/lib/partners/email-unique";
 import { billingEmailSchema, corporateUserSchema, corporateVatSchema, dutchKvkSchema, fieldIssues, firstIssue, paymentTermsDaysFrom, paymentTermsSchema, pdfBytesIssue, pdfUploadIssue } from "@/lib/validation/partner-fields";
 
 async function audit(contactId: string, adminId: string, field: string, before: string | null, after: string | null) {
@@ -171,30 +171,66 @@ export async function addAuthorisedUser(formData: FormData) {
   });
   if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
   if (!parsed.data.phone) return { error: "Enter the phone number.", fields: { phone: "Enter the phone number." } };
-  const alreadyAdded = "This email is already added to this corporate account";
-  if (await corporateUserOnAccount(contactId, parsed.data.email)) return { error: alreadyAdded, fields: { email: alreadyAdded } };
+  const email = parsed.data.email.trim().toLowerCase();
+  const existing = await corporateUserOnAccount(contactId, email);
+  if (corporateUserBlocksAdd(existing)) {
+    const alreadyAdded = existing?.status === "invited"
+      ? "This email is already an invited user on this corporate account."
+      : "This email is already an active user on this corporate account.";
+    return { error: alreadyAdded, fields: { email: alreadyAdded } };
+  }
+  if (existing?.status === "suspended") {
+    const suspended = "This email is already a suspended user on this corporate account.";
+    return { error: suspended, fields: { email: suspended } };
+  }
   let user: { id: string } | undefined;
-  try {
+  if (existing) {
+    // A removed row still occupies the account email. Restore it and send a fresh setup link.
+    await db.delete(schema.corporateUserSessions).where(eq(schema.corporateUserSessions.userId, existing.id));
     [user] = await db
-      .insert(schema.corporateUsers)
-      .values({
-        corporateAccountId: contactId,
+      .update(schema.corporateUsers)
+      .set({
         name: parsed.data.fullName,
-        email: parsed.data.email.trim().toLowerCase(),
+        email,
         phone: parsed.data.phone,
         position: String(formData.get("position") ?? "").trim() || null,
         role: "authorised_booker",
         status: "invited",
         active: true,
+        passwordHash: null,
+        passwordSetAt: null,
+        inviteToken: null,
+        inviteTokenExpiresAt: null,
+        inviteSentAt: null,
+        failedLogins: 0,
+        lockedUntil: null,
       })
+      .where(eq(schema.corporateUsers.id, existing.id))
       .returning({ id: schema.corporateUsers.id });
-  } catch (error) {
-    const top = error as { code?: string; message?: string; cause?: { code?: string; message?: string; constraint_name?: string } };
-    const detail = `${top.cause?.constraint_name ?? ""} ${top.cause?.message ?? ""} ${top.message ?? ""}`.toLowerCase();
-    if (top.code === "23505" || top.cause?.code === "23505" || detail.includes("corporate_users_account_email_key") || detail.includes("duplicate key")) {
-      return { error: alreadyAdded, fields: { email: alreadyAdded } };
+  } else {
+    try {
+      [user] = await db
+        .insert(schema.corporateUsers)
+        .values({
+          corporateAccountId: contactId,
+          name: parsed.data.fullName,
+          email,
+          phone: parsed.data.phone,
+          position: String(formData.get("position") ?? "").trim() || null,
+          role: "authorised_booker",
+          status: "invited",
+          active: true,
+        })
+        .returning({ id: schema.corporateUsers.id });
+    } catch (error) {
+      const top = error as { code?: string; message?: string; cause?: { code?: string; message?: string; constraint_name?: string } };
+      const detail = `${top.cause?.constraint_name ?? ""} ${top.cause?.message ?? ""} ${top.message ?? ""}`.toLowerCase();
+      if (top.code === "23505" || top.cause?.code === "23505" || detail.includes("corporate_users_account_email_key") || detail.includes("duplicate key")) {
+        const alreadyAdded = "This email is already an active user on this corporate account.";
+        return { error: alreadyAdded, fields: { email: alreadyAdded } };
+      }
+      throw error;
     }
-    throw error;
   }
   await audit(contactId, admin.id, "authorisedUser", null, parsed.data.email);
   const invite = user ? await sendCorporateSetupLink(user.id) : { error: "The user was saved, but the setup link could not be sent." };
@@ -221,6 +257,7 @@ export async function setAuthorisedUserActive(formData: FormData) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return;
   const [current] = await db.select().from(schema.corporateUsers).where(eq(schema.corporateUsers.id, id)).limit(1);
   if (!current) return { error: "This authorised user could not be found." };
+  if (current.status === "removed") return { error: "This authorised user could not be found." };
   if (!active && current.role === "company_admin") {
     const admins = await activeManagers(current.corporateAccountId);
     if (admins.length <= 1) return { error: "Keep at least one active Main Account Manager on this company." };
@@ -251,8 +288,15 @@ export async function updateAuthorisedUser(formData: FormData) {
     role: roleOf(formData.get("role")),
   });
   if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
-  const alreadyAdded = "This email is already added to this corporate account";
-  if (await corporateUserOnAccount(current.corporateAccountId, parsed.data.email, id)) {
+  const clash = await corporateUserOnAccount(current.corporateAccountId, parsed.data.email, id);
+  if (clash) {
+    const alreadyAdded = clash.status === "invited"
+      ? "This email is already an invited user on this corporate account."
+      : clash.status === "suspended"
+        ? "This email is already a suspended user on this corporate account."
+        : clash.status === "removed"
+          ? "This email belongs to a removed user on this corporate account."
+          : "This email is already an active user on this corporate account.";
     return { error: alreadyAdded, fields: { email: alreadyAdded } };
   }
   if (current.role === "company_admin" && parsed.data.role !== "company_admin" && current.active && current.status !== "suspended") {
@@ -279,7 +323,18 @@ export async function removeAuthorisedUser(formData: FormData) {
     if (admins.length <= 1) return { error: "Keep at least one active Main Account Manager on this company." };
   }
   await db.delete(schema.corporateUserSessions).where(eq(schema.corporateUserSessions.userId, id));
-  await db.delete(schema.corporateUsers).where(eq(schema.corporateUsers.id, id));
+  await db
+    .update(schema.corporateUsers)
+    .set({
+      status: "removed",
+      active: false,
+      passwordHash: null,
+      passwordSetAt: null,
+      inviteToken: null,
+      inviteTokenExpiresAt: null,
+      inviteSentAt: null,
+    })
+    .where(eq(schema.corporateUsers.id, id));
   await audit(current.corporateAccountId, admin.id, "authorisedUser", current.email, null);
   saved(current.corporateAccountId);
   return { ok: true };
@@ -346,6 +401,8 @@ export async function sendPartnerSetupLink(formData: FormData) {
     .select({
       id: schema.corporateUsers.id,
       corporateAccountId: schema.corporateUsers.corporateAccountId,
+      status: schema.corporateUsers.status,
+      passwordHash: schema.corporateUsers.passwordHash,
     })
     .from(schema.corporateUsers)
     .where(and(eq(schema.corporateUsers.corporateAccountId, contactId), sql`lower(${schema.corporateUsers.email}) = ${email}`))
@@ -355,7 +412,14 @@ export async function sendPartnerSetupLink(formData: FormData) {
   if (existing) {
     await db
       .update(schema.corporateUsers)
-      .set({ name: contact.name, phone: contact.phone, role: "company_admin" })
+      .set({
+        name: contact.name,
+        phone: contact.phone,
+        role: "company_admin",
+        ...(existing.status === "removed"
+          ? { active: true, status: existing.passwordHash ? "active" as const : "invited" as const, inviteSentAt: null }
+          : {}),
+      })
       .where(and(eq(schema.corporateUsers.id, existing.id), eq(schema.corporateUsers.corporateAccountId, contactId)));
   } else {
     const [created] = await db

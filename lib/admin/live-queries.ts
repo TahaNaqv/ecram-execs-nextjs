@@ -457,7 +457,7 @@ export type CorporatePartnerRow = {
     email: string;
     phone: string | null;
     role: "company_admin" | "authorised_booker";
-    status: "invited" | "active" | "suspended";
+    status: "invited" | "active" | "suspended" | "removed";
   }[];
 };
 
@@ -625,7 +625,7 @@ export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[
       billingEmail: contact.billingEmail || contact.invoiceEmail || "",
       agreementPdfUrl: contact.agreementPdfUrl,
       users: userRows
-        .filter((user) => user.corporateAccountId === contact.id)
+        .filter((user) => user.corporateAccountId === contact.id && user.status !== "removed")
         .map((user) => ({
           id: user.id,
           name: user.name,

@@ -5,11 +5,11 @@ import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { monthCommission } from "@/lib/introducers/revenue";
 import { amsterdamToday } from "@/lib/drivers/time";
+import { ArrowLeftIcon } from "../../../_components/icons";
 import { PageBody, PageHeader, btn } from "../../../_components/ui";
 import { IntroducerRecordForm } from "../record-form";
-import { ActionForm } from "../../../_components/action-feedback";
-import { sendAccountSetupLink } from "../actions";
 import { ScheduleAUpload } from "../schedule-a-upload";
+import { SetupInviteButton } from "../setup-invite-button";
 
 export const instant = false;
 
@@ -64,14 +64,14 @@ export default async function IntroducerDetailPage({ params }: { params: Promise
         description="Identity, payout details, referred companies, and the account setup link."
         actions={<Link href="/admin/introducers/invoices" className={`${btn.base} ${btn.secondary} ${btn.md}`}>Invoices</Link>}
       />
-      <p className="mt-3 text-sm"><Link href="/admin/introducers" className="underline">Back to introducers</Link></p>
-      {secrets ? (
-        <ActionForm action={sendAccountSetupLink} success="Setup link sent." className="mt-4">
-          <input type="hidden" name="id" value={person.id} />
-          <button className={`${btn.base} ${btn.primary} ${btn.md}`}>Send Account Setup Link</button>
-          <span className="ml-3 text-sm text-zinc-500">{person.passwordSetAt ? "Password already set. Sending a new link lets them choose another." : "No password yet."}</span>
-        </ActionForm>
-      ) : null}
+      <Link
+        href="/admin/introducers"
+        className="mt-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-zinc-500 transition-colors hover:text-zinc-950"
+      >
+        <ArrowLeftIcon size={14} />
+        Back to Introducers
+      </Link>
+      {secrets ? <SetupInviteButton id={person.id} email={person.email ?? ""} passwordSet={Boolean(person.passwordSetAt)} /> : null}
       {secrets && person.agreementPdfUrl ? (
         <p className="mt-3 text-sm"><a className="underline" href={`/api/admin/introducers/file?key=${encodeURIComponent(person.agreementPdfUrl)}`}>View signed agreement</a></p>
       ) : null}

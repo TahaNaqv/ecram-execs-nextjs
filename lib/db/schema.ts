@@ -1048,7 +1048,7 @@ export const introducerCommissionRequests = pgTable(
 export const CORPORATE_USER_ROLES = ["company_admin", "authorised_booker"] as const;
 export type CorporateUserRole = (typeof CORPORATE_USER_ROLES)[number];
 export const corporateUserRole = pgEnum("corporate_user_role", CORPORATE_USER_ROLES);
-export const CORPORATE_USER_STATUSES = ["invited", "active", "suspended"] as const;
+export const CORPORATE_USER_STATUSES = ["invited", "active", "suspended", "removed"] as const;
 export type CorporateUserStatus = (typeof CORPORATE_USER_STATUSES)[number];
 
 /**
@@ -1075,7 +1075,7 @@ export const corporateUsers = pgTable(
     failedLogins: integer("failed_logins").notNull().default(0),
     lockedUntil: timestamp("locked_until", { withTimezone: true }),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
-    /** invited until the setup link is used, active afterwards, suspended when the team blocks the login. */
+    /** invited until the setup link is used, active afterwards, suspended when the team blocks the login, removed when the team takes the user off the account. */
     status: text("status").$type<CorporateUserStatus>().notNull().default("invited"),
     active: boolean("active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1088,7 +1088,7 @@ export const corporateUsers = pgTable(
     uniqueIndex("corporate_users_account_email_key").on(t.corporateAccountId, sql`lower(${t.email})`),
     uniqueIndex("corporate_users_invite_token_key").on(t.inviteToken).where(sql`${t.inviteToken} is not null`),
     index("corporate_users_account_idx").on(t.corporateAccountId),
-    check("corporate_users_status_known", sql`${t.status} in ('invited', 'active', 'suspended')`),
+    check("corporate_users_status_known", sql`${t.status} in ('invited', 'active', 'suspended', 'removed')`),
   ],
 );
 

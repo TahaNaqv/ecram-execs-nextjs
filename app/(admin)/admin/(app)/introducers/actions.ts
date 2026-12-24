@@ -6,28 +6,21 @@ import { refreshClientRouter } from "@/lib/admin/refresh-client";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { TEMPLATE_DEFAULTS, templateOverride } from "@/lib/admin/templates";
 import { requireArea } from "@/lib/auth/session";
-import { LANDING_LOCALE } from "@/lib/i18n/config";
-import { localizedPath } from "@/lib/i18n/pathnames";
 import { db, schema } from "@/lib/db";
 import { formatCurrency } from "@/lib/pricing/rates";
 import { commissionFor, isMonth, monthLabel, shiftMonth } from "@/lib/admin/introducers";
 import { amsterdamToday } from "@/lib/drivers/time";
 import { saveIntroducerPdf } from "@/lib/introducers/files";
-import { hashInviteToken } from "@/lib/introducers/session";
 import { generateIntroducerInvoices, markIntroducerInvoicePaid, resolveIntroducerDiscrepancy } from "@/lib/introducers/invoices";
-import { sendIntroducerInvite } from "@/lib/email";
 import { emailTaken } from "@/lib/partners/email-unique";
 import {
   fieldIssues,
   firstIssue,
   introducerCompanyDatesSchema,
   introducerProfileSchema,
-  INVITE_HOURS,
-  INVITE_RESEND_MS,
   pdfBytesIssue,
   pdfUploadIssue,
 } from "@/lib/validation/partner-fields";
-import { randomBytes } from "node:crypto";
 
 const BOOKKEEPER = "bookkeeper@ecramexecs.com";
 
@@ -275,30 +268,9 @@ export async function emailIntroducer(formData: FormData): Promise<{ ok: true } 
 export async function sendAccountSetupLink(formData: FormData): Promise<{ ok: true } | { error: string }> {
   const admin = await requireArea("/admin/introducers");
   if (admin.role !== "owner" && admin.role !== "manager") return { error: "Only an admin can send a setup link." };
-  const id = String(formData.get("id") ?? "");
-  if (!UUID.test(id)) return { error: "That introducer could not be found." };
-  const [person] = await db.select().from(schema.introducers).where(eq(schema.introducers.id, id)).limit(1);
-  if (!person?.email) return { error: "Add an email address before sending the setup link." };
-  if (person.status !== "active") return { error: "A terminated introducer cannot receive a setup link." };
-  if (person.inviteSentAt && Date.now() - person.inviteSentAt.getTime() < INVITE_RESEND_MS) {
-    return { error: "Wait five minutes before sending another setup link." };
-  }
-  const token = randomBytes(32).toString("base64url");
-  await db
-    .update(schema.introducers)
-    .set({
-      inviteToken: hashInviteToken(token),
-      inviteTokenExpiresAt: new Date(Date.now() + INVITE_HOURS * 60 * 60 * 1000),
-      inviteSentAt: new Date(),
-    })
-    .where(eq(schema.introducers.id, id));
-  const site = (process.env.SITE_URL ?? "").replace(/\/$/, "");
-  const sent = await sendIntroducerInvite({
-    to: person.email,
-    name: person.legalName || person.name,
-    link: `${site}${localizedPath("/introducer/setup-password", LANDING_LOCALE)}?token=${encodeURIComponent(token)}`,
-  });
-  if (!sent) return { error: "The setup email could not be sent." };
+  const { introducerInviteOrigin, sendIntroducerSetupInvite } = await import("@/lib/introducers/invite");
+  const result = await sendIntroducerSetupInvite(String(formData.get("id") ?? ""), await introducerInviteOrigin());
+  if ("error" in result) return { error: result.error };
   refreshBoard();
   return { ok: true };
 }

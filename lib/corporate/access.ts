@@ -38,6 +38,7 @@ export const getCorporateContact = cache(async (): Promise<CorporateContactPubli
               and ${schema.corporateUsers.passwordHash} is not null
               and ${schema.corporateUsers.active} = true
               and ${schema.corporateUsers.status} <> 'suspended'
+              and ${schema.corporateUsers.status} <> 'removed'
           ))`,
         ),
       )

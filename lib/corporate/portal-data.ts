@@ -218,7 +218,7 @@ export async function companyBillingProfile() {
       position: schema.corporateUsers.position,
     })
     .from(schema.corporateUsers)
-    .where(eq(schema.corporateUsers.corporateAccountId, accountId))
+    .where(and(eq(schema.corporateUsers.corporateAccountId, accountId), sql`${schema.corporateUsers.status} <> 'removed'`))
     .orderBy(asc(schema.corporateUsers.name));
   const terms = corporatePaymentTerms(user?.paymentTermsDays ?? contact?.paymentTermsDays);
   return {

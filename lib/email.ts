@@ -1467,17 +1467,17 @@ export async function sendCorporateInvite(input: { to: string; name: string; com
   return introducerMail(
     input.to,
     "Set up your Ecram Execs corporate account",
-    `<p>Dear ${first},</p><p>Your corporate partner account${company} is ready. Use the link below to choose your own password. The link expires in 7 days.</p><p><a href="${esc(input.link)}">Set your password</a></p><p>If you did not expect this message, contact enquiries@ecramexecs.com.</p>`,
+    `<p>Dear ${first},</p><p>Your corporate partner account${company} is ready. Use the link below to choose your own password. The link expires in 48 hours.</p><p><a href="${esc(input.link)}">Set your password</a></p><p>If you did not expect this message, contact enquiries@ecramexecs.com.</p>`,
   );
 }
 
-/** Account-setup link. The introducer chooses the password; the team never sees it. */
+/** Account-setup link. The introducer chooses the password; the team never sees it. The link expires in 48 hours. */
 export async function sendIntroducerInvite(input: { to: string; name: string; link: string }) {
   const first = esc(input.name.trim().split(/\s+/)[0] || "there");
   return introducerMail(
     input.to,
     "Set up your Ecram Execs introducer account",
-    `<p>Dear ${first},</p><p>Your introducer account is ready. Use the link below to choose your own password. The link expires in 7 days.</p><p><a href="${esc(input.link)}">Set your password</a></p><p>If you did not expect this message, contact enquiries@ecramexecs.com.</p>`,
+    `<p>Dear ${first},</p><p>Your introducer account is ready. Use the button below to choose your own password. The link expires in 48 hours.</p><p><a href="${esc(input.link)}" style="display:inline-block;background:#0a0a0b;color:#ffffff;padding:12px 18px;border-radius:8px;text-decoration:none;font-family:Arial,sans-serif;font-size:14px;font-weight:600">Set your password</a></p><p>Or copy this link into your browser:<br><a href="${esc(input.link)}">${esc(input.link)}</a></p><p>If you did not expect this message, contact enquiries@ecramexecs.com.</p>`,
   );
 }
 

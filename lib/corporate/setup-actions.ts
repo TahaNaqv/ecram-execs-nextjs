@@ -39,7 +39,7 @@ export async function setupCorporatePassword(formData: FormData) {
     .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, schema.corporateUsers.corporateAccountId))
     .where(and(eq(schema.corporateUsers.inviteToken, tokenHash), gt(schema.corporateUsers.inviteTokenExpiresAt, new Date())))
     .limit(1);
-  if (!user || !user.active || user.status === "suspended" || user.archivedAt) redirect(`${setup}?error=expired`);
+  if (!user || !user.active || user.status === "suspended" || user.status === "removed" || user.archivedAt) redirect(`${setup}?error=expired`);
 
   const passwordHash = await hashPassword(password);
   const [saved] = await db

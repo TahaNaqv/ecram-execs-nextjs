@@ -21,7 +21,7 @@ export const INTRODUCER_TYPES = ["individual", "company"] as const;
 export const VAT_STATUSES = ["nl_21", "eu_reverse_charge", "non_vat"] as const;
 export const INTRODUCER_STATUSES = ["active", "terminated"] as const;
 export const CORPORATE_USER_ROLES = ["company_admin", "authorised_booker"] as const;
-export const CORPORATE_USER_STATUSES = ["invited", "active", "suspended"] as const;
+export const CORPORATE_USER_STATUSES = ["invited", "active", "suspended", "removed"] as const;
 export const PAYMENT_TERMS = [3, 7] as const;
 /** Live hospitality keys. Spec aliases chocolate/newspaper map onto these. */
 export const HOSPITALITY_KEYS = ["champagne", "chocolates", "flowers", "newspapers"] as const;

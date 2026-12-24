@@ -26,7 +26,7 @@ export async function sendCorporateSetupLink(userId: string): Promise<{ ok: true
     .where(eq(schema.corporateUsers.id, userId))
     .limit(1);
   if (!user?.email) return { error: "Add an email address before sending the setup link." };
-  if (!user.active || user.status === "suspended") return { error: "This authorised user is suspended." };
+  if (!user.active || user.status === "suspended" || user.status === "removed") return { error: "This authorised user is suspended." };
   if (user.inviteSentAt && Date.now() - user.inviteSentAt.getTime() < INVITE_RESEND_MS) {
     return { error: "Wait five minutes before sending another setup link." };
   }

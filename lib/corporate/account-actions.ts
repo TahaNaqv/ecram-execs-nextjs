@@ -419,7 +419,7 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
     }
 
     if (portalUser) {
-      if (!portalUser.active || portalUser.status === "suspended" || portalUser.archivedAt) {
+      if (!portalUser.active || portalUser.status === "suspended" || portalUser.status === "removed" || portalUser.archivedAt) {
         await verifyPassword(password, portalUser.passwordHash ?? DUMMY_HASH);
         return refuse(c.loginSuspended);
       }

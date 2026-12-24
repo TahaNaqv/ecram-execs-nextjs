@@ -21,7 +21,7 @@ export async function emailTaken(email: string, except?: { introducerId?: string
   return Boolean(user);
 }
 
-/** True when this corporate account already has a portal user with the same lowercased email. */
+/** The portal user on this corporate account with the same lowercased email, including a removed row. */
 export async function corporateUserOnAccount(accountId: string, email: string, exceptUserId?: string) {
   const needle = email.trim().toLowerCase();
   const sameAccount = and(
@@ -29,6 +29,20 @@ export async function corporateUserOnAccount(accountId: string, email: string, e
     sql`lower(${schema.corporateUsers.email}) = ${needle}`,
     exceptUserId ? ne(schema.corporateUsers.id, exceptUserId) : undefined,
   );
-  const [user] = await db.select({ id: schema.corporateUsers.id }).from(schema.corporateUsers).where(sameAccount).limit(1);
-  return Boolean(user);
+  const [user] = await db
+    .select({
+      id: schema.corporateUsers.id,
+      status: schema.corporateUsers.status,
+      active: schema.corporateUsers.active,
+      role: schema.corporateUsers.role,
+    })
+    .from(schema.corporateUsers)
+    .where(sameAccount)
+    .limit(1);
+  return user ?? null;
+}
+
+/** Active and invited members block a second login on the same corporate account. */
+export function corporateUserBlocksAdd(user: { status: string; active: boolean } | null) {
+  return Boolean(user && user.active && (user.status === "active" || user.status === "invited"));
 }
