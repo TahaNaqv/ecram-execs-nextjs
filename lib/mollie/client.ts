@@ -25,7 +25,13 @@ export type MolliePayment = {
   method: string | null;
   isCancelable?: boolean;
   paidAt?: string | null;
-  metadata?: { requestId?: string } | null;
+  metadata?: {
+    requestId?: string;
+    type?: string;
+    period?: string;
+    invoiceNumber?: string;
+    corporateAccountId?: string;
+  } | null;
   sequenceType?: "oneoff" | "first" | "recurring";
   customerId?: string | null;
   /** Where Mollie sends the customer after they pay. */

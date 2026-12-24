@@ -8,18 +8,20 @@ import { isLoopbackOrigin, siteOrigin } from "./config";
  * on the deployed site the request host is used instead, so return links are not http://localhost/.../api/...
  */
 export async function publicOrigin(): Promise<string | null> {
-  const configured = siteOrigin();
-  if (configured && !isLoopbackOrigin(configured)) return configured;
   try {
     const h = await headers();
-    const host = (h.get("x-forwarded-host") ?? h.get("host") ?? "").split(",")[0]?.trim() ?? "";
-    if (!host || /[\s/]/.test(host)) return configured;
-    const forwarded = (h.get("x-forwarded-proto") ?? "").split(",")[0]?.trim();
-    const proto = forwarded === "http" || forwarded === "https" ? forwarded : isLoopbackOrigin(`http://${host}`) ? "http" : "https";
-    const origin = new URL(`${proto}://${host}`).origin;
-    if (configured && isLoopbackOrigin(origin)) return configured;
-    return origin;
+    const forwardedHost = (h.get("x-forwarded-host") ?? "").split(",")[0]?.trim() ?? "";
+    const host = forwardedHost || (h.get("host") ?? "").split(",")[0]?.trim() || "";
+    if (host && !/[\s/]/.test(host)) {
+      const forwarded = (h.get("x-forwarded-proto") ?? "").split(",")[0]?.trim();
+      const proto = forwarded === "http" || forwarded === "https" ? forwarded : isLoopbackOrigin(`http://${host}`) ? "http" : "https";
+      const origin = new URL(`${proto}://${host}`).origin;
+      if (!isLoopbackOrigin(origin) || !siteOrigin() || isLoopbackOrigin(siteOrigin()!)) return origin;
+    }
   } catch {
-    return configured;
+    // Server actions without a request still use the configured public origin.
   }
+  const configured = siteOrigin();
+  if (configured && !isLoopbackOrigin(configured)) return configured;
+  return configured;
 }

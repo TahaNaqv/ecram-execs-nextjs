@@ -296,6 +296,7 @@ export async function syncPeriodInvoices(accountId?: string) {
     ? await db.select().from(schema.corporatePeriodInvoices).where(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId))
     : await db.select().from(schema.corporatePeriodInvoices);
   for (const row of rows) {
+    if (row.state === "paid" || row.paidAt || row.molliePaymentId) continue;
     if (!row.moneybirdId || isMockMoneybirdId(row.moneybirdId)) continue;
     try {
       const remote = await liveGetInvoice(row.moneybirdId);

@@ -1113,6 +1113,8 @@ export const corporatePeriodInvoices = pgTable(
     totalCents: integer("total_cents"),
     url: text("url"),
     paymentUrl: text("payment_url"),
+    /** Mollie payment that collects this consolidated invoice. */
+    molliePaymentId: text("mollie_payment_id"),
     lastError: text("last_error"),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     paidAt: timestamp("paid_at", { withTimezone: true }),
@@ -1125,6 +1127,7 @@ export const corporatePeriodInvoices = pgTable(
   (t) => [
     uniqueIndex("corporate_period_invoices_account_period_key").on(t.corporateAccountId, t.period),
     uniqueIndex("corporate_period_invoices_moneybird_key").on(t.moneybirdId).where(sql`${t.moneybirdId} is not null`),
+    uniqueIndex("corporate_period_invoices_mollie_key").on(t.molliePaymentId).where(sql`${t.molliePaymentId} is not null`),
     check("corporate_period_invoices_period", sql`${t.period} ~ '^[0-9]{4}-[0-9]{2}$'`),
   ],
 );

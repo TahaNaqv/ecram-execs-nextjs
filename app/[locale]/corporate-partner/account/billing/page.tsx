@@ -2,8 +2,9 @@ import { Suspense } from "react";
 import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
+import { refreshConsolidatedPayments } from "@/lib/corporate/mollie-invoice";
 import { listConsolidatedInvoices } from "@/lib/corporate/portal-invoices";
-import { syncPeriodInvoices } from "@/lib/corporate/period-invoice";
+import { localizedPath } from "@/lib/i18n/pathnames";
 import { corporatePaymentTerms, requireCompanyAdmin } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { getDict } from "@/lib/i18n/get-dictionary";
@@ -36,7 +37,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
   let profile: Awaited<ReturnType<typeof companyBillingProfile>> = null;
   let details: Awaited<ReturnType<typeof billingDetails>> = null;
   try {
-    await syncPeriodInvoices(admin.id);
+    await refreshConsolidatedPayments(admin.id);
     [invoices, profile, details] = await Promise.all([listConsolidatedInvoices(), companyBillingProfile(), billingDetails(contact.id)]);
   } catch (err) {
     rethrowControlFlow(err);
@@ -118,9 +119,9 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
                     <td className="py-3">
                       <div className="flex flex-wrap items-center gap-2">
                         {invoice.status === "Open" ? (
-                          <a href={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} target="_blank" rel="noopener noreferrer" className={payButton}>{copy.invoicePayNow}</a>
+                          <a href={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} className={payButton}>{copy.invoicePayNow}</a>
                         ) : (
-                          <a href={invoice.receiptUrl ?? `/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} target="_blank" rel="noopener noreferrer" className={payButton}>{copy.invoiceViewReceipt}</a>
+                          <a href={`${localizedPath("/corporate-partner/account/billing/receipt", locale)}/${invoice.period}`} className={payButton}>{copy.invoiceViewReceipt}</a>
                         )}
                         <a href={`/api/corporate/invoices/${invoice.period}/pdf`} target="_blank" rel="noopener noreferrer" className={pdfButton}>
                           {copy.invoiceDownload}

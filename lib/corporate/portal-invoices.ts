@@ -4,7 +4,7 @@ import { db, schema } from "@/lib/db";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { getInvoiceUrl, isMockReceiptUrl, isMoneybirdLoginUrl, mockMoneybirdEnabled, mockReceiptUrl } from "@/lib/moneybird/config";
-import { isMockMoneybirdId, realMoneybirdInvoiceUrl } from "@/lib/moneybird/live";
+import { isMockMoneybirdId } from "@/lib/moneybird/live";
 import { fromInvoice, getInvoice } from "@/lib/moneybird/sync";
 import { partnerOwns } from "./bookings";
 import { corporatePaymentTerms, requireCompanyAdmin, type CorporatePaymentTerms } from "./portal-session";
@@ -20,6 +20,7 @@ export type ConsolidatedInvoice = {
   paymentUrl: string | null;
   /** Same hosted receipt, kept after the invoice is paid so View Receipt can open it. */
   receiptUrl: string | null;
+  paidAt: string | null;
   lines: { requestId: string; reference: string; pickupAt: string | null; route: string; amountCents: number; paid: boolean }[];
 };
 
@@ -207,6 +208,7 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
       url: schema.corporatePeriodInvoices.url,
       paymentUrl: schema.corporatePeriodInvoices.paymentUrl,
       moneybirdId: schema.corporatePeriodInvoices.moneybirdId,
+      molliePaymentId: schema.corporatePeriodInvoices.molliePaymentId,
       number: schema.corporatePeriodInvoices.number,
       state: schema.corporatePeriodInvoices.state,
       paidAt: schema.corporatePeriodInvoices.paidAt,
@@ -217,7 +219,7 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
     .catch((err) => {
       rethrowControlFlow(err);
       console.error("[corporate] could not read consolidated Moneybird invoices", err);
-      return [] as { period: string; url: string | null; paymentUrl: string | null; moneybirdId: string | null; number: string | null; state: string; paidAt: Date | null; sentAt: Date | null }[];
+      return [] as { period: string; url: string | null; paymentUrl: string | null; moneybirdId: string | null; molliePaymentId: string | null; number: string | null; state: string; paidAt: Date | null; sentAt: Date | null }[];
     });
   const savedByPeriod = new Map(saved.map((row) => [row.period, row]));
   return [...groups.entries()]
@@ -226,12 +228,8 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
       const stored = savedByPeriod.get(period);
       const invoiceDate = stored?.sentAt ? stored.sentAt.toISOString().slice(0, 10) : (sent.get(period) ?? lastDay(period));
       const issued = [...(numbers.get(period) ?? [])];
-      const storedPaid = Boolean(stored && !isMockMoneybirdId(stored.moneybirdId) && (stored.state === "paid" || stored.paidAt));
+      const storedPaid = Boolean(stored && (stored.state === "paid" || stored.paidAt) && (stored.molliePaymentId || !isMockMoneybirdId(stored.moneybirdId) || !stored.moneybirdId));
       const status = storedPaid || lines.every((line) => line.paid) ? "Paid" : "Open";
-      const consolidatedUrl = isMockMoneybirdId(stored?.moneybirdId)
-        ? null
-        : (realMoneybirdInvoiceUrl(stored?.paymentUrl) ?? realMoneybirdInvoiceUrl(stored?.url));
-      const bookingReceipt = realMoneybirdInvoiceUrl(payments.get(period));
       return {
         period,
         invoiceDate,
@@ -239,8 +237,9 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
         dueDate: invoiceDueDate(invoiceDate, terms),
         status,
         totalCents: lines.reduce((sum, line) => sum + line.amountCents, 0),
-        paymentUrl: status === "Open" ? consolidatedUrl : null,
-        receiptUrl: consolidatedUrl ?? bookingReceipt,
+        paymentUrl: null,
+        receiptUrl: null,
+        paidAt: stored?.paidAt ? stored.paidAt.toISOString() : null,
         lines,
       };
     });
@@ -283,17 +282,25 @@ export function invoiceCsv(invoices: ConsolidatedInvoice[]) {
   return rows.map((row) => row.map((cell) => (/[",\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell)).join(",")).join("\n");
 }
 
-export function invoiceHtml(company: string, invoice: ConsolidatedInvoice) {
+export function invoiceHtml(
+  company: string,
+  invoice: ConsolidatedInvoice,
+  vat?: { exclCents: number; vatLowCents: number; vatHighCents: number; inclCents: number },
+) {
   const esc = (value: string) => value.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] ?? ch);
   const lines = invoice.lines
     .map((line) => `<tr><td>${esc(line.reference)}</td><td>${esc(line.pickupAt ?? "")}</td><td>${esc(line.route)}</td><td style="text-align:right">€ ${(line.amountCents / 100).toFixed(2)}</td></tr>`)
     .join("");
+  const vatBlock = vat
+    ? `<p style="text-align:right">Excl. VAT € ${(vat.exclCents / 100).toFixed(2)}<br>VAT 9% € ${(vat.vatLowCents / 100).toFixed(2)}<br>VAT 21% € ${(vat.vatHighCents / 100).toFixed(2)}</p>`
+    : "";
   return `<!doctype html><html><body style="font-family:Georgia,serif;color:#10224f;padding:32px">
     <p style="letter-spacing:3px;font-size:11px">ECRAM EXECS</p>
-    <h1>Consolidated invoice ${esc(invoice.period)}</h1>
+    <h1>${invoice.status === "Paid" ? "VAT Invoice &amp; Payment Receipt" : "Consolidated invoice"} ${esc(invoice.invoiceNumber)}</h1>
     <p>${esc(company)}</p>
-    <p>Invoice date ${esc(invoice.invoiceDate)} · Due ${esc(invoice.dueDate ?? "—")} · ${esc(invoice.status)}</p>
+    <p>Period ${esc(invoice.period)} · Invoice date ${esc(invoice.invoiceDate)} · Due ${esc(invoice.dueDate ?? "—")} · ${esc(invoice.status)}${invoice.paidAt ? ` · Paid ${esc(invoice.paidAt)}` : ""}</p>
     <table style="width:100%;border-collapse:collapse" border="1" cellpadding="6"><thead><tr><th>Reference</th><th>Pickup</th><th>Route</th><th>Amount</th></tr></thead><tbody>${lines}</tbody></table>
+    ${vatBlock}
     <p style="text-align:right;font-size:18px">Total € ${(invoice.totalCents / 100).toFixed(2)}</p>
   </body></html>`;
 }

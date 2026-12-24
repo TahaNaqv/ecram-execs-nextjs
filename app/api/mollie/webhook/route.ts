@@ -1,5 +1,6 @@
 import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
+import { refreshCorporatePaymentByMollieId } from "@/lib/corporate/mollie-invoice";
 import { runPaymentSteps } from "@/lib/mollie/schedule";
 import { flushPayments, paymentByMollieId, refreshPayment, syncBookingPaymentStatus } from "@/lib/mollie/pay";
 
@@ -19,7 +20,15 @@ export async function POST(req: NextRequest) {
   }
 
   const row = await paymentByMollieId(id);
-  if (!row) return new NextResponse(null, { status: 200 });
+  if (!row) {
+    try {
+      await refreshCorporatePaymentByMollieId(id);
+      return new NextResponse(null, { status: 200 });
+    } catch (err) {
+      console.error("[mollie] corporate webhook failed", err instanceof Error ? err.message : err);
+      return new NextResponse(null, { status: 500 });
+    }
+  }
 
   try {
     // Busy with this payment right now (the customer's return, the sweep): ask Mollie to call again shortly

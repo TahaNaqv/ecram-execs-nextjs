@@ -1,5 +1,6 @@
 import "server-only";
 import { htmlToPdf } from "@/lib/introducers/invoice-pdf";
+import { consolidatedVat } from "./invoice-receipt";
 import { invoiceHtml, type ConsolidatedInvoice } from "./portal-invoices";
 
 const PAGE_WIDTH = 595;
@@ -39,7 +40,7 @@ export function textInvoicePdf(company: string, invoice: ConsolidatedInvoice): U
     `Consolidated invoice ${invoice.period}`,
     company,
     `Invoice ${invoice.invoiceNumber}`,
-    `Invoice date ${invoice.invoiceDate}  Due ${invoice.dueDate ?? "-"}  ${invoice.status}`,
+    `Invoice date ${invoice.invoiceDate}  Due ${invoice.dueDate ?? "-"}  ${invoice.status}${invoice.paidAt ? `  Paid ${invoice.paidAt}` : ""}`,
     "",
     "Reference    Pickup                 Route                                      Amount",
     ...invoice.lines.flatMap((line) =>
@@ -98,7 +99,8 @@ export function textInvoicePdf(company: string, invoice: ConsolidatedInvoice): U
 /** Prefer the HTML renderer; fall back to a plain PDF so the download still opens. */
 export async function renderConsolidatedInvoicePdf(company: string, invoice: ConsolidatedInvoice): Promise<Uint8Array> {
   try {
-    const pdf = await htmlToPdf(invoiceHtml(company, invoice));
+    const vat = await consolidatedVat(invoice);
+    const pdf = await htmlToPdf(invoiceHtml(company, invoice, vat));
     if (pdf.byteLength > 4 && pdf[0] === 0x25 && pdf[1] === 0x50 && pdf[2] === 0x44 && pdf[3] === 0x46) return pdf;
   } catch (err) {
     console.error("[corporate] invoice HTML renderer failed", err);
