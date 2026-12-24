@@ -1347,6 +1347,8 @@
       "emailAction": "E-mail",
       "callAction": "Bellen",
       "receivedRelative": "Ontvangen {when}",
+      "paymentTermsDays": "Payment Terms: {days} days",
+      "paymentTermsImmediate": "Payment Terms: Immediate",
       "viaSource": "via {source}",
       "routeOpen": "Openen in Google Maps",
       "routeNoKey": "De kaart is nog niet ingesteld. Bekijk de route via de link hierboven in Google Maps.",

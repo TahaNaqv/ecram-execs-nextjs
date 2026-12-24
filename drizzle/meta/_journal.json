@@ -421,6 +421,20 @@
       "when": 1798600000000,
       "tag": "0059_corporate_contact_email_active",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1798700000000,
+      "tag": "0060_corporate_period_invoices",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1798800000000,
+      "tag": "0061_corporate_period_paid_at",
+      "breakpoints": true
     }
   ]
 }

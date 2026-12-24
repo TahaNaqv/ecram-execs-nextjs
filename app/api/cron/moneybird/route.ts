@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { moneybirdConfigured } from "@/lib/moneybird/config";
 import { refreshChargeInvoices } from "@/lib/moneybird/charges";
 import { sweepMoneybird } from "@/lib/moneybird/sync";
+import { syncPeriodInvoices } from "@/lib/corporate/period-invoice";
 
 /**
  * Run by the server's crontab every ten minutes (docs/server-setup.md):
@@ -27,6 +28,7 @@ export async function POST(req: NextRequest) {
       console.error("[moneybird] close-protection sweep failed", err);
       return null;
     });
+    await syncPeriodInvoices().catch((err) => console.error("[moneybird] consolidated invoice sync failed", err));
     return NextResponse.json({ ok: true, ...result, charges });
   } catch (err) {
     console.error("[moneybird] sweep failed", err);

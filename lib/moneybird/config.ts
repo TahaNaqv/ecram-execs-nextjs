@@ -16,7 +16,7 @@ export type MoneybirdConfig = {
 };
 
 export function moneybirdConfig(): MoneybirdConfig | null {
-  const token = process.env.MONEYBIRD_TOKEN?.trim();
+  const token = process.env.MONEYBIRD_TOKEN?.trim() || process.env.MONEYBIRD_API_TOKEN?.trim();
   const administrationId = process.env.MONEYBIRD_ADMINISTRATION_ID?.trim();
   const ledgerRides = process.env.MONEYBIRD_LEDGER_RIDES?.trim();
   const ledgerExtras = process.env.MONEYBIRD_LEDGER_EXTRAS?.trim();
@@ -56,7 +56,7 @@ function isExternalInvoiceUrl(candidate: string | null | undefined): candidate i
 
 /** Local stand-in is on when the Moneybird token is the mock token. Used by invoice receipts. */
 export function mockMoneybirdEnabled() {
-  const token = process.env.MONEYBIRD_TOKEN?.trim() ?? "";
+  const token = process.env.MONEYBIRD_TOKEN?.trim() || process.env.MONEYBIRD_API_TOKEN?.trim() || "";
   return token === "mock" || token.startsWith("mock");
 }
 

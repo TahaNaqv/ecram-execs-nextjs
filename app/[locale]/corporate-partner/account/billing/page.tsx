@@ -3,6 +3,7 @@ import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
 import { listConsolidatedInvoices } from "@/lib/corporate/portal-invoices";
+import { syncPeriodInvoices } from "@/lib/corporate/period-invoice";
 import { corporatePaymentTerms, requireCompanyAdmin } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { getDict } from "@/lib/i18n/get-dictionary";
@@ -24,15 +25,18 @@ function euros(cents: number, locale: string) {
 }
 
 /** Invoices for the company admin. Authorised bookers receive 403. */
-async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string }> }) {
+async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string; reason?: string }> }) {
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing");
-  const payState = (await searchParams).pay;
+  const payQuery = await searchParams;
+  const payState = payQuery.pay;
+  const payReason = payQuery.reason?.trim() || "";
   const admin = await requireCompanyAdmin();
   const d = await getDict();
   let invoices: Awaited<ReturnType<typeof listConsolidatedInvoices>> = [];
   let profile: Awaited<ReturnType<typeof companyBillingProfile>> = null;
   let details: Awaited<ReturnType<typeof billingDetails>> = null;
   try {
+    await syncPeriodInvoices(admin.id);
     [invoices, profile, details] = await Promise.all([listConsolidatedInvoices(), companyBillingProfile(), billingDetails(contact.id)]);
   } catch (err) {
     rethrowControlFlow(err);
@@ -82,7 +86,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
             )}
           </div>
         </div>
-        {payState === "failed" ? <p className="mt-4 mb-0 text-[14px] text-[#ffffff]">{copy.invoicePayFailed}</p> : null}
+        {payState === "failed" ? <p className="mt-4 mb-0 text-[14px] text-[#ffffff]">{payReason || copy.invoicePayFailed}</p> : null}
         {invoices.length === 0 ? <p className="mt-4 mb-0 text-[14px] text-slate-300">{copy.invoicesEmpty}</p> : null}
         {invoices.length > 0 ? (
           <div className="mt-5 overflow-x-auto">
@@ -114,9 +118,9 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
                     <td className="py-3">
                       <div className="flex flex-wrap items-center gap-2">
                         {invoice.status === "Open" ? (
-                          <a href={invoice.paymentUrl ?? `/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} target="_blank" rel="noopener noreferrer" className={payButton}>{copy.invoicePayNow}</a>
+                          <a href={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} target="_blank" rel="noopener noreferrer" className={payButton}>{copy.invoicePayNow}</a>
                         ) : (
-                          <a href={invoice.receiptUrl ?? `/api/corporate/invoices/${invoice.period}/pdf`} target="_blank" rel="noopener noreferrer" className={payButton}>{copy.invoiceViewReceipt}</a>
+                          <a href={invoice.receiptUrl ?? `/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} target="_blank" rel="noopener noreferrer" className={payButton}>{copy.invoiceViewReceipt}</a>
                         )}
                         <a href={`/api/corporate/invoices/${invoice.period}/pdf`} target="_blank" rel="noopener noreferrer" className={pdfButton}>
                           {copy.invoiceDownload}

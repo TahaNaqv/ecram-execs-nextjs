@@ -172,6 +172,8 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
       corporateUserId: portalUser?.id ?? null,
       poReference: bookingFields.data.poCostCentreRef,
       invoiceTermsDays: contact.paymentTermsDays === 0 || contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : 7,
+      // Corporate credit is invoiced. A 3- or 7-day account is never sent to a card checkout.
+      paymentPlan: null,
       source: "portal",
       ipHash,
       userAgent,

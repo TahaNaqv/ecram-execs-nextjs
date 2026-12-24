@@ -45,7 +45,7 @@ function mockReceipt(moneybirdId: string) {
 }
 
 export async function startReceiptPayment(moneybirdId: string): Promise<{ url: string } | { error: string; status: number }> {
-  const token = process.env.MONEYBIRD_TOKEN?.trim() ?? "";
+  const token = process.env.MONEYBIRD_TOKEN?.trim() || process.env.MONEYBIRD_API_TOKEN?.trim() || "";
   const mock = token === "mock" || token.startsWith("mock");
   if (!mock || !moneybirdId.startsWith("mock_")) return { error: "Receipt payment is not available", status: 404 };
   const [invoice] = await db

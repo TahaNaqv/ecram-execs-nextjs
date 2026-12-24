@@ -1093,6 +1093,42 @@ export const corporateUsers = pgTable(
   ],
 );
 
+/**
+ * One Moneybird sales invoice for a corporate account's consolidated month.
+ * Pay Now creates and sends it when the hosted payment page is not stored yet.
+ */
+export const corporatePeriodInvoices = pgTable(
+  "corporate_period_invoices",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    corporateAccountId: uuid("corporate_account_id")
+      .notNull()
+      .references(() => corporateContacts.id, { onDelete: "cascade" }),
+    /** YYYY-MM */
+    period: text("period").notNull(),
+    reference: text("reference").notNull(),
+    moneybirdId: text("moneybird_id"),
+    number: text("number"),
+    state: text("state").notNull().default("draft"),
+    totalCents: integer("total_cents"),
+    url: text("url"),
+    paymentUrl: text("payment_url"),
+    lastError: text("last_error"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("corporate_period_invoices_account_period_key").on(t.corporateAccountId, t.period),
+    uniqueIndex("corporate_period_invoices_moneybird_key").on(t.moneybirdId).where(sql`${t.moneybirdId} is not null`),
+    check("corporate_period_invoices_period", sql`${t.period} ~ '^[0-9]{4}-[0-9]{2}$'`),
+  ],
+);
+
 /** Signed-in corporate portal sessions. The cookie holds the raw token; only its hash is stored. */
 export const corporateUserSessions = pgTable(
   "corporate_user_sessions",
@@ -1483,6 +1519,7 @@ export type DriverBreakBlock = typeof driverBreakBlocks.$inferSelect;
 export type DriverApplication = typeof driverApplications.$inferSelect;
 export type CorporateContact = typeof corporateContacts.$inferSelect;
 export type CorporateUser = typeof corporateUsers.$inferSelect;
+export type CorporatePeriodInvoice = typeof corporatePeriodInvoices.$inferSelect;
 export type BookingMessage = typeof bookingMessages.$inferSelect;
 export type MoneybirdInvoice = typeof moneybirdInvoices.$inferSelect;
 export type Payment = typeof payments.$inferSelect;

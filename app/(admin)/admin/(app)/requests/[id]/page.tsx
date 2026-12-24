@@ -295,6 +295,11 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
                 {isCorporateBooking(r) ? d.admin.requests.segmentBusiness : d.admin.requests.segmentPublic}
               </span>
             </p>
+            {creditDays === 3 || creditDays === 7 ? (
+              <p className="m-0 text-sm font-medium text-zinc-800">{interpolate(rd.paymentTermsDays, { days: creditDays })}</p>
+            ) : creditDays === 0 ? (
+              <p className="m-0 text-sm font-medium text-zinc-800">{rd.paymentTermsImmediate}</p>
+            ) : null}
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-zinc-500">
               <span className="whitespace-nowrap rounded-md bg-zinc-100 px-1.5 py-0.5 font-mono text-xs text-zinc-700">{r.reference}</span>
               <span aria-hidden="true">·</span>
@@ -345,9 +350,9 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           {leadCopy ? <p className={feeOnly && r.status === "confirmed" ? "mt-1 leading-5 text-amber-900/80" : "leading-5"}>{leadCopy}</p> : null}
         </div>
       ) : null}
-      {creditDays != null ? (
+      {creditDays != null && creditDays !== 0 && creditDays !== 3 && creditDays !== 7 ? (
         <p className={`${(feeOnly && r.status === "confirmed") || leadCopy ? "mt-2" : "mt-4"} rounded-lg bg-sky-50 px-4 py-3 text-sm text-sky-950 ring-1 ring-inset ring-sky-200`}>
-          {creditDays === 0 ? "Corporate Credit — Immediate" : `Corporate Credit — Net ${creditDays} Days`}
+          {`Corporate Credit — Net ${creditDays} Days`}
         </p>
       ) : null}
 

@@ -14,13 +14,47 @@ function euros(cents: number) {
   return new Intl.NumberFormat("en-GB", { style: "currency", currency: "EUR" }).format(cents / 100);
 }
 
+async function loadPeriodReceipt(moneybirdId: string) {
+  const [period] = await db
+    .select()
+    .from(schema.corporatePeriodInvoices)
+    .where(eq(schema.corporatePeriodInvoices.moneybirdId, moneybirdId))
+    .limit(1);
+  if (!period?.number) return null;
+  const [company] = await db
+    .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, period.corporateAccountId))
+    .limit(1);
+  const issued = period.sentAt ? period.sentAt.toISOString().slice(0, 10) : null;
+  const paid = period.state === "paid";
+  return {
+    invoice: {
+      requestId: null as string | null,
+      number: period.number,
+      state: period.state,
+      sentAt: period.sentAt,
+      paidAt: paid ? period.sentAt : null,
+      unpaidCents: paid ? 0 : period.totalCents,
+      totalCents: period.totalCents,
+    },
+    booking: { reference: period.reference, invoiceTermsDays: company?.paymentTermsDays ?? null, corporateContactId: period.corporateAccountId },
+    issued,
+    due: issued ? invoiceDueDate(issued, company?.paymentTermsDays ?? null) : null,
+    paid,
+    amountCents: period.totalCents ?? 0,
+  };
+}
+
 async function loadReceipt(moneybirdId: string) {
   const [invoice] = await db
     .select()
     .from(schema.moneybirdInvoices)
     .where(and(eq(schema.moneybirdInvoices.moneybirdId, moneybirdId), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)))
     .limit(1);
-  if (!invoice?.requestId || !invoice.number) return null;
+  if (!invoice) return loadPeriodReceipt(moneybirdId);
+  if (!invoice.number) return null;
+  if (!invoice.requestId) return loadPeriodReceipt(moneybirdId);
   const [booking] = await db
     .select({
       reference: schema.quoteRequests.reference,

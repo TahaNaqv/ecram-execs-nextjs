@@ -4,6 +4,7 @@ import { db, schema } from "@/lib/db";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { getInvoiceUrl, isMockReceiptUrl, isMoneybirdLoginUrl, mockMoneybirdEnabled, mockReceiptUrl } from "@/lib/moneybird/config";
+import { isMockMoneybirdId, realMoneybirdInvoiceUrl } from "@/lib/moneybird/live";
 import { fromInvoice, getInvoice } from "@/lib/moneybird/sync";
 import { partnerOwns } from "./bookings";
 import { corporatePaymentTerms, requireCompanyAdmin, type CorporatePaymentTerms } from "./portal-session";
@@ -200,21 +201,46 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
     .limit(1);
   const bookingTerms = bookings.map((row) => corporatePaymentTerms(row.invoiceTermsDays)).find((days) => days != null) ?? null;
   const terms = corporatePaymentTerms(paymentTermsDays) ?? corporatePaymentTerms(contact?.paymentTermsDays) ?? bookingTerms ?? 7;
+  const saved = await db
+    .select({
+      period: schema.corporatePeriodInvoices.period,
+      url: schema.corporatePeriodInvoices.url,
+      paymentUrl: schema.corporatePeriodInvoices.paymentUrl,
+      moneybirdId: schema.corporatePeriodInvoices.moneybirdId,
+      number: schema.corporatePeriodInvoices.number,
+      state: schema.corporatePeriodInvoices.state,
+      paidAt: schema.corporatePeriodInvoices.paidAt,
+      sentAt: schema.corporatePeriodInvoices.sentAt,
+    })
+    .from(schema.corporatePeriodInvoices)
+    .where(eq(schema.corporatePeriodInvoices.corporateAccountId, contactId))
+    .catch((err) => {
+      rethrowControlFlow(err);
+      console.error("[corporate] could not read consolidated Moneybird invoices", err);
+      return [] as { period: string; url: string | null; paymentUrl: string | null; moneybirdId: string | null; number: string | null; state: string; paidAt: Date | null; sentAt: Date | null }[];
+    });
+  const savedByPeriod = new Map(saved.map((row) => [row.period, row]));
   return [...groups.entries()]
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([period, lines]) => {
-      const invoiceDate = sent.get(period) ?? lastDay(period);
+      const stored = savedByPeriod.get(period);
+      const invoiceDate = stored?.sentAt ? stored.sentAt.toISOString().slice(0, 10) : (sent.get(period) ?? lastDay(period));
       const issued = [...(numbers.get(period) ?? [])];
-      const status = lines.every((line) => line.paid) ? "Paid" : "Open";
+      const storedPaid = Boolean(stored && !isMockMoneybirdId(stored.moneybirdId) && (stored.state === "paid" || stored.paidAt));
+      const status = storedPaid || lines.every((line) => line.paid) ? "Paid" : "Open";
+      const consolidatedUrl = isMockMoneybirdId(stored?.moneybirdId)
+        ? null
+        : (realMoneybirdInvoiceUrl(stored?.paymentUrl) ?? realMoneybirdInvoiceUrl(stored?.url));
+      const bookingReceipt = realMoneybirdInvoiceUrl(payments.get(period));
       return {
         period,
         invoiceDate,
-        invoiceNumber: issued.length === 1 ? issued[0] : `C-${period.replace("-", "")}`,
+        invoiceNumber: stored?.number || (issued.length === 1 ? issued[0] : `C-${period.replace("-", "")}`),
         dueDate: invoiceDueDate(invoiceDate, terms),
         status,
         totalCents: lines.reduce((sum, line) => sum + line.amountCents, 0),
-        paymentUrl: status === "Open" ? (payments.get(period) ?? null) : null,
-        receiptUrl: payments.get(period) ?? null,
+        paymentUrl: status === "Open" ? consolidatedUrl : null,
+        receiptUrl: consolidatedUrl ?? bookingReceipt,
         lines,
       };
     });

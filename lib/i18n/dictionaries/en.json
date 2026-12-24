@@ -1343,6 +1343,8 @@
       "emailAction": "Email",
       "callAction": "Call",
       "receivedRelative": "Received {when}",
+      "paymentTermsDays": "Payment Terms: {days} days",
+      "paymentTermsImmediate": "Payment Terms: Immediate",
       "viaSource": "via {source}",
       "routeOpen": "Open in Google Maps",
       "routeNoKey": "The map is not set up yet. Use the link above to see the route in Google Maps.",

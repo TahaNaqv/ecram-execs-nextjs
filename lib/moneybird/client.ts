@@ -22,6 +22,7 @@ export type MoneybirdContact = { id: string; customer_id?: string | null };
 
 export type MoneybirdSalesInvoice = {
   id: string;
+  contact_id?: string | null;
   invoice_id: string | null;
   reference: string | null;
   state: string;
