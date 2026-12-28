@@ -12,11 +12,14 @@ export type BookingRow = {
   reference: string;
   name: string;
   entity: string | null;
+  email: string;
+  passengerName: string | null;
   pickupAt: string | null;
   status: RequestStatus;
   detail: string | null;
   missing: boolean;
   past: boolean;
+  extraKeys: string[];
 };
 
 /** Close protection / add-on booking lists: 10 rows per page with footer controls. */
@@ -45,7 +48,7 @@ export function BookingsCard({
           <p className="mt-0.5 text-xs text-zinc-500">{description}</p>
         </div>
         <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium tabular-nums text-zinc-700">
-          {rows.length >= 50 ? "50+" : rows.length}
+          {rows.length}
         </span>
       </header>
       {rows.length === 0 ? (

@@ -9,7 +9,7 @@ import { DEFAULT_LOCALE } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
 import { readAddonOffers } from "@/lib/addons/offers";
 import { cleanExtras, TRAILER_KEY } from "@/lib/pricing/extras";
-import type { RequestStatus } from "@/lib/quotes/constants";
+import { lifecycleBadgeStatus, type RequestStatus } from "@/lib/quotes/constants";
 import { Card, PageBody, PageHeader, Skeleton } from "../../_components/ui";
 import { addonLabel, LOW_STOCK } from "./addon-rules";
 import { AvailabilityCard, StockCard, SuppliersCard, type AvailabilityRow, type StockRow, type SupplierRow } from "./addons-manager";
@@ -30,21 +30,33 @@ const upcoming = sql`(${q.pickupAt} is null or greatest(${q.pickupAt}, ${q.retur
 /** Over: the pick-up (and the return journey) was before today in Amsterdam. */
 const past = sql<boolean>`(${q.pickupAt} is not null and greatest(${q.pickupAt}, ${q.returnAt}) < (now() at time zone 'Europe/Amsterdam')::date)`;
 
-/** The bookings the lists show: still to come, or in the last 30 days (the client, 29 Nov 2026: a past one vanished). */
+/** The bookings the lists show. Cancelled ones are left out; filters on the page narrow the rest. */
 const LISTED_STATUSES: RequestStatus[] = [...OPEN_STATUSES, "completed"];
-const recentOrUpcoming = sql`(${q.pickupAt} is null or greatest(${q.pickupAt}, ${q.returnAt}) >= (now() at time zone 'Europe/Amsterdam')::date - 30)`;
 
 /**
- * Up to 50 bookings matching `extra`: the ones to come first, soonest first, then the last 30 days, latest first (marked
- * past). Cancelled ones are left out. Explicit columns: security notes never leave the server.
+ * Bookings matching `extra`: the ones to come first, soonest first, then past ones, latest first (marked past).
+ * Explicit columns: security notes never leave the server.
  */
 function listedBookings(extra: SQL | undefined) {
   return db
-    .select({ id: q.id, reference: q.reference, name: q.name, entity: q.entity, pickupAt: q.pickupAt, status: q.status, extras: q.extras, closeProtection: q.closeProtection, companyId: q.protectionCompanyId, past })
+    .select({
+      id: q.id,
+      reference: q.reference,
+      name: q.name,
+      entity: q.entity,
+      email: q.email,
+      passengerName: q.passengerName,
+      pickupAt: q.pickupAt,
+      status: q.status,
+      paymentStatus: q.paymentStatus,
+      extras: q.extras,
+      closeProtection: q.closeProtection,
+      companyId: q.protectionCompanyId,
+      past,
+    })
     .from(q)
-    .where(and(inArray(q.status, LISTED_STATUSES), recentOrUpcoming, extra))
-    .orderBy(sql`${past} asc`, sql`case when ${past} then null else ${q.pickupAt} end asc nulls last`, sql`${q.pickupAt} desc`)
-    .limit(50);
+    .where(and(inArray(q.status, LISTED_STATUSES), extra))
+    .orderBy(sql`${past} asc`, sql`case when ${past} then null else ${q.pickupAt} end asc nulls last`, sql`${q.pickupAt} desc`);
 }
 
 export const instant = false;
@@ -121,12 +133,41 @@ async function Addons() {
       <BookingsTabs
         statusLabels={statusLabels}
         protection={cpBookings.map((b) => ({
-          ...b,
+          id: b.id,
+          reference: b.reference,
+          name: b.name,
+          entity: b.entity,
+          email: b.email,
+          passengerName: b.passengerName,
+          pickupAt: b.pickupAt,
+          status: lifecycleBadgeStatus(b.status, (b.paymentStatus ?? "").toUpperCase() === "PAID"),
           detail: approver ? (b.companyId ? (companyName.get(b.companyId) ?? "—") : "No company yet") : null,
           // A past booking without a company is history, not something to arrange
           missing: approver && !b.companyId && !b.past,
+          past: b.past,
+          extraKeys: [],
         }))}
-        addons={addonBookings.map((b) => ({ ...b, detail: addonsLine(b.extras), missing: false }))}
+        addons={addonBookings.map((b) => ({
+          id: b.id,
+          reference: b.reference,
+          name: b.name,
+          entity: b.entity,
+          email: b.email,
+          passengerName: b.passengerName,
+          pickupAt: b.pickupAt,
+          status: lifecycleBadgeStatus(b.status, (b.paymentStatus ?? "").toUpperCase() === "PAID"),
+          detail: addonsLine(b.extras),
+          missing: false,
+          past: b.past,
+          extraKeys: cleanExtras(b.extras).map((pick) => pick.key),
+        }))}
+        addonTypes={[
+          { key: "champagne", label: "Champagne" },
+          { key: "chocolates", label: "Chocolate" },
+          { key: "flowers", label: "Flowers" },
+          { key: "newspapers", label: "Newspaper" },
+          { key: "trailer", label: "Trailer" },
+        ]}
       />
       {approver ? (
         <ProtectionCompaniesCard

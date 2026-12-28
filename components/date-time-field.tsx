@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { amsterdamParts, hour24From12, MIN_PICKUP_LEAD_MINUTES, validateNLBookingLeadTime } from "@/lib/time/amsterdam";
+import { amsterdamParts, hour24From12, isBeforeLead, MIN_PICKUP_LEAD_MINUTES, validateNLBookingLeadTime } from "@/lib/time/amsterdam";
 
 const LEAD_ERROR = "Bookings must be placed with enough notice (Netherlands time).";
 
@@ -56,6 +56,25 @@ const display = (day: Day, time: Time) => {
   return `${pad(day.d)}-${pad(day.m)}-${pad(day.y, 4)} ${h12}:${pad(time.min)} ${period}`;
 };
 const iso = (day: Day, time: Time) => `${dayKey(day)}T${pad(time.h)}:${pad(time.min)}`;
+const MUTED = "opacity-35 cursor-not-allowed pointer-events-none text-slate-400";
+
+function wallOf(day: Day, time: Time) {
+  return iso(day, time);
+}
+
+function firstValidTime(day: Day, nowWall: string, leadMinutes: number): Time | null {
+  for (let h = 0; h < 24; h++) {
+    for (let min = 0; min < 60; min++) {
+      if (!isBeforeLead(wallOf(day, { h, min }), nowWall, leadMinutes)) return { h, min };
+    }
+  }
+  return null;
+}
+
+function slotBlocked(day: Day | null, time: Time, nowWall: string, leadMinutes: number) {
+  if (!day) return false;
+  return isBeforeLead(wallOf(day, time), nowWall, leadMinutes);
+}
 
 export function parseDateTime(text: string): { day: Day; time: Time } | null {
   const t = text.trim();
@@ -102,6 +121,7 @@ export function DateTimeField({
   allowTyping = false,
   fillCell = false,
   appearance = "site",
+  variant = "default",
   onValueChange,
   defaultOpen = false,
   onDone,
@@ -128,6 +148,8 @@ export function DateTimeField({
   fillCell?: boolean;
   /** The public booking popup is navy. The admin form uses the light admin panel instead. */
   appearance?: "site" | "admin";
+  /** Concierge chat only: white field on the dark widget. Other calendars keep their existing field colours. */
+  variant?: "default" | "chat";
   onValueChange?: (value: string) => void;
   /** Shows the calendar as soon as the field appears, without taking the keyboard's focus (a field that is the answer to a question). */
   defaultOpen?: boolean;
@@ -372,12 +394,10 @@ export function DateTimeField({
     return result.isValid ? "" : leadError;
   })();
   const setHour12 = (h12: number) => {
-    setTimeChosen(true);
-    commit(day, { h: hour24From12(h12, period), min: time.min });
+    chooseTime({ h: hour24From12(h12, period), min: time.min });
   };
   const setPeriod = (next: "AM" | "PM") => {
-    setTimeChosen(true);
-    commit(day, { h: hour24From12(hour12, next), min: time.min });
+    chooseTime({ h: hour24From12(hour12, next), min: time.min });
   };
   const applyToday = () => {
     const now = nowInNetherlands();
@@ -389,21 +409,39 @@ export function DateTimeField({
     setActive(now.day);
   };
   const selectedTooSoon = calendarError !== "";
+  const nowWall = iso(nowInNetherlands().day, nowInNetherlands().time);
+  const measureDay = day ?? today;
+  const dayBlocked = (cell: Day) => isBeforeLead(`${dayKey(cell)}T23:59`, nowWall, effectiveLead);
+  const hourBlocked = (h12: number, mark: "AM" | "PM") => {
+    if (!measureDay) return false;
+    const h = hour24From12(h12, mark);
+    return Array.from({ length: 60 }, (_, min) => min).every((min) => slotBlocked(measureDay, { h, min }, nowWall, effectiveLead));
+  };
+  const minuteBlocked = (min: number) => slotBlocked(measureDay, { h: time.h, min }, nowWall, effectiveLead);
+  const periodBlocked = (mark: "AM" | "PM") => Array.from({ length: 12 }, (_, i) => i + 1).every((h12) => hourBlocked(h12, mark));
+  const chooseTime = (next: Time) => {
+    if (measureDay && slotBlocked(measureDay, next, nowWall, effectiveLead)) return;
+    setTimeChosen(true);
+    commit(day, next);
+  };
 
   const admin = appearance === "admin";
+  const chat = variant === "chat";
   const navBtn = admin
     ? "grid size-6 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-zinc-700 [-webkit-text-fill-color:#3f3f46] hover:bg-zinc-100 disabled:cursor-default disabled:opacity-25"
     : "grid size-6 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-[#f4f4f5] hover:bg-white/10 disabled:cursor-default disabled:opacity-25";
   const column = "min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
-  const optionCls = (selected: boolean) =>
-    `block h-7 w-full max-w-full cursor-pointer overflow-visible rounded border-0 px-0 text-center text-[13px] font-medium tabular-nums leading-7 disabled:cursor-not-allowed disabled:hover:bg-transparent ${
-      admin
-        ? selected
-          ? "bg-zinc-950 text-white [-webkit-text-fill-color:#ffffff] disabled:bg-zinc-100 disabled:text-zinc-300 disabled:[-webkit-text-fill-color:#d4d4d8]"
-          : "bg-transparent text-zinc-800 [-webkit-text-fill-color:#27272a] hover:bg-zinc-100 disabled:text-zinc-300 disabled:[-webkit-text-fill-color:#d4d4d8]"
-        : selected
-          ? "time-option bg-[#f4f4f5] text-[#081b62] [-webkit-text-fill-color:#081b62] disabled:text-[#616fa7] disabled:[-webkit-text-fill-color:#616fa7]"
-          : "time-option bg-transparent text-[#f4f4f5] [-webkit-text-fill-color:#f4f4f5] hover:bg-white/10 disabled:text-[#616fa7] disabled:[-webkit-text-fill-color:#616fa7]"
+  const optionCls = (selected: boolean, blocked = false) =>
+    `block h-7 w-full max-w-full overflow-visible rounded border-0 px-0 text-center text-[13px] font-medium tabular-nums leading-7 disabled:hover:bg-transparent ${
+      blocked
+        ? `${MUTED} bg-transparent [-webkit-text-fill-color:#94a3b8]`
+        : admin
+          ? selected
+            ? "cursor-pointer bg-zinc-950 text-white [-webkit-text-fill-color:#ffffff]"
+            : "cursor-pointer bg-transparent text-zinc-800 [-webkit-text-fill-color:#27272a] hover:bg-zinc-100"
+          : selected
+            ? "time-option cursor-pointer bg-[#f4f4f5] text-[#081b62] [-webkit-text-fill-color:#081b62]"
+            : "time-option cursor-pointer bg-transparent text-[#f4f4f5] [-webkit-text-fill-color:#f4f4f5] hover:bg-white/10"
     }`;
 
   return (
@@ -443,7 +481,9 @@ export function DateTimeField({
         aria-haspopup={allowTyping ? undefined : "dialog"}
         aria-expanded={allowTyping ? undefined : open}
         aria-controls={!allowTyping && open ? dialogId : undefined}
-        className={`${(className || "").replace(/\bp-0\b/, "")} min-w-0 flex-1 leading-normal ${allowTyping ? "" : "cursor-pointer"} text-[16px] ${size === "md" ? "" : "md:text-[13.5px]"} bg-transparent outline-none`}
+        className={`${(className || "").replace(/\bp-0\b/, "")} min-w-0 flex-1 leading-normal ${allowTyping ? "" : "cursor-pointer"} text-[16px] ${size === "md" ? "" : "md:text-[13.5px]"} ${
+          chat ? "bg-white text-slate-900 placeholder:text-slate-400" : "bg-transparent"
+        } outline-none`}
         onClick={allowTyping ? undefined : () => (open ? closePicker(false) : openPicker())}
         onKeyDown={(e) => {
           if (allowTyping || open || (e.key !== "Enter" && e.key !== " " && e.key !== "ArrowDown")) return;
@@ -471,9 +511,11 @@ export function DateTimeField({
         className={`calendar-trigger relative z-[2] grid size-7 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent transition-colors ${
           admin
             ? "text-zinc-500 [-webkit-text-fill-color:#71717a] hover:bg-zinc-100 hover:text-zinc-950 hover:[-webkit-text-fill-color:#09090b]"
-            : tone === "dark"
-              ? "text-[#f4f4f5] [-webkit-text-fill-color:#f4f4f5] hover:bg-white/15 hover:text-[#f4f4f5]"
-              : "text-[#3f3f46] [-webkit-text-fill-color:#3f3f46] hover:bg-[#f4f4f5] hover:text-[#09090b] hover:[-webkit-text-fill-color:#09090b]"
+            : chat
+              ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              : tone === "dark"
+                ? "text-[#f4f4f5] [-webkit-text-fill-color:#f4f4f5] hover:bg-white/15 hover:text-[#f4f4f5]"
+                : "text-[#3f3f46] [-webkit-text-fill-color:#3f3f46] hover:bg-[#f4f4f5] hover:text-[#09090b] hover:[-webkit-text-fill-color:#09090b]"
         }`}
       >
         <CalendarIcon />
@@ -524,31 +566,39 @@ export function DateTimeField({
                         if (n === null) return <td key={j} />;
                         const cell: Day = { y: view.y, m: view.m, d: n };
                         const chosen = sameDay(cell, day);
+                        const blocked = Boolean(today) && dayBlocked(cell);
                         return (
                           <td key={j} className="p-0">
                             <button
                               type="button"
                               data-day={dayKey(cell)}
+                              disabled={blocked}
+                              aria-disabled={blocked}
                               aria-pressed={chosen}
                               aria-label={longDate.format(new Date(Date.UTC(cell.y, cell.m - 1, cell.d)))}
-                              tabIndex={sameDay(cell, active) ? 0 : -1}
+                              tabIndex={blocked ? -1 : sameDay(cell, active) ? 0 : -1}
                               onClick={() => {
+                                if (blocked) return;
                                 const live = nowInNetherlands();
                                 setToday(live.day);
                                 setClock(live.time);
                                 setActive(cell);
+                                const liveWall = iso(live.day, live.time);
+                                const nextTime = slotBlocked(cell, time, liveWall, effectiveLead) ? (firstValidTime(cell, liveWall, effectiveLead) ?? time) : time;
                                 setTimeChosen(true);
-                                commit(cell, time);
+                                commit(cell, nextTime);
                               }}
-                              className={`mx-auto grid size-8 max-w-full cursor-pointer place-items-center rounded-md border-0 p-0 text-[13px] tabular-nums disabled:cursor-not-allowed ${
-                                admin
-                                  ? chosen
-                                    ? "bg-zinc-950 font-semibold text-white [-webkit-text-fill-color:#ffffff] disabled:bg-zinc-200 disabled:text-zinc-400 disabled:[-webkit-text-fill-color:#a1a1aa]"
-                                    : "bg-transparent text-zinc-800 [-webkit-text-fill-color:#27272a] hover:bg-zinc-100 disabled:text-zinc-300 disabled:[-webkit-text-fill-color:#d4d4d8]"
-                                  : chosen
-                                    ? "bg-[#f4f4f5] font-semibold text-[#081b62] [-webkit-text-fill-color:#081b62] disabled:text-[#616fa7] disabled:[-webkit-text-fill-color:#616fa7]"
-                                    : "bg-transparent text-[#f4f4f5] [-webkit-text-fill-color:#f4f4f5] hover:bg-white/10 disabled:text-[#616fa7] disabled:[-webkit-text-fill-color:#616fa7]"
-                              } ${sameDay(cell, today) && !chosen ? (admin ? "ring-1 ring-inset ring-zinc-400" : "ring-1 ring-inset ring-[#d4d4d8]") : ""}`}
+                              className={`mx-auto grid size-8 max-w-full place-items-center rounded-md border-0 p-0 text-[13px] tabular-nums ${
+                                blocked
+                                  ? `${MUTED} bg-transparent [-webkit-text-fill-color:#94a3b8]`
+                                  : admin
+                                    ? chosen
+                                      ? "cursor-pointer bg-zinc-950 font-semibold text-white [-webkit-text-fill-color:#ffffff]"
+                                      : "cursor-pointer bg-transparent text-zinc-800 [-webkit-text-fill-color:#27272a] hover:bg-zinc-100"
+                                    : chosen
+                                      ? "cursor-pointer bg-[#f4f4f5] font-semibold text-[#081b62] [-webkit-text-fill-color:#081b62]"
+                                      : "cursor-pointer bg-transparent text-[#f4f4f5] [-webkit-text-fill-color:#f4f4f5] hover:bg-white/10"
+                              } ${sameDay(cell, today) && !chosen && !blocked ? (admin ? "ring-1 ring-inset ring-zinc-400" : "ring-1 ring-inset ring-[#d4d4d8]") : ""}`}
                             >
                               {n}
                             </button>
@@ -565,8 +615,23 @@ export function DateTimeField({
                 {Array.from({ length: 12 }, (_, i) => {
                   const h12 = i + 1;
                   const selected = hour12 === h12;
+                  const blocked = hourBlocked(h12, period);
                   return (
-                    <button key={h12} type="button" role="option" data-time-part="hour" data-value={h12} aria-selected={selected} onClick={() => setHour12(h12)} className={optionCls(selected)}>
+                    <button
+                      key={h12}
+                      type="button"
+                      role="option"
+                      data-time-part="hour"
+                      data-value={h12}
+                      disabled={blocked}
+                      aria-disabled={blocked}
+                      aria-selected={selected}
+                      onClick={() => {
+                        if (blocked) return;
+                        setHour12(h12);
+                      }}
+                      className={optionCls(selected, blocked)}
+                    >
                       {pad(h12)}
                     </button>
                   );
@@ -575,6 +640,7 @@ export function DateTimeField({
               <div role="listbox" aria-label={copy.minute} className={column}>
                 {minutes.map((m) => {
                   const selected = time.min === m;
+                  const blocked = minuteBlocked(m);
                   return (
                     <button
                       key={m}
@@ -582,12 +648,14 @@ export function DateTimeField({
                       role="option"
                       data-time-part="minute"
                       data-value={m}
+                      disabled={blocked}
+                      aria-disabled={blocked}
                       aria-selected={selected}
                       onClick={() => {
-                        setTimeChosen(true);
-                        commit(day, { ...time, min: m });
+                        if (blocked) return;
+                        chooseTime({ ...time, min: m });
                       }}
-                      className={optionCls(selected)}
+                      className={optionCls(selected, blocked)}
                     >
                       {pad(m)}
                     </button>
@@ -597,8 +665,23 @@ export function DateTimeField({
               <div role="listbox" aria-label={copy.period} className={column}>
                 {(["AM", "PM"] as const).map((p) => {
                   const selected = period === p;
+                  const blocked = periodBlocked(p);
                   return (
-                    <button key={p} type="button" role="option" data-time-part="period" data-value={p} aria-selected={selected} onClick={() => setPeriod(p)} className={optionCls(selected)}>
+                    <button
+                      key={p}
+                      type="button"
+                      role="option"
+                      data-time-part="period"
+                      data-value={p}
+                      disabled={blocked}
+                      aria-disabled={blocked}
+                      aria-selected={selected}
+                      onClick={() => {
+                        if (blocked) return;
+                        setPeriod(p);
+                      }}
+                      className={optionCls(selected, blocked)}
+                    >
                       {p.toLowerCase()}
                     </button>
                   );
@@ -618,7 +701,18 @@ export function DateTimeField({
             >
               {copy.clear}
             </button>
-            <button type="button" onClick={applyToday} className={`cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[11px] font-medium ${admin ? "text-zinc-500 hover:text-zinc-950" : "text-[#aab2cf] hover:text-[#f4f4f5]"}`}>
+            <button
+              type="button"
+              disabled={today !== null && dayBlocked(today)}
+              aria-disabled={today !== null && dayBlocked(today)}
+              onClick={() => {
+                if (today !== null && dayBlocked(today)) return;
+                applyToday();
+              }}
+              className={`border-0 bg-transparent px-1 py-0.5 text-[11px] font-medium ${
+                today !== null && dayBlocked(today) ? MUTED : admin ? "cursor-pointer text-zinc-500 hover:text-zinc-950" : "cursor-pointer text-[#aab2cf] hover:text-[#f4f4f5]"
+              }`}
+            >
               {copy.today}
             </button>
           </div>

@@ -285,8 +285,11 @@ select optgroup {
 }
 
 [role="dialog"]:not(.guests-landing-modal) button:disabled {
-  color: #9eb6e8 !important;
-  -webkit-text-fill-color: #9eb6e8 !important;
+  color: #94a3b8 !important;
+  -webkit-text-fill-color: #94a3b8 !important;
+  opacity: 0.35 !important;
+  cursor: not-allowed !important;
+  pointer-events: none !important;
 }
 
 [role="dialog"]:not(.guests-landing-modal) button[aria-pressed="true"],
@@ -1411,10 +1414,14 @@ select:focus-visible {
 }
 
 :root[data-theme="navy"] .light-surface .journey-fields [role="dialog"] [role="listbox"] button:disabled,
-[role="dialog"]:not(.guests-landing-modal) [role="listbox"] button:disabled {
+[role="dialog"]:not(.guests-landing-modal) [role="listbox"] button:disabled,
+[role="dialog"]:not(.guests-landing-modal) [role="listbox"] button:disabled[aria-selected="true"] {
   background-color: transparent !important;
-  color: #9eb6e8 !important;
-  -webkit-text-fill-color: #9eb6e8 !important;
+  color: #94a3b8 !important;
+  -webkit-text-fill-color: #94a3b8 !important;
+  opacity: 0.35 !important;
+  cursor: not-allowed !important;
+  pointer-events: none !important;
 }
 
 /* Match guests selector on admin/booking pages to landing page styling */
@@ -1461,7 +1468,7 @@ select:focus-visible {
 /* Time columns in the date/time popover (dark site look only).
    Selected = light chip with navy text. Not selected = transparent with light text.
    Raised specificity so no other rule can turn the unselected times navy-on-navy. */
-:root:root:root:root:root [role="dialog"] [role="listbox"] button.time-option[role="option"]:not([aria-selected="true"]) {
+:root:root:root:root:root [role="dialog"] [role="listbox"] button.time-option[role="option"]:not([aria-selected="true"]):not(:disabled) {
   background-color: transparent !important;
   color: #f4f4f5 !important;
   -webkit-text-fill-color: #f4f4f5 !important;
@@ -1472,10 +1479,13 @@ select:focus-visible {
   background-color: rgba(255, 255, 255, 0.15) !important;
 }
 
-:root:root:root:root:root [role="dialog"] [role="listbox"] button.time-option[role="option"]:not([aria-selected="true"]):disabled {
-  color: #8ea4dc !important;
-  -webkit-text-fill-color: #8ea4dc !important;
-  opacity: 0.55 !important;
+:root:root:root:root:root [role="dialog"] [role="listbox"] button.time-option[role="option"]:disabled {
+  background-color: transparent !important;
+  color: #94a3b8 !important;
+  -webkit-text-fill-color: #94a3b8 !important;
+  opacity: 0.35 !important;
+  cursor: not-allowed !important;
+  pointer-events: none !important;
 }
 
 :root:root:root:root:root [role="dialog"] [role="listbox"] button.time-option[role="option"][aria-selected="true"] {
@@ -1483,6 +1493,23 @@ select:focus-visible {
   color: #081b62 !important;
   -webkit-text-fill-color: #081b62 !important;
   opacity: 1 !important;
+}
+
+/* Concierge chat only: the pick-up field stays white even when the navy theme remaps --color-white. */
+.concierge-datetime {
+  --color-white: #fff;
+  background-color: #ffffff;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+.concierge-datetime input {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  -webkit-text-fill-color: #0f172a !important;
+}
+.concierge-datetime input::placeholder {
+  color: #94a3b8 !important;
+  -webkit-text-fill-color: #94a3b8 !important;
 }
 
 /* Login autofill must keep the navy field colour and light text, including Chrome's yellow wash. */

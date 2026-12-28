@@ -44,14 +44,15 @@ export function DatePrompt({
       <label id={`${id}-label`} htmlFor={id} className="mb-2 block text-[12px] text-ink-300">
         {copy.label}
       </label>
-      <div className="rounded-xl border border-solid border-ink-600 bg-ink-900 px-3.5 py-2">
+      <div className="concierge-datetime rounded-xl border border-solid border-slate-300 bg-white px-3.5 py-2">
         <DateTimeField
           id={id}
           locale={locale}
           copy={copy.picker}
-          tone="dark"
+          tone="light"
           size="md"
-          className="text-white placeholder:text-ink-450"
+          variant="chat"
+          className="bg-white text-slate-900 placeholder:text-slate-400"
           defaultOpen
           leadMinutes={leadMinutes}
           leadError={leadNotice}
