@@ -389,8 +389,8 @@ export function DateTimeField({
    * An empty string means the selection meets the configured lead.
    */
   const calendarError = (() => {
-    if (!day || !timeChosen) return "";
-    const result = validateNLBookingLeadTime(day, hour12, time.min, period, iso(nowInNetherlands().day, nowInNetherlands().time), effectiveLead);
+    if (!day || !timeChosen || !liveNow) return "";
+    const result = validateNLBookingLeadTime(day, hour12, time.min, period, iso(liveNow.day, liveNow.time), effectiveLead);
     return result.isValid ? "" : leadError;
   })();
   const setHour12 = (h12: number) => {
@@ -409,9 +409,10 @@ export function DateTimeField({
     setActive(now.day);
   };
   const selectedTooSoon = calendarError !== "";
-  const nowWall = iso(nowInNetherlands().day, nowInNetherlands().time);
+  // The Dutch clock comes from the client store. Reading `new Date()` here would freeze "now" into the prerendered page.
+  const nowWall = liveNow ? iso(liveNow.day, liveNow.time) : "";
   const measureDay = day ?? today;
-  const dayBlocked = (cell: Day) => isBeforeLead(`${dayKey(cell)}T23:59`, nowWall, effectiveLead);
+  const dayBlocked = (cell: Day) => Boolean(nowWall) && isBeforeLead(`${dayKey(cell)}T23:59`, nowWall, effectiveLead);
   const hourBlocked = (h12: number, mark: "AM" | "PM") => {
     if (!measureDay) return false;
     const h = hour24From12(h12, mark);
