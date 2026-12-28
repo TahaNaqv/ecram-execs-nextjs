@@ -100,7 +100,7 @@ export const getCorporatePortalUser = cache(async (): Promise<CorporatePortalUse
       .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, schema.corporateUsers.corporateAccountId))
       .where(and(eq(schema.corporateUserSessions.id, hashInviteToken(token)), gt(schema.corporateUserSessions.expiresAt, sql`now()`)))
       .limit(1);
-    if (!row || !row.active || row.status !== "active" || row.archivedAt || (row.lockedUntil && row.lockedUntil > new Date()) || (row.contactLockedUntil && row.contactLockedUntil > new Date())) return null;
+    if (!row || !row.active || row.status !== "active" || row.archivedAt) return null;
     const terms = corporatePaymentTerms(row.paymentTermsDays);
     return {
       id: row.id,

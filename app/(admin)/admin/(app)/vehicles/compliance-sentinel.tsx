@@ -1521,7 +1521,7 @@ export function FleetComplianceSentinel({
                 </button>
                 <button
                   type="submit"
-                  disabled={isPending || missingFields.length > 0}
+                  disabled={isPending}
                   className={solidButton}
                 >
                   {isPending ? copy.saving : editor ? copy.saveChanges : copy.registerCta}

@@ -23,8 +23,9 @@ export function addBankingDays(startIso: string, days: number): string {
 
 export function monthBounds(month: string): { start: string; end: string } {
   const [year, mon] = month.split("-").map(Number);
-  const end = new Date(Date.UTC(year, mon, 0)).getUTCDate();
-  return { start: `${month}-01`, end: `${month}-${String(end).padStart(2, "0")}` };
+  const last = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  // Month labels are Amsterdam calendar months (YYYY-MM), not UTC instants.
+  return { start: `${month}-01`, end: `${month}-${String(last).padStart(2, "0")}` };
 }
 
 export function previousMonth(todayIso: string): string {

@@ -11,10 +11,11 @@ import { rethrowControlFlow } from "@/lib/errors/report";
 import { getDict } from "@/lib/i18n/get-dictionary";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { corporateMetadata, PanelSkeleton } from "../../../../../_components/corporate-shell";
+import { FileDownloadButton, InvoicePayForm } from "../../../../../_components/invoice-pay-form";
 import { PortalPage } from "../../../../../_components/portal-shell";
 
 const payButton =
-  "inline-flex min-h-10 items-center justify-center border border-solid border-[#F5F2EB] bg-[#F5F2EB] px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#0A1638] uppercase no-underline hover:bg-white hover:text-[#0A1638]";
+  "inline-flex min-h-10 cursor-pointer items-center justify-center border border-solid border-[#F5F2EB] bg-[#F5F2EB] px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#0A1638] uppercase no-underline hover:border-[#08184A] hover:bg-[#08184A] hover:text-[#ffffff]";
 const pdfButton =
   "inline-flex min-h-10 items-center justify-center border border-solid border-[#ffffff] bg-[#0A1638] px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#ffffff] uppercase no-underline hover:bg-[#ffffff] hover:text-[#0A1638]";
 
@@ -38,7 +39,7 @@ async function Receipt({
   searchParams: Promise<{ paymentId?: string }>;
 }) {
   const { period } = await params;
-  const { paymentId } = await searchParams;
+  await searchParams;
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing/receipt", `/${period}`);
   const admin = await requireCompanyAdmin();
   const d = await getDict();
@@ -51,7 +52,7 @@ async function Receipt({
   let details: Awaited<ReturnType<typeof billingDetails>> = null;
   let paidAt: Date | null = null;
   try {
-    const row = await refreshConsolidatedPayment(admin.id, period, paymentId);
+    const row = await refreshConsolidatedPayment(admin.id, period);
     paidAt = row?.paidAt ?? null;
     [invoice, profile, details] = await Promise.all([
       consolidatedInvoiceFor(admin.id, admin.paymentTermsDays, period),
@@ -122,9 +123,9 @@ async function Receipt({
       </dl>
       <div className="mt-6 flex flex-wrap gap-3">
         {invoice.status === "Open" ? (
-          <a href={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} className={payButton}>{copy.invoicePayNow}</a>
+          <InvoicePayForm action={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} label={copy.invoicePayNow} className={payButton} />
         ) : null}
-        <a href={`/api/corporate/invoices/${invoice.period}/pdf`} className={pdfButton}>{copy.invoiceDownload}</a>
+        <FileDownloadButton href={`/api/corporate/invoices/${invoice.period}/pdf`} className={pdfButton}>{copy.invoiceDownload}</FileDownloadButton>
         <a href={localizedPath("/corporate-partner/account/billing", locale)} className={pdfButton}>{copy.invoiceBackToBilling}</a>
       </div>
     </article>

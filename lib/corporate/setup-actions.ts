@@ -48,6 +48,7 @@ export async function setupCorporatePassword(formData: FormData) {
     .where(and(eq(schema.corporateUsers.id, user.id), eq(schema.corporateUsers.inviteToken, tokenHash), gt(schema.corporateUsers.inviteTokenExpiresAt, new Date())))
     .returning({ id: schema.corporateUsers.id });
   if (!saved) redirect(`${setup}?error=expired`);
+  await db.delete(schema.corporateUserSessions).where(eq(schema.corporateUserSessions.userId, user.id));
   if (user.role === "company_admin") {
     await db
       .update(schema.corporateContacts)

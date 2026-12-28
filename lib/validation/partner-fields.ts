@@ -5,13 +5,13 @@ import { z } from "zod";
 export const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 export const ISO_COUNTRY = /^[A-Z]{2}$/;
 export const E164 = /^\+[1-9]\d{6,14}$/;
-export const LEGAL_NAME = /^[a-zA-ZÀ-ÿ\s\-'.]+$/;
+export const LEGAL_NAME = /^[\p{L}\p{N}\s\-'&.]+$/u;
 export const DUTCH_BTW = /^NL\d{9}B\d{2}$/;
 export const EU_VAT = /^[A-Z]{2}[A-Z0-9]{4,14}$/;
 export const BIC = /^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/;
 export const SEPA_REFERENCE = /^[a-zA-Z0-9/\-?:().,'+ ]*$/;
 export const PO_REFERENCE = /^[a-zA-Z0-9\-/_ ]*$/;
-export const FLIGHT_NUMBER = /^[A-Z0-9]{2,3}\s?\d{1,4}[A-Z]?$/;
+export const FLIGHT_NUMBER = /^[A-Z0-9][A-Z0-9 -]{1,11}$/;
 export const REGISTRATION = /^[A-Z0-9]{4,20}$/;
 export const PDF_MAX_BYTES = 10 * 1024 * 1024;
 export const INVITE_HOURS = 48;
@@ -130,7 +130,7 @@ const countryField = z
   .toUpperCase()
   .regex(ISO_COUNTRY, "Use a two-letter country code, such as NL.");
 
-export const introducerProfileSchema = (today: string) =>
+export const introducerProfileSchema = (today: string, complete = true) =>
   z
     .object({
       introducerType: z.enum(INTRODUCER_TYPES, { error: "Choose individual or company." }),
@@ -139,24 +139,30 @@ export const introducerProfileSchema = (today: string) =>
         .trim()
         .min(2, "Legal name must be 2–120 characters.")
         .max(120, "Legal name must be 2–120 characters.")
-        .regex(LEGAL_NAME, "Legal name may only contain letters, spaces, hyphens, apostrophes, and periods."),
+        .regex(LEGAL_NAME, "Legal name may contain letters, digits, spaces, hyphens, apostrophes, periods, and &."),
       titlePosition: z.string().trim().max(80, "Title or position must be 2–80 characters."),
       companyName: z.string().trim().max(150, "Company name must be 2–150 characters."),
       registrationNumber: z.string().trim().toUpperCase().max(20, "Registration number must be 4–20 letters or digits."),
-      vatStatus: z.enum(VAT_STATUSES, { error: "Choose a VAT status." }),
+      vatStatus: complete ? z.enum(VAT_STATUSES, { error: "Choose a VAT status." }) : z.union([z.enum(VAT_STATUSES), z.literal("")]),
       vatNumber: z.string().trim(),
-      legalBillingAddress: z
-        .string()
-        .trim()
-        .min(10, "Billing address must be 10–300 characters.")
-        .max(300, "Billing address must be 10–300 characters."),
+      legalBillingAddress: complete
+        ? z.string().trim().min(10, "Billing address must be 10–300 characters.").max(300, "Billing address must be 10–300 characters.")
+        : z.string().trim().max(300, "Billing address must be 10–300 characters."),
       country: countryField,
       email: emailField,
-      phone: z.string().trim().regex(E164, "Enter the phone in international format, starting with + and the country code."),
-      accountHolderName: z.string().trim().min(2, "Account holder must be 2–120 characters.").max(120, "Account holder must be 2–120 characters."),
-      bankName: z.string().trim().min(2, "Bank name must be 2–100 characters.").max(100, "Bank name must be 2–100 characters."),
-      bankAddress: z.string().trim().min(5, "Bank address must be 5–250 characters.").max(250, "Bank address must be 5–250 characters."),
-      bankCountry: countryField,
+      phone: complete
+        ? z.string().trim().regex(E164, "Enter the phone in international format, starting with + and the country code.")
+        : z.string().trim(),
+      accountHolderName: complete
+        ? z.string().trim().min(2, "Account holder must be 2–120 characters.").max(120, "Account holder must be 2–120 characters.")
+        : z.string().trim().max(120, "Account holder must be 2–120 characters."),
+      bankName: complete
+        ? z.string().trim().min(2, "Bank name must be 2–100 characters.").max(100, "Bank name must be 2–100 characters.")
+        : z.string().trim().max(100, "Bank name must be 2–100 characters."),
+      bankAddress: complete
+        ? z.string().trim().min(5, "Bank address must be 5–250 characters.").max(250, "Bank address must be 5–250 characters.")
+        : z.string().trim().max(250, "Bank address must be 5–250 characters."),
+      bankCountry: complete ? countryField : z.string().trim().toUpperCase(),
       iban: z.string().trim().transform(normalizeIban),
       bicSwift: z.string().trim().toUpperCase(),
       currency: z.literal("EUR", { error: "Payout currency is EUR only." }),
@@ -177,13 +183,13 @@ export const introducerProfileSchema = (today: string) =>
       }
       if (value.registrationNumber) {
         if (value.country === "NL" && value.introducerType === "company") {
-          if (!/^\d{8}$/.test(value.registrationNumber)) {
-            ctx.addIssue({ code: "custom", path: ["registrationNumber"], message: "KvK number must be exactly 8 digits" });
+          if (!/^\d{8}$/.test(value.registrationNumber) && !REGISTRATION.test(value.registrationNumber)) {
+            ctx.addIssue({ code: "custom", path: ["registrationNumber"], message: "Enter a KvK number of 8 digits, or a foreign registration number." });
           }
         } else if (!REGISTRATION.test(value.registrationNumber)) {
           ctx.addIssue({ code: "custom", path: ["registrationNumber"], message: "Registration number must be 4–20 letters or digits." });
         }
-      } else if (value.country === "NL" && value.introducerType === "company") {
+      } else if (complete && value.country === "NL" && value.introducerType === "company") {
         ctx.addIssue({ code: "custom", path: ["registrationNumber"], message: "KvK number must be exactly 8 digits" });
       }
       const vat = normalizeVat(value.vatNumber);
@@ -194,11 +200,15 @@ export const introducerProfileSchema = (today: string) =>
           ctx.addIssue({ code: "custom", path: ["vatNumber"], message: "Enter a non-Dutch EU VAT number." });
         }
       }
-      if (!ibanValid(value.iban)) ctx.addIssue({ code: "custom", path: ["iban"], message: "Enter a valid IBAN, including the checksum." });
-      else if (value.iban.slice(0, 2) !== value.bankCountry) {
-        ctx.addIssue({ code: "custom", path: ["iban"], message: "The IBAN country must match the bank country." });
+      if (value.iban) {
+        if (!ibanValid(value.iban)) ctx.addIssue({ code: "custom", path: ["iban"], message: "Enter a valid IBAN, including the checksum." });
+        else if (value.bankCountry && value.iban.slice(0, 2) !== value.bankCountry) {
+          ctx.addIssue({ code: "custom", path: ["iban"], message: "The IBAN country must match the bank country." });
+        }
+      } else if (complete) {
+        ctx.addIssue({ code: "custom", path: ["iban"], message: "Enter a valid IBAN, including the checksum." });
       }
-      if (!isSepaCountry(value.bankCountry)) {
+      if (value.bankCountry && !isSepaCountry(value.bankCountry)) {
         if (!BIC.test(value.bicSwift)) ctx.addIssue({ code: "custom", path: ["bicSwift"], message: "BIC / SWIFT is required for a bank outside SEPA." });
       } else if (value.bicSwift && !BIC.test(value.bicSwift)) {
         ctx.addIssue({ code: "custom", path: ["bicSwift"], message: "Enter a valid BIC / SWIFT, or leave it empty." });
@@ -206,7 +216,9 @@ export const introducerProfileSchema = (today: string) =>
       if (value.paymentReference && !SEPA_REFERENCE.test(value.paymentReference)) {
         ctx.addIssue({ code: "custom", path: ["paymentReference"], message: "Payment reference may only use SEPA-safe characters." });
       }
-      if (!validIsoDate(value.agreementEffectiveDate)) {
+      if (!value.agreementEffectiveDate && !complete) {
+        // Existing live introducers can be saved before the full legal profile is filled in.
+      } else if (!validIsoDate(value.agreementEffectiveDate)) {
         ctx.addIssue({ code: "custom", path: ["agreementEffectiveDate"], message: "Enter the agreement date as YYYY-MM-DD." });
       } else if (value.agreementEffectiveDate > addYears(today, 1)) {
         ctx.addIssue({ code: "custom", path: ["agreementEffectiveDate"], message: "The agreement date cannot be more than one year in the future." });
@@ -217,7 +229,8 @@ export const introducerProfileSchema = (today: string) =>
       titlePosition: value.titlePosition || null,
       companyName: value.introducerType === "individual" ? null : value.companyName,
       registrationNumber: value.registrationNumber || null,
-      vatNumber: value.vatStatus === "non_vat" ? null : normalizeVat(value.vatNumber),
+      vatStatus: value.vatStatus || null,
+      vatNumber: value.vatStatus === "non_vat" || !value.vatStatus ? null : normalizeVat(value.vatNumber),
       bicSwift: value.bicSwift || null,
       paymentReference: value.paymentReference || null,
     }));
@@ -272,7 +285,10 @@ export const paymentTermsFieldSchema = z
 export const dutchKvkSchema = z
   .string()
   .trim()
-  .refine((value) => value === "" || /^\d{8}$/.test(value), "KvK number must be exactly 8 digits");
+  .refine(
+    (value) => value === "" || /^\d{8}$/.test(value) || REGISTRATION.test(value.toUpperCase()),
+    "Enter a KvK number of 8 digits, or a foreign registration number.",
+  );
 
 export const corporateVatSchema = z
   .string()
@@ -316,7 +332,7 @@ export const corporateBookingFieldsSchema = z.object({
     .trim()
     .toUpperCase()
     .max(12, "Flight number can be at most 12 characters.")
-    .refine((value) => value === "" || FLIGHT_NUMBER.test(value), "Enter a flight number like KL1234.")
+    .refine((value) => value === "" || FLIGHT_NUMBER.test(value.replace(/\s+/g, " ")), "Enter a flight number like KL1234 or an aircraft registration like PH-ABC.")
     .transform((value) => value || null),
 });
 
@@ -405,10 +421,11 @@ export function maskCountry(value: string) {
 
 export function kvkLiveError(value: string, country = "NL") {
   if (!value) return "";
+  if (/^\d{8}$/.test(value) || REGISTRATION.test(value.toUpperCase())) return "";
   if (country.trim().toUpperCase() === "NL" || country.trim() === "") {
-    return /^\d{8}$/.test(value) ? "" : "KvK number must be exactly 8 digits";
+    return "Enter a KvK number of 8 digits, or a foreign registration number.";
   }
-  return REGISTRATION.test(value) ? "" : "Registration number must be 4–20 letters or digits.";
+  return "Registration number must be 4–20 letters or digits.";
 }
 
 export function vatLiveError(value: string, status: string) {
@@ -443,7 +460,7 @@ export function bicLiveError(value: string, required: boolean) {
 
 export function flightLiveError(value: string) {
   if (!value) return "";
-  return FLIGHT_NUMBER.test(value) ? "" : "Enter a flight number like KL1234.";
+  return FLIGHT_NUMBER.test(value.replace(/\s+/g, " ").toUpperCase()) ? "" : "Enter a flight number like KL1234 or an aircraft registration like PH-ABC.";
 }
 
 export function poLiveError(value: string) {

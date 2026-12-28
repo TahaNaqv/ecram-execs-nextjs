@@ -21,8 +21,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ period: str
     }
     if (gate.account.role !== "company_admin") return Response.redirect(new URL(localizedPath("/corporate-partner/account", locale), origin), 303);
     if (/^\d{4}-\d{2}$/.test(period)) {
-      const paymentId = new URL(request.url).searchParams.get("paymentId");
-      await refreshConsolidatedPayment(gate.account.accountId, period, paymentId);
+      await refreshConsolidatedPayment(gate.account.accountId, period);
     }
     return Response.redirect(receipt, 303);
   } catch (err) {

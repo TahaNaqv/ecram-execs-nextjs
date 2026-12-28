@@ -88,4 +88,9 @@ export async function mollie<T>(method: "GET" | "POST" | "DELETE", path: string,
 }
 
 export const centsOf = (amount: Amount | undefined | null): number => (amount ? Math.round(Number(amount.value) * 100) : 0);
-export const amountOf = (cents: number): Amount => ({ currency: "EUR", value: (cents / 100).toFixed(2) });
+/** Mollie accepts EUR only as a string with exactly two decimals. */
+export const amountOf = (cents: number): Amount => {
+  const whole = Math.round(Number(cents));
+  if (!Number.isFinite(whole)) throw new Error("Invoice amount is not valid.");
+  return { currency: "EUR", value: (whole / 100).toFixed(2) };
+};

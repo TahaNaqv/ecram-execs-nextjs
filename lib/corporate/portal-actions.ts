@@ -10,9 +10,10 @@ import { confirmToClient, emailPartnerBooking, notifyNewQuote, notifyTeamPartner
 import { clashingReference, lockFleet } from "@/lib/fleet/availability";
 import { keysOutsideBookable } from "@/lib/fleet/bookable";
 import { unavailableExtraKeys } from "@/lib/addons/offers";
-import { bookableVehicleKeys, fleetCanTowTrailer, trailerOffer, unknownFleetKeys } from "@/lib/fleet/catalog";
+import { bookableFleet, bookableVehicleKeys, fleetCanTowTrailer, trailerOffer, unknownFleetKeys } from "@/lib/fleet/catalog";
 import { hasTrailer } from "@/lib/pricing/extras";
 import { allocationFor } from "@/lib/fleet/vehicles";
+import { recommendBookableVehicles } from "@/lib/fleet/bookable";
 import { routeHold } from "@/lib/fleet/route";
 import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
 import { applySubmittedCloseProtectionMetadata, priceForRequest, resolveSubmittedCloseProtection } from "@/lib/pricing/quote";
@@ -34,7 +35,7 @@ import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { MESSAGEABLE, REF_RE, partnerOwns } from "./bookings";
 import type { PortalState } from "./portal-state";
 import { syncAfter } from "@/lib/moneybird/after";
-import { confirmIfAutomatic, markAnnounced } from "@/lib/mollie/booking";
+import { confirmIfAutomatic, consentFromForm, markAnnounced, payAtBooking, planForNewBooking } from "@/lib/mollie/booking";
 
 const q = schema.quoteRequests;
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
@@ -146,6 +147,15 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
     if (recent >= BOOKING_LIMIT.max) return failWithStops(f.quoteRateLimited);
 
     const fleet = allocationFor(parsed.data);
+    if (parsed.data.vehicle === "advise" && !parsed.data.vehicles?.length) {
+      const offered = await bookableFleet();
+      const pick = recommendBookableVehicles(offered, { pax: parsed.data.passengers ?? 0, bags: parsed.data.luggage ?? 0 });
+      if (pick) {
+        fleet.vehicle = pick.key;
+        fleet.vehicleCount = 1;
+        fleet.vehicles = [{ key: pick.key, count: 1 }];
+      }
+    }
     const route = { destinations: stops.length > 0 ? stops : null, destinationWaits: stops.length > 0 ? destinationWaits : null };
     const cp = resolveSubmittedCloseProtection(parsed.data);
     const rawEstimate = await priceForRequest({ ...parsed.data, ...route, closeProtectionTier: cp.tier }, "corporate");
@@ -156,6 +166,7 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
     delete requestFields.closeProtectionSelected;
     delete requestFields.closeProtectionLabel;
     delete requestFields.closeProtectionRateCents;
+    const credit = contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7;
     const request = await createQuoteRequest({
       ...requestFields,
       marketingConsent: Boolean(parsed.data.marketingConsent),
@@ -171,9 +182,8 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
       corporateContactId: contact.id,
       corporateUserId: portalUser?.id ?? null,
       poReference: bookingFields.data.poCostCentreRef,
-      invoiceTermsDays: contact.paymentTermsDays === 0 || contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7 ? contact.paymentTermsDays : 7,
-      // Corporate credit is invoiced. A 3- or 7-day account is never sent to a card checkout.
-      paymentPlan: null,
+      invoiceTermsDays: credit ? contact.paymentTermsDays : null,
+      ...(credit ? { paymentPlan: null } : planForNewBooking(parsed.data.pickupAt, priceEstimate)),
       source: "portal",
       ipHash,
       userAgent,
@@ -191,9 +201,16 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   } catch (err) {
     console.error(`[portal] ${created.reference} automatic confirmation failed`, err);
   }
-  // Corporate portal bookings are invoiced on the company's credit terms. No card checkout is opened.
-  const payUrl = undefined;
-  void createdIp;
+  const credit = created.invoiceTermsDays === 3 || created.invoiceTermsDays === 7;
+  const payUrl = credit
+    ? undefined
+    : await payAtBooking(created, {
+        consent: consentFromForm(formData, created),
+        ipHash: createdIp,
+        locale,
+        who: "partner",
+        stay: true,
+      });
   // Announced once the payment at booking is in (lib/mollie/schedule.ts), or now when there is none to make or no checkout
   // was opened (the partner pays on the booking's page then), and not again once paid
   if (!created.paymentPlan || !payUrl) {

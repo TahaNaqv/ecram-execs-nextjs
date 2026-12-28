@@ -1,7 +1,8 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { startReceiptPayment } from "@/lib/corporate/receipt-payment";
-import { invoiceDueDate } from "@/lib/corporate/portal-invoices";
+import { consolidatedInvoiceFor, invoiceDueDate, periodIssueDate } from "@/lib/corporate/portal-invoices";
+import { corporatePaymentTerms } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { isMockMoneybirdBlocked } from "@/lib/mollie/receipt";
 import { refreshOnReturn } from "@/lib/mollie/pay";
@@ -26,23 +27,24 @@ async function loadPeriodReceipt(moneybirdId: string) {
     .from(schema.corporateContacts)
     .where(eq(schema.corporateContacts.id, period.corporateAccountId))
     .limit(1);
-  const issued = period.sentAt ? period.sentAt.toISOString().slice(0, 10) : null;
-  const paid = period.state === "paid";
+  const issued = periodIssueDate(period.period);
+  const consolidated = await consolidatedInvoiceFor(period.corporateAccountId, corporatePaymentTerms(company?.paymentTermsDays), period.period);
+  const paid = period.state === "paid" || consolidated?.status === "Paid";
   return {
     invoice: {
       requestId: null as string | null,
       number: period.number,
       state: period.state,
       sentAt: period.sentAt,
-      paidAt: paid ? period.sentAt : null,
-      unpaidCents: paid ? 0 : period.totalCents,
-      totalCents: period.totalCents,
+      paidAt: paid ? period.paidAt ?? period.sentAt : null,
+      unpaidCents: paid ? 0 : consolidated?.unpaidCents ?? period.totalCents,
+      totalCents: consolidated?.totalCents ?? period.totalCents,
     },
     booking: { reference: period.reference, invoiceTermsDays: company?.paymentTermsDays ?? null, corporateContactId: period.corporateAccountId },
-    issued,
-    due: issued ? invoiceDueDate(issued, company?.paymentTermsDays ?? null) : null,
+    issued: consolidated?.invoiceDate ?? issued,
+    due: consolidated?.dueDate ?? invoiceDueDate(issued, company?.paymentTermsDays ?? null),
     paid,
-    amountCents: period.totalCents ?? 0,
+    amountCents: paid ? (consolidated?.totalCents ?? period.totalCents ?? 0) : (consolidated?.unpaidCents ?? period.totalCents ?? 0),
   };
 }
 

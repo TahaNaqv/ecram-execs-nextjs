@@ -51,6 +51,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return apiOk({ ok: true, id });
   }
   const result = await updateCorporatePartner(formData);
-  if (result && !result.ok) return apiError(result.error || "Changes were not saved.", "fields" in result && result.fields ? result.fields : {});
+  if (result && !result.ok) {
+    const fields: Record<string, string> = {};
+    if ("fields" in result && result.fields) {
+      for (const [key, value] of Object.entries(result.fields)) if (value) fields[key] = value;
+    }
+    return apiError(result.error || "Changes were not saved.", fields);
+  }
   return apiOk({ ok: true, id });
 }

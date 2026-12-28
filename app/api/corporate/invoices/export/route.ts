@@ -1,5 +1,5 @@
 import { htmlToPdf } from "@/lib/introducers/invoice-pdf";
-import { invoiceCsv, invoiceHtml, listConsolidatedInvoicesFor } from "@/lib/corporate/portal-invoices";
+import { invoiceCsv, invoiceListHtml, listConsolidatedInvoicesFor } from "@/lib/corporate/portal-invoices";
 import { corporateApiAccount } from "@/lib/corporate/portal-session";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
@@ -20,10 +20,7 @@ export async function GET(request: Request) {
       },
     });
   }
-  const html = invoices.length === 0
-    ? invoiceHtml(companyName || "Corporate account", { period: "none", invoiceDate: "—", invoiceNumber: "—", dueDate: null, status: "Open", totalCents: 0, paymentUrl: null, receiptUrl: null, paidAt: null, lines: [] })
-    : invoices.map((invoice) => invoiceHtml(companyName || "Corporate account", invoice)).join("<hr />");
-  const pdf = await htmlToPdf(html);
+  const pdf = await htmlToPdf(invoiceListHtml(companyName || "Corporate account", invoices));
   return new Response(pdf as BodyInit, {
     headers: {
       ...NO_STORE,

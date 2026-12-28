@@ -1,6 +1,6 @@
 "use server";
 
-import { and, count, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, count, eq, gt, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { after } from "next/server";
 import { db, schema } from "@/lib/db";
@@ -15,90 +15,21 @@ import { invoiceTerms } from "@/lib/payments/schedule";
 import { readStops } from "@/lib/quotes/stops";
 import { getCorporateContact } from "./access";
 import { contactColumns } from "./columns";
-import { issueCode, issueSignupCode, ipLimited, minutesAgo } from "./codes";
+import { issueCode, ipLimited, minutesAgo } from "./codes";
 import { CHALLENGE_COOKIE, RESET_IP_LIMIT } from "./otp";
 import type { CorporateState } from "./state";
 import {
   CORPORATE_VEHICLES,
   onboardingSchema,
-  requestSchema,
   resetRequestSchema,
   type OnboardingField,
-  type RequestField,
 } from "./validation";
 
-/** Step one of sign-up: the person's details. Nothing about an existing contact changes until the code is entered. */
+/** Public corporate self-signup is closed. Accounts are created by admin and activated by invite. */
 export async function requestCode(_prev: CorporateState, formData: FormData): Promise<CorporateState> {
-  const { forms: f, corporatePartner: c } = await dictionaryFromForm(formData);
-  const values = Object.fromEntries(
-    ["email", "name", "position", "companyName", "kvkNumber", "signatory", "pointOfCall", "billingStreet", "billingPostcode", "billingCity", "billingCountry", "billingVat", "billingEmail", "phoneCountryCode", "phone", "marketingConsent", "locale", "preferredVehicle", "preferredContact", "requestedPaymentTermsDays"].map((k) => [
-      k,
-      String(formData.get(k) ?? ""),
-    ])
-  );
-  const fail = (message: string, fieldErrors: Partial<Record<RequestField, string>> = {}) =>
-    ({ status: "error", message, fieldErrors, values }) as const;
-
-  // Honeypot: real visitors never see or fill this field
-  if (String(formData.get("company_website") ?? "") !== "") return { status: "sent", email: values.email };
-
-  const parsed = requestSchema(f, c).safeParse(values);
-  if (!parsed.success) {
-    const fieldErrors: Partial<Record<RequestField, string>> = {};
-    for (const issue of parsed.error.issues) fieldErrors[issue.path[0] as RequestField] ??= issue.message;
-    return fail(f.checkHighlighted, fieldErrors);
-  }
-  const { email, name, position, companyName, kvkNumber, signatory, pointOfCall, billingStreet, billingPostcode, billingCity, billingCountry, billingVat, billingEmail, phoneCountryCode, phone, marketingConsent, locale, preferredVehicle, preferredContact, requestedPaymentTermsDays } = parsed.data;
-  const storedPhone = `+${phoneCountryCode.replace(/^\+/, "")} ${phone.replace(/\D/g, "")}`;
-
-  try {
-    // Check if a corporate contact with this email already has a completed account registration
-    const [existingContact] = await db
-      .select({ id: schema.corporateContacts.id })
-      .from(schema.corporateContacts)
-      .where(and(sql`lower(${schema.corporateContacts.email}) = ${email}`, isNotNull(schema.corporateContacts.passwordHash), isNull(schema.corporateContacts.archivedAt)))
-      .limit(1);
-
-    if (existingContact) {
-      return fail("This email is already registered.", { email: "This email is already registered." });
-    }
-
-    const { ipHash, userAgent } = await visitor();
-    const isDev = process.env.NODE_ENV !== "production";
-    if (!isDev && (await ipLimited(ipHash))) return fail(c.rateLimited);
-
-    // Nothing is written to the partner table until the email code is confirmed and a password is chosen.
-    const result = await issueSignupCode({
-      email,
-      name,
-      position,
-      companyName,
-      kvkNumber: kvkNumber || null,
-      signatory,
-      pointOfCall,
-      phone: storedPhone,
-      billingStreet,
-      billingPostcode: billingPostcode.toUpperCase(),
-      billingCity,
-      billingCountry,
-      vatNumber: billingVat || null,
-      invoiceEmail: billingEmail || null,
-      locale: locale === "nl" ? "nl" : "en",
-      marketingConsent,
-      ipHash,
-      userAgent: userAgent ?? null,
-      preferredVehicle,
-      preferredContact,
-      requestedPaymentTermsDays,
-    });
-    if (result === "rate") return fail(c.rateLimited);
-    if (result === "wait") return fail(c.resendWait);
-    if (result === "fail") return fail(c.sendFailed);
-    return { status: "sent", email };
-  } catch (err) {
-    console.error("[corporate] request failed", err);
-    return fail(c.serverError);
-  }
+  const { corporatePartner: c } = await dictionaryFromForm(formData);
+  void formData;
+  return { status: "error", message: c.sessionExpired, fieldErrors: {}, values: {} };
 }
 
 /**
@@ -108,7 +39,7 @@ export async function requestCode(_prev: CorporateState, formData: FormData): Pr
 export async function requestReset(_prev: CorporateState, formData: FormData): Promise<CorporateState> {
   const { forms: f, corporatePartner: c } = await dictionaryFromForm(formData);
   const values = Object.fromEntries(["email", "locale"].map((k) => [k, String(formData.get(k) ?? "")]));
-  const fail = (message: string, fieldErrors: Partial<Record<RequestField, string>> = {}) =>
+  const fail = (message: string, fieldErrors: Partial<Record<"email", string>> = {}) =>
     ({ status: "error", message, fieldErrors, values }) as const;
 
   if (String(formData.get("company_website") ?? "") !== "") return { status: "sent", email: values.email };
@@ -126,13 +57,32 @@ export async function requestReset(_prev: CorporateState, formData: FormData): P
       if (await ipLimited(ipHash)) return fail(c.rateLimited);
     }
 
-    const [contact] = await db.select(contactColumns).from(schema.corporateContacts).where(eq(schema.corporateContacts.email, email)).limit(1);
-    if (!contact) return { status: "sent", email };
+    const [portalUser] = await db
+      .select({
+        status: schema.corporateUsers.status,
+        active: schema.corporateUsers.active,
+        accountId: schema.corporateUsers.corporateAccountId,
+        email: schema.corporateUsers.email,
+      })
+      .from(schema.corporateUsers)
+      .where(and(sql`lower(${schema.corporateUsers.email}) = ${email}`, sql`${schema.corporateUsers.status} <> 'removed'`))
+      .limit(1);
+    if (portalUser && (portalUser.status === "suspended" || !portalUser.active)) {
+      return { status: "sent", email };
+    }
+    const [contact] = portalUser
+      ? await db.select(contactColumns).from(schema.corporateContacts).where(eq(schema.corporateContacts.id, portalUser.accountId)).limit(1)
+      : await db
+          .select(contactColumns)
+          .from(schema.corporateContacts)
+          .where(and(sql`lower(${schema.corporateContacts.email}) = ${email}`, sql`${schema.corporateContacts.archivedAt} is null`))
+          .limit(1);
+    if (!contact || contact.archivedAt) return { status: "sent", email };
 
     // A reset changes nothing about the person: no details, no consent. Whatever issueCode answers (too soon, too many,
     // not sent) is NOT shown: an unknown address always gets "sent", so a known one must too, or the difference would
     // tell anyone which addresses have an account. A failed send is logged by the mailer; "send a new code" is there.
-    await issueCode(contact, ipHash, { name: contact.name, position: contact.position, consent: false }, "reset");
+    await issueCode({ ...contact, email: portalUser?.email ?? contact.email }, ipHash, { name: contact.name, position: contact.position, consent: false }, "reset");
     return { status: "sent", email };
   } catch (err) {
     console.error("[corporate] reset request failed", err);
@@ -155,25 +105,10 @@ export async function resendCode(_prev: CorporateState, formData: FormData): Pro
       .where(eq(schema.corporateChallenges.id, id))
       .limit(1);
     if (!row) return { status: "locked", message: c.codeExpired };
+    if (row.previous.purpose === "signup") return { status: "locked", message: c.codeExpired };
     const contact = row.contact?.id ? row.contact : null;
 
     const { ipHash } = await visitor();
-    const pendingSignup = row.previous.pendingSignup as { email?: string; name?: string; position?: string; locale?: "en" | "nl" } | null;
-    if (!contact && row.previous.purpose === "signup" && pendingSignup?.email) {
-      const result = await issueSignupCode({
-        ...(pendingSignup as Parameters<typeof issueSignupCode>[0]),
-        email: pendingSignup.email,
-        name: pendingSignup.name ?? row.previous.pendingName ?? "",
-        position: pendingSignup.position ?? row.previous.pendingPosition ?? "",
-        locale: pendingSignup.locale === "nl" ? "nl" : "en",
-        marketingConsent: row.previous.pendingConsent,
-        ipHash,
-      });
-      if (result === "rate") return fail(c.rateLimited);
-      if (result === "wait") return fail(c.resendWait);
-      if (result === "fail") return fail(c.sendFailed);
-      return { status: "sent", email: pendingSignup.email, notice: c.codeSentAgain };
-    }
     if (!contact) return { status: "locked", message: c.codeExpired };
     const result = await issueCode(
       contact,
@@ -183,7 +118,7 @@ export async function resendCode(_prev: CorporateState, formData: FormData): Pro
         position: row.previous.pendingPosition ?? contact.position,
         consent: row.previous.pendingConsent,
       },
-      row.previous.purpose,
+      "reset",
     );
     if (result === "rate") return fail(c.rateLimited);
     if (result === "wait") return fail(c.resendWait);

@@ -1087,6 +1087,7 @@ export const corporateUsers = pgTable(
   },
   (t) => [
     uniqueIndex("corporate_users_account_email_key").on(t.corporateAccountId, sql`lower(${t.email})`),
+    uniqueIndex("corporate_users_email_live_key").on(sql`lower(${t.email})`).where(sql`${t.status} <> 'removed'`),
     uniqueIndex("corporate_users_invite_token_key").on(t.inviteToken).where(sql`${t.inviteToken} is not null`),
     index("corporate_users_account_idx").on(t.corporateAccountId),
     check("corporate_users_status_known", sql`${t.status} in ('invited', 'active', 'suspended', 'removed')`),

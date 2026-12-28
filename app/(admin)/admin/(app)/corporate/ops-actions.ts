@@ -8,6 +8,7 @@ import { saveCorporateAgreement } from "@/lib/corporate/files";
 import { sendCorporateSetupLink } from "@/lib/corporate/invite";
 import { db, schema } from "@/lib/db";
 import { CORPORATE_USER_ROLES, type CorporateUserRole } from "@/lib/db/schema";
+import { assertCorporateEmailAvailable, CorporateEmailTakenError, normalizeCorporateEmail } from "@/lib/corporate/email-uniqueness";
 import { corporateUserBlocksAdd, corporateUserOnAccount } from "@/lib/partners/email-unique";
 import { billingEmailSchema, corporateUserSchema, corporateVatSchema, dutchKvkSchema, fieldIssues, firstIssue, paymentTermsDaysFrom, paymentTermsSchema, pdfBytesIssue, pdfUploadIssue } from "@/lib/validation/partner-fields";
 
@@ -78,7 +79,7 @@ export async function savePartnerOps(formData: FormData) {
   next.billingEmail = billing.data;
   next.invoiceEmail = billing.data;
   const kvk = dutchKvkSchema.safeParse(next.kvkNumber ?? "");
-  if (!kvk.success) return { error: "KvK number must be exactly 8 digits", fields: { kvkNumber: "KvK number must be exactly 8 digits" } };
+  if (!kvk.success) return { error: "Enter a KvK number of 8 digits, or a foreign registration number.", fields: { kvkNumber: "Enter a KvK number of 8 digits, or a foreign registration number." } };
   next.kvkNumber = kvk.data || null;
   const vat = corporateVatSchema.safeParse(next.vatNumber ?? "");
   if (!vat.success) return { error: vat.error.issues[0]?.message ?? "Enter a valid VAT number.", fields: { vatNumber: vat.error.issues[0]?.message ?? "Enter a valid VAT number." } };
@@ -142,6 +143,14 @@ export async function restorePartner(formData: FormData) {
   const admin = await requireArea("/admin/corporate");
   const id = String(formData.get("id") ?? "");
   if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+  const [partner] = await db.select({ email: schema.corporateContacts.email }).from(schema.corporateContacts).where(eq(schema.corporateContacts.id, id)).limit(1);
+  if (!partner) return;
+  try {
+    await assertCorporateEmailAvailable(partner.email, { corporateAccountId: id, corporateContactId: id });
+  } catch (error) {
+    if (error instanceof CorporateEmailTakenError) return { error: error.message };
+    throw error;
+  }
   await db.update(schema.corporateContacts).set({ archivedAt: null }).where(eq(schema.corporateContacts.id, id));
   await audit(id, admin.id, "archived", "archived", null);
   saved(id);
@@ -171,7 +180,13 @@ export async function addAuthorisedUser(formData: FormData) {
   });
   if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
   if (!parsed.data.phone) return { error: "Enter the phone number.", fields: { phone: "Enter the phone number." } };
-  const email = parsed.data.email.trim().toLowerCase();
+  const email = normalizeCorporateEmail(parsed.data.email);
+  try {
+    await assertCorporateEmailAvailable(email);
+  } catch (error) {
+    if (error instanceof CorporateEmailTakenError) return { error: error.message, fields: { email: error.message } };
+    throw error;
+  }
   const existing = await corporateUserOnAccount(contactId, email);
   if (corporateUserBlocksAdd(existing)) {
     const alreadyAdded = existing?.status === "invited"
@@ -225,8 +240,8 @@ export async function addAuthorisedUser(formData: FormData) {
     } catch (error) {
       const top = error as { code?: string; message?: string; cause?: { code?: string; message?: string; constraint_name?: string } };
       const detail = `${top.cause?.constraint_name ?? ""} ${top.cause?.message ?? ""} ${top.message ?? ""}`.toLowerCase();
-      if (top.code === "23505" || top.cause?.code === "23505" || detail.includes("corporate_users_account_email_key") || detail.includes("duplicate key")) {
-        const alreadyAdded = "This email is already an active user on this corporate account.";
+      if (top.code === "23505" || top.cause?.code === "23505" || detail.includes("corporate_users_account_email_key") || detail.includes("corporate_users_email_live_key") || detail.includes("duplicate key")) {
+        const alreadyAdded = "This email is already registered as an Authorised User on a corporate account.";
         return { error: alreadyAdded, fields: { email: alreadyAdded } };
       }
       throw error;
@@ -288,7 +303,17 @@ export async function updateAuthorisedUser(formData: FormData) {
     role: roleOf(formData.get("role")),
   });
   if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
-  const clash = await corporateUserOnAccount(current.corporateAccountId, parsed.data.email, id);
+  const nextEmail = normalizeCorporateEmail(parsed.data.email);
+  try {
+    await assertCorporateEmailAvailable(nextEmail, {
+      corporateUserId: id,
+      ...(current.role === "company_admin" ? { corporateAccountId: current.corporateAccountId, corporateContactId: current.corporateAccountId } : {}),
+    });
+  } catch (error) {
+    if (error instanceof CorporateEmailTakenError) return { error: error.message, fields: { email: error.message } };
+    throw error;
+  }
+  const clash = await corporateUserOnAccount(current.corporateAccountId, nextEmail, id);
   if (clash) {
     const alreadyAdded = clash.status === "invited"
       ? "This email is already an invited user on this corporate account."
@@ -303,10 +328,23 @@ export async function updateAuthorisedUser(formData: FormData) {
     const admins = await activeManagers(current.corporateAccountId);
     if (admins.length <= 1) return { error: "Keep at least one active Main Account Manager on this company." };
   }
+  const emailChanged = current.email.toLowerCase() !== nextEmail;
   await db
     .update(schema.corporateUsers)
-    .set({ name: parsed.data.fullName, email: parsed.data.email.trim().toLowerCase(), phone: parsed.data.phone, role: parsed.data.role })
+    .set({
+      name: parsed.data.fullName,
+      email: nextEmail,
+      phone: parsed.data.phone,
+      role: parsed.data.role,
+      ...(emailChanged ? { inviteToken: null, inviteTokenExpiresAt: null, inviteSentAt: null } : {}),
+    })
     .where(eq(schema.corporateUsers.id, id));
+  if (emailChanged && current.role === "company_admin") {
+    await db
+      .update(schema.corporateContacts)
+      .set({ email: nextEmail, emailDomain: nextEmail.split("@")[1] || "corporate", updatedAt: new Date() })
+      .where(and(eq(schema.corporateContacts.id, current.corporateAccountId), sql`lower(${schema.corporateContacts.email}) = ${current.email.toLowerCase()}`));
+  }
   await audit(current.corporateAccountId, admin.id, "authorisedUser", current.email, parsed.data.email);
   saved(current.corporateAccountId);
   return { ok: true };
@@ -335,6 +373,10 @@ export async function removeAuthorisedUser(formData: FormData) {
       inviteSentAt: null,
     })
     .where(eq(schema.corporateUsers.id, id));
+  await db
+    .update(schema.corporateContacts)
+    .set({ passwordHash: null, passwordSetAt: null, updatedAt: new Date() })
+    .where(and(eq(schema.corporateContacts.id, current.corporateAccountId), sql`lower(${schema.corporateContacts.email}) = ${current.email.toLowerCase()}`));
   await audit(current.corporateAccountId, admin.id, "authorisedUser", current.email, null);
   saved(current.corporateAccountId);
   return { ok: true };

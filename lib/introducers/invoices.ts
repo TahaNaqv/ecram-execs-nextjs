@@ -18,7 +18,20 @@ import { discrepancyNoteSchema } from "@/lib/validation/partner-fields";
 const site = () => (process.env.SITE_URL ?? "").replace(/\/$/, "");
 
 function vatRateOf(status: string | null) {
-  return status === "nl_21" ? 21 : 0;
+  if (status === "nl_21") return 21;
+  if (status === "eu_reverse_charge" || status === "non_vat") return 0;
+  return null;
+}
+
+function introducerReadyToInvoice(person: typeof schema.introducers.$inferSelect) {
+  return Boolean(
+    person.vatStatus &&
+      person.legalName &&
+      person.legalBillingAddress &&
+      person.iban &&
+      person.accountHolderName &&
+      person.bankName,
+  );
 }
 
 async function nextInvoiceNumber(year: string) {
@@ -52,6 +65,7 @@ export async function generateIntroducerInvoices(month = previousMonth(amsterdam
   const { start, end } = monthBounds(month);
   const people = await db.select().from(schema.introducers).where(eq(schema.introducers.status, "active"));
   const created: string[] = [];
+  const skipped: { id: string; name: string; reason: string }[] = [];
   for (const person of people) {
     const [existing] = await db
       .select({ id: schema.introducerInvoices.id })
@@ -59,10 +73,19 @@ export async function generateIntroducerInvoices(month = previousMonth(amsterdam
       .where(and(eq(schema.introducerInvoices.introducerId, person.id), eq(schema.introducerInvoices.billingPeriodStart, start)))
       .limit(1);
     if (existing) continue;
+    const rate = vatRateOf(person.vatStatus);
+    if (rate == null) {
+      skipped.push({ id: person.id, name: person.legalName || person.name, reason: "VAT status is not set" });
+      console.warn(`[introducers] skipped self-billing for ${person.id}: VAT status is not set`);
+      continue;
+    }
+    if (!introducerReadyToInvoice(person)) {
+      skipped.push({ id: person.id, name: person.legalName || person.name, reason: "Legal or bank details are incomplete" });
+      console.warn(`[introducers] skipped self-billing for ${person.id}: legal or bank details are incomplete`);
+      continue;
+    }
     const figures = await monthCommission(person.id, month);
     if (figures.lines.length === 0) continue;
-    const rate = person.vatStatus === "nl_21" ? 21 : 0;
-    if (rate !== vatRateOf(person.vatStatus)) throw new Error("VAT rate must be computed from the introducer VAT status.");
     const vatAmount = Math.round((figures.subtotalExVat * rate) / 100);
     const invoiceNumber = await nextInvoiceNumber(start.slice(0, 4));
     const reviewDeadlineAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
@@ -87,7 +110,7 @@ export async function generateIntroducerInvoices(month = previousMonth(amsterdam
       const key = await saveIntroducerPdf(invoice.id, "draft", rendered.bytes);
       await db.update(schema.introducerInvoices).set({ pdfUrl: key }).where(eq(schema.introducerInvoices.id, invoice.id));
       if (person.email) {
-        await sendIntroducerInvoiceReview({
+        const sent = await sendIntroducerInvoiceReview({
           to: person.email,
           name: person.legalName || person.name,
           invoiceNumber,
@@ -95,14 +118,28 @@ export async function generateIntroducerInvoices(month = previousMonth(amsterdam
           portalUrl: `${site()}/introducer/invoices/${invoice.id}`,
           pdf: rendered.bytes,
         });
+        if (!sent) {
+          await db
+            .update(schema.introducerInvoices)
+            .set({ reviewDeadlineAt: null, discrepancyNote: "Review email failed to send. Auto-approval is paused until the review email is sent." })
+            .where(eq(schema.introducerInvoices.id, invoice.id));
+        }
+      } else {
+        await db
+          .update(schema.introducerInvoices)
+          .set({ reviewDeadlineAt: null, discrepancyNote: "Review email failed to send. Auto-approval is paused until the review email is sent." })
+          .where(eq(schema.introducerInvoices.id, invoice.id));
       }
     } catch (err) {
-      await db.delete(schema.introducerInvoices).where(eq(schema.introducerInvoices.id, invoice.id));
-      throw err;
+      await db
+        .update(schema.introducerInvoices)
+        .set({ reviewDeadlineAt: null, discrepancyNote: "Review email failed to send. Auto-approval is paused until the review email is sent." })
+        .where(eq(schema.introducerInvoices.id, invoice.id));
+      console.error("[introducers] review email failed", invoiceNumber, err);
     }
     created.push(invoiceNumber);
   }
-  return { month, created };
+  return { month, created, skipped };
 }
 
 export async function approveIntroducerInvoice(invoiceId: string, introducerId?: string) {
@@ -180,6 +217,13 @@ export async function autoReleaseIntroducerInvoices() {
     .where(and(eq(schema.introducerInvoices.status, "pending_review"), lte(schema.introducerInvoices.reviewDeadlineAt, new Date())));
   const released: string[] = [];
   for (const row of due) {
+    const [invoice] = await db
+      .select({ discrepancyNote: schema.introducerInvoices.discrepancyNote, reviewDeadlineAt: schema.introducerInvoices.reviewDeadlineAt })
+      .from(schema.introducerInvoices)
+      .where(eq(schema.introducerInvoices.id, row.id))
+      .limit(1);
+    if (!invoice?.reviewDeadlineAt) continue;
+    if (invoice.discrepancyNote?.includes("Review email failed")) continue;
     const result = await approveIntroducerInvoice(row.id);
     if ("ok" in result) released.push(row.id);
   }
@@ -190,9 +234,24 @@ export async function resolveIntroducerDiscrepancy(invoiceId: string, action: "r
   const [invoice] = await db.select().from(schema.introducerInvoices).where(eq(schema.introducerInvoices.id, invoiceId)).limit(1);
   if (!invoice || invoice.status !== "discrepancy_reported") return { error: "This invoice has no open discrepancy." };
   if (action === "reopen") {
+    const month = invoice.billingPeriodStart.slice(0, 7);
+    const figures = await monthCommission(invoice.introducerId, month);
+    const [person] = await db.select().from(schema.introducers).where(eq(schema.introducers.id, invoice.introducerId)).limit(1);
+    const rate = vatRateOf(person?.vatStatus ?? null);
+    if (rate == null) return { error: "Set the introducer VAT status before reopening this invoice." };
+    const vatAmount = Math.round((figures.subtotalExVat * rate) / 100);
     await db
       .update(schema.introducerInvoices)
-      .set({ status: "pending_review", reviewDeadlineAt: new Date(Date.now() + 48 * 60 * 60 * 1000) })
+      .set({
+        status: "pending_review",
+        reviewDeadlineAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
+        lineItems: figures.lines,
+        subtotalExVat: figures.subtotalExVat,
+        vatRate: rate,
+        vatAmount,
+        totalIncVat: figures.subtotalExVat + vatAmount,
+        discrepancyNote: null,
+      })
       .where(eq(schema.introducerInvoices.id, invoiceId));
     return { ok: true as const };
   }

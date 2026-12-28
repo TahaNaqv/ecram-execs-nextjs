@@ -595,7 +595,15 @@ export function BookingFlow({
           onDetails={setDetails}
           onCars={(key, count) => setTrip((current) => keepTrip(withCarCount(current, key, count)))}
           onSetCars={(cars) => setTrip((current) => keepTrip({ ...current, cars: capCars(cars), vehicle: cars[0]?.key ?? "" }))}
-          onAdvise={() => setTrip((current) => keepTrip({ ...current, cars: [], vehicle: current.vehicle === "advise" ? "" : "advise" }))}
+          onAdvise={() =>
+            setTrip((current) => {
+              if (current.vehicle === "advise" && current.cars.length === 0) return keepTrip({ ...current, cars: [], vehicle: "" });
+              const pick = recommendBookableVehicles(vehicles, { pax: current.pax, bags: current.bags });
+              return pick
+                ? keepTrip({ ...current, vehicle: pick.key, cars: [{ key: pick.key, count: 1 }] })
+                : keepTrip({ ...current, cars: [], vehicle: "advise" });
+            })
+          }
           onBack={showJourney}
           onNext={() => {
             if (vehicles.length === 0) {
@@ -604,9 +612,9 @@ export function BookingFlow({
             }
             let next = trip;
             if (trip.cars.length > 0) next = { ...trip, vehicle: trip.cars[0].key };
-            else if (trip.vehicle !== "advise") {
+            else {
               const maxSeats = Math.max(LARGEST_CAR_SEATS, ...vehicles.map((offer) => offer.seats ?? 0));
-              if (trip.pax > maxSeats) next = { ...trip, vehicle: "advise" };
+              if (trip.pax > maxSeats && trip.vehicle !== "advise") next = { ...trip, vehicle: "advise" };
               else {
                 const pick = recommendBookableVehicles(vehicles, { pax: trip.pax, bags: trip.bags });
                 next = pick ? { ...trip, vehicle: pick.key, cars: [{ key: pick.key, count: 1 }] } : { ...trip, vehicle: "advise" };

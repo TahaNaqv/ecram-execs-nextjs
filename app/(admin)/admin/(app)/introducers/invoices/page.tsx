@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { formatCurrency } from "@/lib/pricing/rates";
@@ -23,9 +23,18 @@ export default async function IntroducerInvoicesPage() {
     .innerJoin(schema.introducers, eq(schema.introducers.id, schema.introducerInvoices.introducerId))
     .orderBy(desc(schema.introducerInvoices.createdAt));
   const month = previousMonth(amsterdamToday());
+  const missingVat = await db
+    .select({ id: schema.introducers.id, name: schema.introducers.legalName, fallback: schema.introducers.name })
+    .from(schema.introducers)
+    .where(and(eq(schema.introducers.status, "active"), isNull(schema.introducers.vatStatus)));
   return (
     <PageBody>
       <PageHeader title="Introducer invoices" description="Self-billing invoices stay out of Moneybird until they are approved or the 48-hour review ends." />
+      {missingVat.length > 0 ? (
+        <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          VAT status must be set before invoicing: {missingVat.map((row) => row.name || row.fallback).join(", ")}.
+        </p>
+      ) : null}
       <p className="mt-3 text-sm"><Link href="/admin/introducers" className="underline">Back to introducers</Link></p>
       <ActionForm action={generateMonthlyDrafts} success="Monthly drafts generated." className="mt-5 flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1 text-sm">

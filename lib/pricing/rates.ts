@@ -126,8 +126,12 @@ export function hourlyRate(key: string, segment: Segment, day: DayKind, override
   const direct = overrides[key]?.[segment]?.[day];
   const mapped = vehicle ? overrides[vehicle]?.[segment]?.[day] : undefined;
   const overridden = mapped ?? direct;
-  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden >= 0) {
+  if (typeof overridden === "number" && Number.isFinite(overridden) && overridden > 0) {
     return Math.round(overridden);
+  }
+  if (day !== "weekday" && (overridden == null || overridden === 0 || !Number.isFinite(overridden))) {
+    const weekday = hourlyRate(key, segment, "weekday", overrides);
+    if (weekday != null && weekday > 0) return weekday;
   }
   return vehicle ? RATES[vehicle][segment][day] : null;
 }

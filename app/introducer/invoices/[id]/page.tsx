@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { requireIntroducer } from "@/lib/introducers/session";
 import { db, schema } from "@/lib/db";
 import { formatCurrency } from "@/lib/pricing/rates";
@@ -25,12 +25,13 @@ export default async function IntroducerInvoicePage({ params }: { params: Promis
       reviewDeadlineAt: schema.introducerInvoices.reviewDeadlineAt,
       lineItems: schema.introducerInvoices.lineItems,
       discrepancyNote: schema.introducerInvoices.discrepancyNote,
+      reviewOpen: sql<boolean>`${schema.introducerInvoices.status} = 'pending_review' and (${schema.introducerInvoices.reviewDeadlineAt} is null or ${schema.introducerInvoices.reviewDeadlineAt} > now())`,
     })
     .from(schema.introducerInvoices)
     .where(and(eq(schema.introducerInvoices.id, id), eq(schema.introducerInvoices.introducerId, introducer.id)))
     .limit(1);
   if (!invoice) notFound();
-  const reviewOpen = invoice.status === "pending_review" && (!invoice.reviewDeadlineAt || invoice.reviewDeadlineAt.getTime() > Date.now());
+  const reviewOpen = Boolean(invoice.reviewOpen);
   return (
     <PortalShell name={introducer.legalName || introducer.name}>
       <Link href="/introducer/invoices" className={portalLink}>All invoices</Link>

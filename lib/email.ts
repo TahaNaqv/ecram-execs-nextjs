@@ -1510,7 +1510,8 @@ export async function sendIntroducerInvoiceApproved(input: { to: string; name: s
 
 /** One PDF, To the Moneybird incoming mailbox. The address stays on the server. */
 export async function sendMoneybirdIncomingInvoice(input: { invoiceNumber: string; pdf: Uint8Array }) {
-  const to = process.env.MONEYBIRD_INCOMING_EMAIL?.trim() || "ecram-exec-d5f9e1f1@inkomend.moneybird.nl";
+  const to = process.env.MONEYBIRD_INCOMING_EMAIL?.trim() || "";
+  if (!to) return false;
   return introducerMail(
     to,
     input.invoiceNumber,

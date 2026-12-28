@@ -128,6 +128,8 @@ export async function verifyCode(_prev: CorporateState, formData: FormData): Pro
       return { status: "locked", message: c.codeExpired };
     }
 
+    if (challenge.purpose === "signup") return { status: "locked", message: c.codeExpired };
+
     if (!codeMatches(challenge.id, parsed.data.code, challenge.codeHmac)) {
       // The last allowed guess was wrong: say so now, rather than "0 attempts left" and a refusal next time
       if (challenge.attempts >= MAX_ATTEMPTS) return { status: "locked", message: c.tooManyAttempts };
@@ -185,6 +187,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
     // A new sign-up has no partner row yet; the details sit on the challenge until this step.
     const [challengeRow] = await db.select().from(schema.corporateChallenges).where(eq(schema.corporateChallenges.id, id)).limit(1);
     if (!challengeRow) return { status: "locked", message: c.codeExpired };
+    if (challengeRow.purpose === "signup") return { status: "locked", message: c.codeExpired };
     const signup = (challengeRow.pendingSignup ?? null) as {
       email?: string;
       name?: string;
@@ -223,6 +226,16 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
     const before = linked ?? (signup?.email ? { email: signup.email, hadPassword: false } : null);
     if (!before) return { status: "locked", message: c.codeExpired };
     if (password.toLowerCase() === before.email) return fail(f.checkHighlighted, { password: c.passwordSameAsEmail });
+    if (challengeRow.purpose === "reset") {
+      const [blocked] = await db
+        .select({ status: schema.corporateUsers.status, active: schema.corporateUsers.active })
+        .from(schema.corporateUsers)
+        .where(sql`lower(${schema.corporateUsers.email}) = ${before.email.toLowerCase()}`)
+        .limit(1);
+      if (blocked && (blocked.status === "suspended" || blocked.status === "removed" || !blocked.active)) {
+        return { status: "locked", message: c.codeExpired };
+      }
+    }
 
     // Still usable: not used up, not expired (the code was right a moment ago, but may not have been used since)
     const [challenge] = await db
@@ -254,6 +267,10 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
           .limit(1);
         // Admin-created accounts already have a password and wait for email proof; this step verifies them.
         if (existing?.passwordHash && !challenge.contactId) throw new Error("CORPORATE_ALREADY_REGISTERED");
+        if (!existing) {
+          const { corporateEmailConflict } = await import("./email-uniqueness");
+          if (await corporateEmailConflict(signup.email)) throw new Error("CORPORATE_ALREADY_REGISTERED");
+        }
         if (existing) {
           contactId = existing.id;
           // A contact the team made earlier: their own choices stay; the request and empty preferences are filled in
@@ -289,6 +306,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
               ipHash: signup.ipHash ?? null,
               userAgent: signup.userAgent ?? null,
               source: "website",
+              paymentTermsDays: null,
               ...choices,
             })
             .returning({ id: schema.corporateContacts.id });
@@ -333,6 +351,13 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
 
     // A password change ends every other sign-in of this account, and the browser gets a brand-new session
     await startSession(contact.id, { revokeOthers: true });
+    const portalUsers = await db
+      .select({ id: schema.corporateUsers.id })
+      .from(schema.corporateUsers)
+      .where(and(eq(schema.corporateUsers.corporateAccountId, contact.id), sql`lower(${schema.corporateUsers.email}) = ${contact.email.toLowerCase()}`));
+    for (const user of portalUsers) {
+      await db.delete(schema.corporateUserSessions).where(eq(schema.corporateUserSessions.userId, user.id));
+    }
     jar.delete(CHALLENGE_COOKIE);
     jar.delete(VERIFIED_COOKIE);
     stampFlowEpoch(jar);
@@ -401,21 +426,13 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
       })
       .from(users)
       .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, users.corporateAccountId))
-      .where(sql`lower(${users.email}) = ${email}`);
+      .where(and(sql`lower(${users.email}) = ${email}`, sql`${users.status} <> 'removed'`));
 
-    let portalUser = candidates.length === 1 ? candidates[0] : undefined;
+    // One live corporate login per email. Removed users are ignored so a reused address cannot sign in twice.
+    const portalUser = candidates.length === 1 ? candidates[0] : undefined;
     if (candidates.length > 1) {
-      // The same email may belong to more than one corporate account. Sign in the account whose password matches.
-      for (const candidate of candidates) {
-        if (candidate.passwordHash && (await verifyPassword(password, candidate.passwordHash))) {
-          portalUser = candidate;
-          break;
-        }
-      }
-      if (!portalUser) {
-        await verifyPassword(password, DUMMY_HASH);
-        return refuse(c.loginFailed);
-      }
+      await verifyPassword(password, DUMMY_HASH);
+      return refuse(c.loginFailed);
     }
 
     if (portalUser) {
@@ -457,7 +474,7 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
           failedLogins: t.failedLogins,
         })
         .from(t)
-        .where(sql`lower(${t.email}) = ${email}`)
+        .where(and(sql`lower(${t.email}) = ${email}`, isNull(t.archivedAt)))
         .limit(1);
       if (!contact) {
         await verifyPassword(password, DUMMY_HASH);

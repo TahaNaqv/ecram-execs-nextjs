@@ -9,28 +9,35 @@ import { approveIntroducerInvoice, reportIntroducerDiscrepancy } from "@/lib/int
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { introducerLoginPath, localeFromForm } from "@/lib/introducers/login-path";
 import { passwordMeetsRules } from "@/lib/validation/partner-fields";
+import { withinLimit } from "@/lib/rate-limit";
+import { visitor } from "@/lib/request-meta";
 
 const LOGIN_LOCK = { max: 8, minutes: 15 };
+const LOGIN_IP_LIMIT = { max: 20, windowMs: 15 * 60 * 1000 };
 
 export async function loginIntroducer(formData: FormData) {
   const email = String(formData.get("portal_email") ?? formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("portal_secret") ?? formData.get("password") ?? "");
+  const locale = localeFromForm(formData);
+  const { ipHash } = await visitor();
+  if (!withinLimit(`introducer-login:${ipHash}`, LOGIN_IP_LIMIT.max, LOGIN_IP_LIMIT.windowMs)) {
+    redirect(`${localizedPath("/introducer/login", locale)}?error=1`);
+  }
   const [person] = email
     ? await db.select().from(schema.introducers).where(sql`lower(${schema.introducers.email}) = ${email}`).limit(1)
     : [];
   const ok = person?.passwordHash ? await verifyPassword(password, person.passwordHash) : (await verifyPassword(password, DUMMY_HASH), false);
   if (!person || !ok || person.status !== "active" || (person.lockedUntil && person.lockedUntil > new Date())) {
     if (person && person.status === "active" && !(person.lockedUntil && person.lockedUntil > new Date())) {
-      const locked = person.failedLogins + 1 >= LOGIN_LOCK.max;
       await db
         .update(schema.introducers)
         .set({
-          failedLogins: locked ? 0 : person.failedLogins + 1,
-          lockedUntil: locked ? new Date(Date.now() + LOGIN_LOCK.minutes * 60 * 1000) : person.lockedUntil,
+          failedLogins: sql`case when ${schema.introducers.failedLogins} + 1 >= ${LOGIN_LOCK.max} then 0 else ${schema.introducers.failedLogins} + 1 end`,
+          lockedUntil: sql`case when ${schema.introducers.failedLogins} + 1 >= ${LOGIN_LOCK.max} then now() + (${LOGIN_LOCK.minutes} || ' minutes')::interval else ${schema.introducers.lockedUntil} end`,
         })
         .where(eq(schema.introducers.id, person.id));
     }
-    redirect(`${localizedPath("/introducer/login", localeFromForm(formData))}?error=1`);
+    redirect(`${localizedPath("/introducer/login", locale)}?error=1`);
   }
   await db.update(schema.introducers).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date() }).where(eq(schema.introducers.id, person.id));
   await createIntroducerSession(person.id);
@@ -48,16 +55,20 @@ export async function setupIntroducerPassword(formData: FormData) {
   const confirm = String(formData.get("confirm") ?? "");
   const locale = localeFromForm(formData);
   if (!passwordMeetsRules(password) || password !== confirm) redirect(`${localizedPath("/introducer/setup-password", locale)}?token=${encodeURIComponent(token)}&error=1`);
+  const tokenHash = hashInviteToken(token);
   const [person] = await db
     .select()
     .from(schema.introducers)
-    .where(and(eq(schema.introducers.inviteToken, hashInviteToken(token)), gt(schema.introducers.inviteTokenExpiresAt, new Date())))
+    .where(and(eq(schema.introducers.inviteToken, tokenHash), gt(schema.introducers.inviteTokenExpiresAt, new Date())))
     .limit(1);
   if (!person || person.status !== "active") redirect(`${localizedPath("/introducer/setup-password", locale)}?error=expired`);
-  await db
+  const [saved] = await db
     .update(schema.introducers)
     .set({ passwordHash: await hashPassword(password), passwordSetAt: new Date(), inviteToken: null, inviteTokenExpiresAt: null, failedLogins: 0, lockedUntil: null })
-    .where(eq(schema.introducers.id, person.id));
+    .where(and(eq(schema.introducers.id, person.id), eq(schema.introducers.inviteToken, tokenHash), gt(schema.introducers.inviteTokenExpiresAt, new Date())))
+    .returning({ id: schema.introducers.id });
+  if (!saved) redirect(`${localizedPath("/introducer/setup-password", locale)}?error=expired`);
+  await db.delete(schema.introducerSessions).where(eq(schema.introducerSessions.introducerId, person.id));
   await createIntroducerSession(person.id);
   redirect("/introducer");
 }

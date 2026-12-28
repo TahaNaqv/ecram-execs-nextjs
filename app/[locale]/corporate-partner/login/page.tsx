@@ -3,6 +3,7 @@ import { currentLocale, getDict } from "@/lib/i18n/get-dictionary";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { LoginForm } from "../../_components/corporate-login-form";
+import { ClearCorporateDrafts } from "../../_components/clear-corporate-drafts";
 import { CorporateShell, SignedInNotice, corporateMetadata } from "../../_components/corporate-shell";
 
 type LoginQuery = { next?: string | string[]; setup?: string | string[] };
@@ -32,7 +33,6 @@ async function Form({ searchParams }: { searchParams: Promise<LoginQuery> }) {
         locale={locale}
         copy={d.corporatePartner}
         forgotHref={localizedPath("/corporate-partner/forgot-password", locale)}
-        signupHref={localizedPath("/corporate-partner/signup", locale)}
         next={next}
       />
     </div>
@@ -44,6 +44,7 @@ export default async function LoginPage({ params, searchParams }: PageProps<"/[l
   const t = (await getDict()).corporatePartner;
   return (
     <CorporateShell route="/corporate-partner/login" heading={t.loginHeading} intro={t.loginIntro}>
+      <ClearCorporateDrafts />
       <Suspense fallback={null}>
         <Form searchParams={searchParams} />
       </Suspense>

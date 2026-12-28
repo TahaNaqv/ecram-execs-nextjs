@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { SearchIcon, PlusIcon, XIcon, BriefcaseIcon } from "../../_components/icons";
@@ -100,21 +100,18 @@ export function CorporateDirectoryHub({
     refreshOnce(router);
   }, [router]);
 
-  const openedFromQuery = useRef<string | null>(null);
-  useEffect(() => {
-    if (!openPartnerId) {
-      openedFromQuery.current = null;
-      return;
-    }
-    if (openedFromQuery.current === openPartnerId) return;
+  const [openedFromQuery, setOpenedFromQuery] = useState<string | null>(null);
+  if (openPartnerId && openedFromQuery !== openPartnerId) {
     const match = partners.find((partner) => partner.id === openPartnerId);
-    if (!match) return;
-    openedFromQuery.current = openPartnerId;
-    setSelectedPartner(match);
-    setEditKvk(maskKvk(match.kvk === "—" ? "" : match.kvk, "NL"));
-    setFieldErrors({});
-    setActiveTabDrawer("edit");
-  }, [openPartnerId, partners]);
+    if (match) {
+      setOpenedFromQuery(openPartnerId);
+      setSelectedPartner(match);
+      setEditKvk(maskKvk(match.kvk === "—" ? "" : match.kvk, "NL"));
+      setFieldErrors({});
+      setActiveTabDrawer("edit");
+    }
+  }
+  if (!openPartnerId && openedFromQuery) setOpenedFromQuery(null);
 
   const closeDrawer = () => {
     setSelectedPartner(null);
@@ -471,7 +468,7 @@ export function CorporateDirectoryHub({
                         name="kvk"
                         maxLength={8}
                         inputMode="numeric"
-                        title="KvK number must be exactly 8 digits"
+                        title="Enter a KvK number of 8 digits, or a foreign registration number."
                         value={editKvk}
                         onChange={(event) => {
                           const next = maskKvk(event.target.value, "NL");
@@ -593,8 +590,10 @@ export function CorporateDirectoryHub({
                         spellCheck={false}
                         name="email"
                         defaultValue={selectedPartner.email}
-                        className={`${emailField} h-10 rounded-lg border border-zinc-200 px-3 text-sm`}
+                        aria-invalid={Boolean(fieldErrors.email)}
+                        className={`${emailField} h-10 rounded-lg border px-3 text-sm ${fieldErrors.email ? "border-red-500" : "border-zinc-200"}`}
                       />
+                      {fieldErrors.email ? <p className="mt-1 text-xs text-red-600">{fieldErrors.email}</p> : null}
                     </div>
                     <div className="min-w-0">
                       <label className="mb-1.5 block font-medium text-zinc-800">{copy.phone} *</label>
@@ -777,7 +776,7 @@ export function CorporateDirectoryHub({
                     type="text"
                     maxLength={8}
                     inputMode="numeric"
-                    title="KvK number must be exactly 8 digits"
+                    title="Enter a KvK number of 8 digits, or a foreign registration number."
                     placeholder={copy.kvkPlaceholder}
                     value={addKvk}
                     onChange={(event) => {
@@ -821,8 +820,10 @@ export function CorporateDirectoryHub({
                     spellCheck={false}
                     required
                     placeholder={copy.emailPlaceholder}
-                    className={`${emailField} rounded-xl border border-zinc-200 px-3.5 py-2.5`}
+                    aria-invalid={Boolean(fieldErrors.email)}
+                    className={`${emailField} rounded-xl border px-3.5 py-2.5 ${fieldErrors.email ? "border-red-500" : "border-zinc-200"}`}
                   />
+                  {fieldErrors.email ? <p className="mt-1 text-xs text-red-600">{fieldErrors.email}</p> : null}
                 </div>
               </div>
               <div className="min-w-0">
@@ -833,7 +834,7 @@ export function CorporateDirectoryHub({
               <div className="grid grid-cols-1 gap-3 border-t border-zinc-100 pt-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-zinc-700 mb-1">{copy.paymentWindow}</label>
-                  <select name="paymentTermsDays" defaultValue="7" required className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900">
+                  <select name="paymentTermsDays" defaultValue="0" required className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900">
                     <option value="0">{copy.days0}</option>
                     <option value="3">{copy.days3}</option>
                     <option value="7">{copy.days7}</option>

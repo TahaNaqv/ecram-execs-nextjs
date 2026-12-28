@@ -23,13 +23,17 @@ import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { extrasLine } from "@/lib/pricing/extras";
 import { DownloadableReceiptCard, RouteMap, type RideReceipt } from "../../../_components/booking/booking-flow";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
-import { outlineButton, submitClass } from "../../../_components/corporate-styles";
+import { outlineButton } from "../../../_components/corporate-styles";
+
+const payNowClass =
+  "min-h-[56px] w-full max-w-[420px] cursor-pointer border-none bg-[#0A1638] px-10 font-sans text-[12px] font-semibold tracking-[0.24em] text-[#ffffff] uppercase hover:bg-[#08184A] hover:text-[#ffffff] disabled:pointer-events-none disabled:cursor-progress disabled:opacity-70";
 import { MessageForm } from "../../../_components/portal-message-form";
 import { QuoteResponse } from "../../../_components/portal-quote-response";
 import { PortalPage } from "../../../_components/portal-shell";
 import { ReviewRefresh } from "../../../_components/review-refresh";
 import { PartnerPaymentRefresh } from "../../../_components/partner-payment-refresh";
-import { IN_PROGRESS, openCheckoutFor, paymentView, refreshOnReturn } from "@/lib/mollie/pay";
+import { amountDue, IN_PROGRESS, openCheckoutFor, paymentView, refreshOnReturn } from "@/lib/mollie/pay";
+import { mollieConfigured } from "@/lib/mollie/config";
 import { runPaymentSteps } from "@/lib/mollie/schedule";
 import { consentText } from "@/lib/mollie/consent-text";
 import { PayButton } from "../../../_components/pay-button";
@@ -70,7 +74,7 @@ function Pill({ children, emphasis }: { children: React.ReactNode; emphasis?: bo
 
 /** One booking, and only if it is this partner's: anyone else's reference, or one that doesn't exist, is simply not found. */
 async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-partner/account/booking">, "searchParams">) {
-  const { ref, created, pay } = await searchParams;
+  const { ref, pay } = await searchParams;
   const reference = typeof ref === "string" ? ref : "";
   const { locale } = await requirePartner("/corporate-partner/account/booking", reference ? `?ref=${encodeURIComponent(reference)}` : "");
   if (!reference) redirect(localizedPath("/corporate-partner/account", locale));
@@ -145,7 +149,21 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
     vehicle: cars ?? "",
     passengers: party,
   };
-  const statusLabel = p.statuses[booking.status as keyof typeof p.statuses] ?? booking.status;
+  const paid = booking.status === "paid" || booking.paymentStatus === "PAID";
+  const confirmed = booking.status === "confirmed" || booking.status === "completed" || paid;
+  const awaitingConfirmation = booking.status === "new" || booking.status === "contacted";
+  const creditAccount = booking.invoiceTermsDays === 3 || booking.invoiceTermsDays === 7;
+  let dueCents = 0;
+  let dueUnknown = false;
+  if (mollieConfigured() && !paid && (booking.status === "confirmed" || booking.status === "completed")) {
+    try {
+      dueCents = await amountDue(booking.id);
+    } catch {
+      dueUnknown = true;
+    }
+  }
+  const showPayNow = mollieConfigured() && !paid && (booking.status === "confirmed" || booking.status === "completed") && (dueUnknown || dueCents > 0);
+  const statusLabel = paid ? p.statuses.paid : (p.statuses[booking.status as keyof typeof p.statuses] ?? booking.status);
   const routeLine = await savedRouteLine(
     booking,
     {
@@ -166,18 +184,45 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
         <Link href={localizedPath("/corporate-partner/account", locale)} className="self-start text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4">
           ← {p.backToBookings}
         </Link>
-        <DownloadableReceiptCard
-          copy={d.booking}
-          locale={locale}
-          reference={booking.reference}
-          status={statusLabel}
-          name={booking.name}
-          receipt={savedReceipt}
-          price={receiptPrice}
-        />
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {showPayNow ? (
+            <PayButton
+              who="partner"
+              reference={booking.reference}
+              locale={locale}
+              label={p.payNow}
+              pendingLabel={g.payOpening}
+              failedLabel={g.payFailed}
+              className={`${payNowClass} max-w-[220px]`}
+            />
+          ) : null}
+          <DownloadableReceiptCard
+            copy={d.booking}
+            locale={locale}
+            reference={booking.reference}
+            status={statusLabel}
+            name={booking.name}
+            receipt={savedReceipt}
+            price={receiptPrice}
+          />
+        </div>
       </div>
 
-      {created === "1" && <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.createdNotice}</p>}
+      {paid ? (
+        <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.paidNotice}</p>
+      ) : confirmed ? (
+        <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.confirmedNotice}</p>
+      ) : awaitingConfirmation ? (
+        <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.createdNotice}</p>
+      ) : null}
+      {showPayNow ? (
+        <PartnerPaymentRefresh
+          reference={booking.reference}
+          status={booking.status}
+          paymentState={null}
+          active
+        />
+      ) : null}
 
       {/* Every booking is reviewed by hand (the client, 8 Nov 2026): the page follows the review by itself */}
       {(booking.status === "new" || booking.status === "contacted") && (
@@ -193,7 +238,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
 
       {/* Approved: paid online through Mollie (the client, 8 Nov 2026) */}
       {payment &&
-        booking.invoiceTermsDays == null &&
+        !creditAccount &&
         booking.status !== "cancelled" &&
         (booking.status === "confirmed" || booking.status === "completed" || payment.first || payment.rest) &&
         (payment.due > 0 || payment.state !== "none") && (
@@ -238,7 +283,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
               pendingLabel={g.payOpening}
               failedLabel={g.payFailed}
               consent={payment.first ? consentText(g, payment) : undefined}
-              className={`${submitClass} max-w-[320px]`}
+              className={`${payNowClass} max-w-[320px]`}
             />
           )}
         </div>
@@ -256,9 +301,16 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
       )}
 
       <section aria-labelledby="trip" className="flex flex-col gap-4">
-        <h2 id="trip" className="m-0 font-serif text-[32px] leading-none font-normal text-ink-950">
-          {p.sectionTrip}
-        </h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 id="trip" className="m-0 font-serif text-[32px] leading-none font-normal text-ink-950">
+            {p.sectionTrip}
+          </h2>
+          {paid ? (
+            <span className="inline-flex items-center rounded-full bg-[#0A1638] px-3 py-1 text-[11px] font-semibold tracking-[0.14em] text-[#ffffff] uppercase">{p.statuses.paid}</span>
+          ) : booking.status === "confirmed" || booking.status === "completed" ? (
+            <span className="inline-flex items-center rounded-full bg-[#0A1638] px-3 py-1 text-[11px] font-semibold tracking-[0.14em] text-[#ffffff] uppercase">{p.statuses.confirmed}</span>
+          ) : null}
+        </div>
         <div className="grid gap-4 lg:grid-cols-2">
           <TripCard id="trip-route" title={p.sectionRoute} wide>
             <dl className="m-0 grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
@@ -365,6 +417,29 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
             </dl>
           </TripCard>
         </div>
+
+        {showPayNow ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <PayButton
+              who="partner"
+              reference={booking.reference}
+              locale={locale}
+              label={p.payNow}
+              pendingLabel={g.payOpening}
+              failedLabel={g.payFailed}
+              className={`${payNowClass} max-w-[220px]`}
+            />
+            <DownloadableReceiptCard
+              copy={d.booking}
+              locale={locale}
+              reference={booking.reference}
+              status={statusLabel}
+              name={booking.name}
+              receipt={savedReceipt}
+              price={receiptPrice}
+            />
+          </div>
+        ) : null}
 
         {/* The route on Google's map: only here, once the booking is in, never while it is being made */}
         {routeMap && <RouteMap map={routeMap} copy={d.booking} />}

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { composeDialPhone, splitDialPhone } from "@/lib/phone";
 import { phoneLiveError } from "@/lib/validation/partner-fields";
 import { AdminPhoneField } from "../../_components/admin-phone-field";
@@ -83,24 +83,25 @@ export function IntroducerBoard({
   const [editor, setEditor] = useState<{ key: number; row: IntroducerView | null } | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [viewingId, setViewingId] = useState<string | null>(null);
+  const editorSeq = useRef(1);
   const closeEditor = useCallback(() => setEditor(null), []);
   const open = (row: IntroducerView | null) => {
     if (row) router.push(`/admin/introducers/${row.id}`);
-    else setEditor({ key: Date.now(), row });
+    else setEditor({ key: editorSeq.current++, row });
   };
   // Keep card positions fixed when a save refreshes the board: replace the edited row in place.
-  useEffect(() => {
-    setItems((current) => {
-      const incoming = new Map(rows.map((row) => [row.id, row]));
-      const kept = current.flatMap((row) => {
-        const next = incoming.get(row.id);
-        return next ? [next] : [];
-      });
-      const seen = new Set(kept.map((row) => row.id));
-      const added = rows.filter((row) => !seen.has(row.id));
-      return added.length === 0 && kept.length === current.length ? kept.map((row) => incoming.get(row.id)!) : [...kept, ...added];
+  const [rowSource, setRowSource] = useState(rows);
+  if (rows !== rowSource) {
+    setRowSource(rows);
+    const incoming = new Map(rows.map((row) => [row.id, row]));
+    const kept = items.flatMap((row) => {
+      const next = incoming.get(row.id);
+      return next ? [next] : [];
     });
-  }, [rows]);
+    const seen = new Set(kept.map((row) => row.id));
+    const added = rows.filter((row) => !seen.has(row.id));
+    setItems(added.length === 0 && kept.length === items.length ? kept.map((row) => incoming.get(row.id)!) : [...kept, ...added]);
+  }
   const names = useMemo(() => new Map(items.map((row) => [row.id, row.name])), [items]);
   const byId = useMemo(() => new Map(items.map((row) => [row.id, row])), [items]);
   // Look the open dialogs up on each render so a save or reload cannot leave them on the previous figures.

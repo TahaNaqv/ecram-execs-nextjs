@@ -2,7 +2,7 @@
 
 import { db } from "@/lib/db";
 import { corporateContacts, quoteRequests, requestEvents } from "@/lib/db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth/session";
 import { sendCorporateSetupLink } from "@/lib/corporate/invite";
@@ -10,7 +10,7 @@ import { corporateUsers } from "@/lib/db/schema";
 import { sendAccountDeleted } from "@/lib/email";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { splitDialPhone } from "@/lib/phone";
-import { corporateContactEmailTaken } from "@/lib/partners/email-unique";
+import { assertCorporateEmailAvailable, CorporateEmailTakenError, normalizeCorporateEmail } from "@/lib/corporate/email-uniqueness";
 import { billingEmailSchema, corporateVatSchema, dutchKvkSchema, E164, paymentTermsDaysFrom, paymentTermsSchema, toE164 } from "@/lib/validation/partner-fields";
 
 const phoneError = "Enter the phone in international format, starting with + and the country code.";
@@ -56,15 +56,19 @@ export async function addCorporatePartner(formData: FormData) {
   }
   if (!/^[A-Z]{2}$/.test(billingCountry)) return { ok: false, error: "Country must be a two-letter code, such as NL." };
   const kvk = dutchKvkSchema.safeParse(kvkNumber ?? "");
-  if (!kvk.success) return { ok: false, error: "KvK number must be exactly 8 digits", fields: { kvk: "KvK number must be exactly 8 digits" } };
+  if (!kvk.success) return { ok: false, error: "Enter a KvK number of 8 digits, or a foreign registration number.", fields: { kvk: "Enter a KvK number of 8 digits, or a foreign registration number." } };
   const vat = corporateVatSchema.safeParse(vatRaw);
   if (!vat.success) return { ok: false, error: vat.error.issues[0]?.message ?? "Enter a valid VAT number, or leave it empty.", fields: { vatNumber: vat.error.issues[0]?.message ?? "Enter a valid VAT number, or leave it empty." } };
   const billing = billingEmailSchema.safeParse(invoiceEmail);
   if (!billing.success) return { ok: false, error: "Enter a valid billing email." };
   const vatNumber = vat.data || null;
   const emailDomain = email.split("@")[1] || "corporate.nl";
-  const duplicateEmail = "This email is already used by an active corporate account.";
-  if (await corporateContactEmailTaken(email)) return { ok: false, error: duplicateEmail };
+  try {
+    await assertCorporateEmailAvailable(email);
+  } catch (error) {
+    if (error instanceof CorporateEmailTakenError) return { ok: false, error: error.message, fields: { email: error.message } };
+    throw error;
+  }
 
   try {
     const now = new Date();
@@ -120,7 +124,10 @@ export async function addCorporatePartner(formData: FormData) {
     const detail = `${cause?.detail ?? ""} ${cause?.constraint_name ?? ""} ${cause?.message ?? ""} ${top.detail ?? ""} ${top.message ?? ""}`.toLowerCase();
     console.error("❌ Error registering corporate partner:", code ?? top.message);
     if (code === "23505" || detail.includes("unique") || detail.includes("already exists")) {
-      if (detail.includes("email")) return { ok: false, error: duplicateEmail };
+      if (detail.includes("email")) {
+        const taken = "This email is already registered as a Corporate Account manager.";
+        return { ok: false, error: taken, fields: { email: taken } };
+      }
       if (detail.includes("kvk")) return { ok: false, error: "This KvK number is already registered." };
       return { ok: false, error: "This account or email is already registered." };
     }
@@ -181,7 +188,7 @@ export async function updateCorporateBilling(formData: FormData) {
   const id = formData.get("id") as string;
   const kvkNumber = (formData.get("kvk") as string)?.trim();
   const kvk = dutchKvkSchema.safeParse(kvkNumber ?? "");
-  if (!kvk.success) return { ok: false, error: "KvK number must be exactly 8 digits" };
+  if (!kvk.success) return { ok: false, error: "Enter a KvK number of 8 digits, or a foreign registration number." };
   const companyName = (formData.get("companyName") as string)?.trim();
 
   if (!id) return { ok: false, error: "Missing ID" };
@@ -226,7 +233,7 @@ export async function updateCorporatePartner(formData: FormData) {
     return { ok: false, error: "Payment terms must be Immediate, 3 days, or 7 days." };
   }
   const kvk = dutchKvkSchema.safeParse(kvkNumber ?? "");
-  if (!kvk.success) return { ok: false, error: "KvK number must be exactly 8 digits" };
+  if (!kvk.success) return { ok: false, error: "Enter a KvK number of 8 digits, or a foreign registration number." };
   const vehicleRaw = String(formData.get("preferredVehicle") ?? "");
   const preferredVehicle = vehicleByKey(vehicleRaw) ? vehicleRaw : null;
   const introducerRaw = String(formData.get("introducerId") ?? "");
@@ -243,6 +250,23 @@ export async function updateCorporatePartner(formData: FormData) {
   if (!parsedPhone) return { ok: false, error: phoneError };
   const phone = `+${parsedPhone.code} ${parsedPhone.national}`;
 
+  const [current] = await db
+    .select({ email: corporateContacts.email })
+    .from(corporateContacts)
+    .where(eq(corporateContacts.id, id))
+    .limit(1);
+  if (!current) return { ok: false, error: "This partner could not be found." };
+  const nextEmail = email ? normalizeCorporateEmail(email) : normalizeCorporateEmail(current.email);
+  const emailChanged = nextEmail !== normalizeCorporateEmail(current.email);
+  if (emailChanged) {
+    try {
+      await assertCorporateEmailAvailable(nextEmail, { corporateAccountId: id, corporateContactId: id });
+    } catch (error) {
+      if (error instanceof CorporateEmailTakenError) return { ok: false, error: error.message, fields: { email: error.message } };
+      throw error;
+    }
+  }
+
   try {
     const lockedUntil = status === "Suspended" ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) : status === "Active" ? null : undefined;
     await db
@@ -252,7 +276,7 @@ export async function updateCorporatePartner(formData: FormData) {
         kvkNumber: kvk.data || null,
         name,
         position: position || undefined,
-        ...(email ? { email, emailDomain: email.split("@")[1] || undefined } : {}),
+        ...(emailChanged ? { email: nextEmail, emailDomain: nextEmail.split("@")[1] || undefined } : {}),
         phone,
         ...(formData.has("preferredContact") ? { preferredContact } : {}),
         ...(formData.has("paymentTermsDays") ? { paymentTermsDays } : {}),
@@ -264,6 +288,19 @@ export async function updateCorporatePartner(formData: FormData) {
       })
       .where(eq(corporateContacts.id, id));
 
+    if (emailChanged) {
+      await db
+        .update(corporateUsers)
+        .set({
+          email: nextEmail,
+          inviteToken: null,
+          inviteTokenExpiresAt: null,
+          inviteSentAt: null,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(corporateUsers.corporateAccountId, id), sql`lower(${corporateUsers.email}) = ${normalizeCorporateEmail(current.email)}`));
+    }
+
     revalidatePath(`/admin/corporate/${id}`);
     revalidatePath(`/admin/corporate/${id}/edit`);
     revalidatePath("/admin/corporate");
@@ -274,6 +311,10 @@ export async function updateCorporatePartner(formData: FormData) {
     const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "";
     const message = error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "";
     if (code === "23505" || message.includes("unique constraint")) {
+      if (message.toLowerCase().includes("email")) {
+        const taken = "This email is already registered as a Corporate Account manager.";
+        return { ok: false, error: taken, fields: { email: taken } };
+      }
       return { ok: false, error: "This email or KvK is already registered to another partner." };
     }
 

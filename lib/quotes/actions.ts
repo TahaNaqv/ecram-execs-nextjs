@@ -8,7 +8,8 @@ import { linkChatToRequest, SESSION_ID } from "@/lib/concierge/store";
 import { confirmToClient, notifyNewQuote } from "@/lib/email";
 import { keysOutsideBookable } from "@/lib/fleet/bookable";
 import { unavailableExtraKeys } from "@/lib/addons/offers";
-import { bookableVehicleKeys, fleetCanTowTrailer, trailerOffer, unknownFleetKeys } from "@/lib/fleet/catalog";
+import { bookableFleet, bookableVehicleKeys, fleetCanTowTrailer, trailerOffer, unknownFleetKeys } from "@/lib/fleet/catalog";
+import { recommendBookableVehicles } from "@/lib/fleet/bookable";
 import { hasTrailer } from "@/lib/pricing/extras";
 import { allocationFor } from "@/lib/fleet/vehicles";
 import { browserMapKey, routeMapLinks, type RouteMapLinks } from "@/lib/fleet/map";
@@ -156,6 +157,15 @@ export async function submitQuote(prev: QuoteFormState, formData: FormData): Pro
     let request: QuoteRequest;
     try {
       const fleet = allocationFor(parsed.data);
+      if (parsed.data.vehicle === "advise" && !parsed.data.vehicles?.length) {
+        const offered = await bookableFleet();
+        const pick = recommendBookableVehicles(offered, { pax: parsed.data.passengers ?? 0, bags: parsed.data.luggage ?? 0 });
+        if (pick) {
+          fleet.vehicle = pick.key;
+          fleet.vehicleCount = 1;
+          fleet.vehicles = [{ key: pick.key, count: 1 }];
+        }
+      }
       const stops = { destinations: destinations.length > 0 ? destinations : null, destinationWaits: destinations.length > 0 ? destinationWaits : null };
       const cp = resolveSubmittedCloseProtection(parsed.data);
       // The website's rates: a corporate partner books (at the corporate rates) from the portal

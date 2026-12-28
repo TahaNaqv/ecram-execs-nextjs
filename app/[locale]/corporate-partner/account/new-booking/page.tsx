@@ -19,6 +19,7 @@ import { CURATED_PLACES, curatedKind } from "@/lib/places/curated";
 import { cleanCars, emptyTrip, normalizeTrip, type Place, type Trip } from "../../../_components/booking/trip";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
 import { PortalPage } from "../../../_components/portal-shell";
+import { mollieConfigured } from "@/lib/mollie/config";
 
 function carsFromBooking(source: { vehicle: string | null; vehicleCount: number; vehicles: { key: string; count: number }[] | null }): Trip["cars"] {
   // Every car of the earlier booking, with how many of each (several cars per booking again, 7 Nov 2026)
@@ -115,8 +116,9 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         rateOverrides={rateOverrides}
         closeProtectionRates={closeProtectionRates}
         booker={{ name: portalUser?.name ?? contact.name, email: portalUser?.email ?? contact.email, companyName: contact.companyName }}
+        partnerKey={portalUser?.id ?? contact.id}
         defaultPhone={phone ?? undefined}
-        payOnline={false}
+        payOnline={mollieConfigured() && contact.paymentTermsDays !== 3 && contact.paymentTermsDays !== 7}
         initialTrip={trip}
         defaults={
           source

@@ -10,6 +10,7 @@ import { rethrowControlFlow } from "@/lib/errors/report";
 import { getDict } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
+import { FileDownloadButton, InvoicePayForm } from "../../../_components/invoice-pay-form";
 import { PortalPage } from "../../../_components/portal-shell";
 
 const exportButton =
@@ -17,20 +18,20 @@ const exportButton =
 const exportDisabled =
   "inline-flex min-h-10 cursor-not-allowed items-center justify-center border border-solid border-[#ffffff]/30 bg-[#ffffff]/10 px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#ffffff] uppercase opacity-75";
 const payButton =
-  "inline-flex min-h-10 items-center justify-center border border-solid border-[#F5F2EB] bg-[#F5F2EB] px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#0A1638] uppercase no-underline hover:bg-white hover:text-[#0A1638]";
+  "inline-flex min-h-10 cursor-pointer items-center justify-center border border-solid border-[#F5F2EB] bg-[#F5F2EB] px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#0A1638] uppercase no-underline hover:border-[#08184A] hover:bg-[#08184A] hover:text-[#ffffff]";
 const pdfButton =
-  "inline-flex min-h-10 items-center justify-center border border-solid border-[#ffffff] bg-[#0A1638] px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#ffffff] uppercase no-underline hover:bg-[#ffffff] hover:text-[#0A1638]";
+  "inline-flex min-h-10 cursor-pointer items-center justify-center border border-solid border-[#ffffff] bg-[#0A1638] px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#ffffff] uppercase no-underline hover:bg-[#ffffff] hover:text-[#0A1638]";
+const summaryValue = "mt-2 mb-0 font-sans text-[18px] leading-snug font-medium text-[#ffffff]";
 
 function euros(cents: number, locale: string) {
   return new Intl.NumberFormat(locale === "nl" ? "nl-NL" : "en-GB", { style: "currency", currency: "EUR" }).format(cents / 100);
 }
 
 /** Invoices for the company admin. Authorised bookers receive 403. */
-async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string; reason?: string }> }) {
+async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string }> }) {
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing");
   const payQuery = await searchParams;
   const payState = payQuery.pay;
-  const payReason = payQuery.reason?.trim() || "";
   const admin = await requireCompanyAdmin();
   const d = await getDict();
   let invoices: Awaited<ReturnType<typeof listConsolidatedInvoices>> = [];
@@ -45,9 +46,9 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
   }
   const copy = d.corporatePartner;
   const p = d.portal;
-  const terms = corporatePaymentTerms(profile?.paymentTermsDays ?? admin.paymentTermsDays) ?? 7;
+  const terms = corporatePaymentTerms(profile?.paymentTermsDays ?? admin.paymentTermsDays);
   const open = invoices.filter((invoice) => invoice.status === "Open");
-  const openTotal = open.reduce((sum, invoice) => sum + invoice.totalCents, 0);
+  const openTotal = open.reduce((sum, invoice) => sum + invoice.unpaidCents, 0);
   const billingEmail = profile?.billingEmail || details?.invoiceEmail || "—";
   const canExport = invoices.length > 0;
 
@@ -56,15 +57,15 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <article className="border border-solid border-[#ffffff]/15 bg-[#ffffff]/[0.04] p-5">
           <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.paymentTerms}</p>
-          <p className="mt-2 mb-0 font-serif text-[22px] leading-snug font-medium text-[#ffffff]">{terms === 0 ? p.paymentTermsImmediate : terms ? interpolate(p.paymentTermsNet, { days: terms }) : "—"}</p>
+          <p className={summaryValue}>{terms === 0 || terms == null ? p.paymentTermsImmediate : interpolate(p.paymentTermsNet, { days: terms })}</p>
         </article>
         <article className="border border-solid border-[#ffffff]/15 bg-[#ffffff]/[0.04] p-5">
           <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.billingEmail}</p>
-          <p className="mt-2 mb-0 break-all font-serif text-[22px] leading-snug font-medium text-[#ffffff]">{billingEmail}</p>
+          <p className={`${summaryValue} break-all`}>{billingEmail}</p>
         </article>
         <article className="border border-solid border-[#ffffff]/15 bg-[#ffffff]/[0.04] p-5">
           <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{p.openInvoices}</p>
-          <p className="mt-2 mb-0 font-serif text-[22px] leading-snug font-medium text-[#ffffff]">
+          <p className={summaryValue}>
             {interpolate(p.openInvoicesValue, { count: open.length, amount: euros(openTotal, locale) })}
           </p>
         </article>
@@ -76,8 +77,8 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
           <div className="flex flex-wrap gap-3">
             {canExport ? (
               <>
-                <a href="/api/corporate/invoices/export?format=csv" className={exportButton}>{copy.invoiceExportCsv}</a>
-                <a href="/api/corporate/invoices/export?format=pdf" className={exportButton}>{copy.invoiceExportPdf}</a>
+                <FileDownloadButton href="/api/corporate/invoices/export?format=csv" className={exportButton}>{copy.invoiceExportCsv}</FileDownloadButton>
+                <FileDownloadButton href="/api/corporate/invoices/export?format=pdf" className={exportButton}>{copy.invoiceExportPdf}</FileDownloadButton>
               </>
             ) : (
               <>
@@ -87,11 +88,11 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
             )}
           </div>
         </div>
-        {payState === "failed" ? <p className="mt-4 mb-0 text-[14px] text-[#ffffff]">{payReason || copy.invoicePayFailed}</p> : null}
+        {payState === "failed" ? <p className="mt-4 mb-0 text-[14px] text-[#ffffff]">{copy.invoicePayFailed}</p> : null}
         {invoices.length === 0 ? <p className="mt-4 mb-0 text-[14px] text-slate-300">{copy.invoicesEmpty}</p> : null}
         {invoices.length > 0 ? (
           <div className="mt-5 overflow-x-auto">
-            <table className="w-full min-w-[920px] border-collapse text-left text-[14px] text-slate-300">
+            <table className="w-full min-w-[920px] border-collapse text-left font-sans text-[14px] text-slate-300">
               <thead>
                 <tr className="border-b border-[#ffffff]/20 text-[11px] tracking-[0.16em] text-[#d4bc7d] uppercase">
                   <th className="py-3 pr-4 font-semibold">{p.invoiceColPeriod}</th>
@@ -110,7 +111,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
                     <td className="py-3 pr-4">{invoice.invoiceNumber}</td>
                     <td className="py-3 pr-4">{invoice.invoiceDate}</td>
                     <td className="py-3 pr-4">{invoice.dueDate}</td>
-                    <td className="py-3 pr-4">{euros(invoice.totalCents, locale)}</td>
+                    <td className="py-3 pr-4">{euros(invoice.status === "Open" ? invoice.unpaidCents : invoice.totalCents, locale)}</td>
                     <td className="py-3 pr-4">
                       <span className={`inline-flex rounded-full px-3 py-1 text-[11px] font-semibold tracking-[0.12em] uppercase ${invoice.status === "Paid" ? "bg-[#ffffff]/15 text-[#ffffff]" : "bg-[#d4bc7d] text-[#0A1638]"}`}>
                         {invoice.status === "Paid" ? p.invoiceStatusPaid : p.invoiceStatusOpen}
@@ -119,13 +120,13 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
                     <td className="py-3">
                       <div className="flex flex-wrap items-center gap-2">
                         {invoice.status === "Open" ? (
-                          <a href={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} className={payButton}>{copy.invoicePayNow}</a>
+                          <InvoicePayForm action={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} label={copy.invoicePayNow} className={payButton} />
                         ) : (
                           <a href={`${localizedPath("/corporate-partner/account/billing/receipt", locale)}/${invoice.period}`} className={payButton}>{copy.invoiceViewReceipt}</a>
                         )}
-                        <a href={`/api/corporate/invoices/${invoice.period}/pdf`} target="_blank" rel="noopener noreferrer" className={pdfButton}>
+                        <FileDownloadButton href={`/api/corporate/invoices/${invoice.period}/pdf`} className={pdfButton} newTab>
                           {copy.invoiceDownload}
-                        </a>
+                        </FileDownloadButton>
                       </div>
                     </td>
                   </tr>

@@ -411,36 +411,43 @@
     {
       "idx": 58,
       "version": "7",
-      "when": 1798500000000,
+      "when": 1798404000000,
       "tag": "0058_corporate_user_removed",
       "breakpoints": true
     },
     {
       "idx": 59,
       "version": "7",
-      "when": 1798600000000,
+      "when": 1798408000000,
       "tag": "0059_corporate_contact_email_active",
       "breakpoints": true
     },
     {
       "idx": 60,
       "version": "7",
-      "when": 1798700000000,
+      "when": 1798412000000,
       "tag": "0060_corporate_period_invoices",
       "breakpoints": true
     },
     {
       "idx": 61,
       "version": "7",
-      "when": 1798800000000,
+      "when": 1798416000000,
       "tag": "0061_corporate_period_paid_at",
       "breakpoints": true
     },
     {
       "idx": 62,
       "version": "7",
-      "when": 1798900000000,
+      "when": 1798420000000,
       "tag": "0062_corporate_period_mollie",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1798455600000,
+      "tag": "0063_corporate_email_live_unique",
       "breakpoints": true
     }
   ]

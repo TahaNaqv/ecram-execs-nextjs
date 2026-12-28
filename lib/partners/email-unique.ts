@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 
 /** True when another introducer already uses this lowercased email. Corporate and admin logins are separate. */
@@ -17,21 +17,10 @@ export async function introducerEmailTaken(email: string, exceptIntroducerId?: s
   return Boolean(introducer);
 }
 
-/** True when a live corporate account already uses this lowercased contact email. */
+/** True when a live corporate account or authorised user already uses this email. Introducers are ignored. */
 export async function corporateContactEmailTaken(email: string, exceptContactId?: string) {
-  const needle = email.trim().toLowerCase();
-  const [contact] = await db
-    .select({ id: schema.corporateContacts.id })
-    .from(schema.corporateContacts)
-    .where(
-      and(
-        sql`lower(${schema.corporateContacts.email}) = ${needle}`,
-        isNull(schema.corporateContacts.archivedAt),
-        exceptContactId ? ne(schema.corporateContacts.id, exceptContactId) : undefined,
-      ),
-    )
-    .limit(1);
-  return Boolean(contact);
+  const { corporateEmailConflict } = await import("@/lib/corporate/email-uniqueness");
+  return Boolean(await corporateEmailConflict(email, exceptContactId ? { corporateAccountId: exceptContactId, corporateContactId: exceptContactId } : undefined));
 }
 
 /** The portal user on this corporate account with the same lowercased email, including a removed row. */

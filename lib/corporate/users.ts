@@ -19,11 +19,17 @@ export async function syncCompanyAdmin(contactId: string) {
     .limit(1);
   if (!contact) return;
   const [existing] = await db
-    .select({ id: schema.corporateUsers.id })
+    .select({
+      id: schema.corporateUsers.id,
+      status: schema.corporateUsers.status,
+      active: schema.corporateUsers.active,
+      role: schema.corporateUsers.role,
+    })
     .from(schema.corporateUsers)
     .where(and(eq(schema.corporateUsers.corporateAccountId, contact.id), sql`lower(${schema.corporateUsers.email}) = ${contact.email.toLowerCase()}`))
     .limit(1);
   if (existing) {
+    if (existing.status === "suspended" || existing.status === "removed" || !existing.active) return;
     await db
       .update(schema.corporateUsers)
       .set({
@@ -32,13 +38,12 @@ export async function syncCompanyAdmin(contactId: string) {
         position: contact.position,
         passwordHash: contact.passwordHash,
         passwordSetAt: contact.passwordSetAt,
-        role: "company_admin",
-        active: true,
-        status: contact.passwordHash ? "active" : "invited",
       })
       .where(eq(schema.corporateUsers.id, existing.id));
     return;
   }
+  const { corporateEmailConflict } = await import("./email-uniqueness");
+  if (await corporateEmailConflict(contact.email, { corporateAccountId: contact.id, corporateContactId: contact.id })) return;
   await db.insert(schema.corporateUsers).values({
     corporateAccountId: contact.id,
     name: contact.name,

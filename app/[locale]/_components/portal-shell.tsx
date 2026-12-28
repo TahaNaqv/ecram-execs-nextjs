@@ -1,11 +1,10 @@
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
-import { logout } from "@/lib/corporate/account-actions";
 import { corporatePortalRole } from "@/lib/corporate/portal-session";
 import { currentLocale, getDict } from "@/lib/i18n/get-dictionary";
 import { localizedPath, type AppRoute } from "@/lib/i18n/pathnames";
-import { ghostClass } from "./corporate-styles";
 import { CorporateShell } from "./corporate-shell";
+import { PortalSignOut } from "./portal-sign-out";
 
 export type PortalSection = "bookings" | "new" | "billing" | "profile";
 
@@ -41,12 +40,7 @@ async function PortalNav({ current }: { current: PortalSection }) {
           </li>
         ))}
       </ul>
-      <form action={logout} className="pb-3">
-        <input type="hidden" name="locale" value={locale} />
-        <button type="submit" className={ghostClass}>
-          {d.corporatePartner.signOut}
-        </button>
-      </form>
+      <PortalSignOut locale={locale} label={d.corporatePartner.signOut} />
     </nav>
   );
 }

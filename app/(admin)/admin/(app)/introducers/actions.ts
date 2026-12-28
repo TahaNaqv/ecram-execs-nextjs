@@ -78,7 +78,7 @@ export async function saveIntroducer(formData: FormData): Promise<SaveResult> {
   const kept = (key: string, fallback: string | null | undefined) => (formData.has(key) ? formText(formData, key) : (fallback ?? ""));
   const currencyRaw = formData.has("currency") ? formText(formData, "currency").trim().toUpperCase() : "EUR";
   const today = amsterdamToday();
-  const parsed = introducerProfileSchema(today).safeParse({
+  const parsed = introducerProfileSchema(today, !id).safeParse({
     introducerType: formText(formData, "introducerType"),
     legalName: formText(formData, "legalName") || formText(formData, "name"),
     titlePosition: formText(formData, "titlePosition"),
@@ -103,6 +103,7 @@ export async function saveIntroducer(formData: FormData): Promise<SaveResult> {
   });
   if (!parsed.success) return { error: firstIssue(parsed.error), fields: fieldIssues(parsed.error) };
   const profile = parsed.data;
+  // Introducer emails are unique only among introducers. The same address may also hold a corporate login.
   if (await introducerEmailTaken(profile.email, id || undefined)) {
     return { error: "This email is already used by another introducer.", fields: { email: "This email is already used by another introducer." } };
   }
@@ -130,21 +131,21 @@ export async function saveIntroducer(formData: FormData): Promise<SaveResult> {
     company: profile.companyName,
     registrationNumber: profile.registrationNumber,
     vatNumber: profile.vatNumber,
-    vatStatus: profile.vatStatus,
-    legalBillingAddress: profile.legalBillingAddress,
+    vatStatus: profile.vatStatus || existing?.vatStatus || null,
+    legalBillingAddress: profile.legalBillingAddress || existing?.legalBillingAddress || null,
     country: profile.country,
-    accountHolderName: profile.accountHolderName,
-    bankName: profile.bankName,
-    bankAddress: profile.bankAddress,
-    bankCountry: profile.bankCountry,
-    iban: profile.iban,
+    accountHolderName: profile.accountHolderName || existing?.accountHolderName || null,
+    bankName: profile.bankName || existing?.bankName || null,
+    bankAddress: profile.bankAddress || existing?.bankAddress || null,
+    bankCountry: profile.bankCountry || existing?.bankCountry || null,
+    iban: profile.iban || existing?.iban || null,
     bicSwift: profile.bicSwift,
     currency: "EUR",
     paymentReference: profile.paymentReference,
-    agreementEffectiveDate: profile.agreementEffectiveDate,
+    agreementEffectiveDate: profile.agreementEffectiveDate || existing?.agreementEffectiveDate || null,
     email: profile.email,
-    phone: profile.phone,
-    startDate: profile.agreementEffectiveDate,
+    phone: profile.phone || existing?.phone || null,
+    startDate: profile.agreementEffectiveDate || existing?.startDate || existing?.agreementEffectiveDate || null,
     notes: formData.has("notes") ? (notes || null) : (existing?.notes ?? null),
     active: profile.status === "active",
     status: profile.status,
@@ -155,7 +156,15 @@ export async function saveIntroducer(formData: FormData): Promise<SaveResult> {
     savedId = await db.transaction(async (tx) => {
     let introducerId = id;
     if (id) {
-      const updated = await tx.update(schema.introducers).set(values).where(eq(schema.introducers.id, id)).returning({ id: schema.introducers.id });
+      const emailChanged = Boolean(existing?.email && existing.email.toLowerCase() !== profile.email.toLowerCase());
+      const updated = await tx
+        .update(schema.introducers)
+        .set({
+          ...values,
+          ...(emailChanged ? { inviteToken: null, inviteTokenExpiresAt: null, inviteSentAt: null } : {}),
+        })
+        .where(eq(schema.introducers.id, id))
+        .returning({ id: schema.introducers.id });
       if (updated.length === 0) return null;
     } else {
       const [created] = await tx.insert(schema.introducers).values(values).returning({ id: schema.introducers.id });

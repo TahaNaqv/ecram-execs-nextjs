@@ -1,7 +1,6 @@
 import "server-only";
 import { and, eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { spokenLocale } from "@/lib/i18n/config";
 import { centsFromMoney, moneyFromCents, MoneybirdError, type MoneybirdContact, type MoneybirdSalesInvoice } from "@/lib/moneybird/client";
 import { invoiceGrossCents, netFromInclusive, partnerCustomerId, type InvoiceLine } from "@/lib/moneybird/invoice";
@@ -18,14 +17,20 @@ import {
 } from "@/lib/moneybird/live";
 import { billingComplete, describeError } from "@/lib/moneybird/sync";
 import { INVOICE_WORDS } from "@/lib/moneybird/words";
-import { consolidatedInvoiceFor, invoiceDueDate } from "./portal-invoices";
+import { consolidatedInvoiceFor } from "./portal-invoices";
 import type { CorporatePaymentTerms } from "./portal-session";
 
 const SENT = ["open", "scheduled", "pending_payment", "reminded", "late", "paid", "uncollectible"];
 
-/** Consolidated invoice reference shown on the Moneybird sales invoice, for example C-202612. */
-export function periodInvoiceReference(_accountId: string, period: string) {
-  return `C-${period.replace("-", "")}`;
+function companyCode(accountId: string, kvk?: string | null) {
+  const clean = (kvk ?? "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+  if (clean.length >= 4) return clean.slice(0, 12);
+  return accountId.replace(/-/g, "").slice(0, 8).toUpperCase();
+}
+
+/** Unique consolidated invoice reference per company, for example C-202612-12345678. */
+export function periodInvoiceReference(accountId: string, period: string, kvk?: string | null) {
+  return `C-${period.replace("-", "")}-${companyCode(accountId, kvk)}`;
 }
 
 function savedHostedUrl(row: { url?: string | null; paymentUrl?: string | null; moneybirdId?: string | null } | null | undefined) {
@@ -159,7 +164,12 @@ export async function ensureConsolidatedPaymentUrl(
   const invoice = await consolidatedInvoiceFor(accountId, paymentTermsDays, period);
   if (!invoice) return { error: "Invoice not found", status: 404 };
 
-  const reference = periodInvoiceReference(accountId, period);
+  const [partnerRow] = await db
+    .select({ kvkNumber: schema.corporateContacts.kvkNumber })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, accountId))
+    .limit(1);
+  const reference = periodInvoiceReference(accountId, period, partnerRow?.kvkNumber);
   const [saved] = await db
     .select()
     .from(schema.corporatePeriodInvoices)
@@ -198,8 +208,8 @@ export async function ensureConsolidatedPaymentUrl(
 
     if (invoice.status !== "Open") return { error: "This invoice is already paid.", status: 409 };
 
-    const unpaid = invoice.lines.filter((line) => !line.paid && line.amountCents > 0);
-    const totalCents = unpaid.reduce((sum, line) => sum + line.amountCents, 0);
+    const unpaid = invoice.lines.filter((line) => !line.paid && line.unpaidCents > 0);
+    const totalCents = unpaid.reduce((sum, line) => sum + line.unpaidCents, 0);
     if (totalCents <= 0) return { error: "Nothing is left to pay on this invoice.", status: 409 };
 
     const [partner] = await db.select().from(schema.corporateContacts).where(eq(schema.corporateContacts.id, accountId)).limit(1);
@@ -218,7 +228,7 @@ export async function ensureConsolidatedPaymentUrl(
       const lines = fitPeriodLines(
         unpaid.map((line) => ({
           description: `${line.reference} · ${line.route}`,
-          cents: netFromInclusive(line.amountCents, "high"),
+          cents: netFromInclusive(line.unpaidCents, "high"),
           rate: "high" as const,
           ledger: "extras" as const,
         })),
@@ -232,14 +242,12 @@ export async function ensureConsolidatedPaymentUrl(
         await rememberError(accountId, period, reference, error);
         return { error, status: 409 };
       }
-      const invoiceDate = amsterdamToday();
-      const terms = paymentTermsDays ?? partner.paymentTermsDays ?? 7;
       remote = await liveMoneybird<MoneybirdSalesInvoice>("POST", "sales_invoices.json", {
         sales_invoice: {
           contact_id: contactId,
           reference,
-          invoice_date: invoiceDate,
-          due_date: invoiceDueDate(invoiceDate, terms),
+          invoice_date: invoice.invoiceDate,
+          due_date: invoice.dueDate ?? invoice.invoiceDate,
           currency: "EUR",
           prices_are_incl_tax: false,
           language: locale,

@@ -52,6 +52,7 @@ export function PortalBooking({
   rateOverrides,
   closeProtectionRates,
   booker,
+  partnerKey,
   defaultPhone,
   initialTrip,
   defaults,
@@ -80,6 +81,8 @@ export function PortalBooking({
   rateOverrides?: RateOverrides;
   closeProtectionRates?: CloseProtectionRateOverrides;
   booker: { name: string; email: string; companyName?: string | null };
+  /** Scopes the unfinished booking draft to this signed-in portal user. */
+  partnerKey: string;
   defaultPhone?: { country: string; number: string };
   initialTrip: Trip;
   defaults?: DetailDefaults;
@@ -175,7 +178,7 @@ export function PortalBooking({
       <BookingFlow
         key={round}
         variant="portal"
-        persistKey="portal"
+        persistKey={`portal:${partnerKey}`}
         locale={locale}
         copy={copy}
         addOns={addOns}

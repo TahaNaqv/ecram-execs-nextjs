@@ -708,8 +708,10 @@ export async function adjustOverallPricing(formData: FormData): Promise<{ ok: bo
         const key = vehicleModel(car);
         if (!key || !updated[key]?.public) continue;
         const wk = updated[key]!.public!.weekday ?? null;
-        const sat = updated[key]!.public!.saturday ?? wk;
-        const sun = updated[key]!.public!.sunday ?? wk;
+        const satRaw = updated[key]!.public!.saturday;
+        const sunRaw = updated[key]!.public!.sunday;
+        const sat = satRaw && satRaw > 0 ? satRaw : wk;
+        const sun = sunRaw && sunRaw > 0 ? sunRaw : wk;
         await db
           .update(vehicles)
           .set({

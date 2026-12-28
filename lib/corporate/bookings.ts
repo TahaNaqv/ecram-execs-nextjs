@@ -62,6 +62,7 @@ const bookingColumns = {
   createdAt: q.createdAt,
   poReference: q.poReference,
   invoiceTermsDays: q.invoiceTermsDays,
+  paymentStatus: q.paymentStatus,
 };
 export type Booking = NonNullable<Awaited<ReturnType<typeof getBooking>>>;
 
