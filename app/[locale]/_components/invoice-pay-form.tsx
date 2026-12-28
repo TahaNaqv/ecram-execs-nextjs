@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 
 /** POST-only Pay Now so checkout never starts from a GET. */
 export function InvoicePayForm({
@@ -12,9 +12,17 @@ export function InvoicePayForm({
   label: string;
   className: string;
 }) {
+  const [submitting, setSubmitting] = useState(false);
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    if (submitting) {
+      event.preventDefault();
+      return;
+    }
+    setSubmitting(true);
+  };
   return (
-    <form method="post" action={action}>
-      <button type="submit" className={className}>
+    <form method="post" action={action} onSubmit={onSubmit}>
+      <button type="submit" className={className} disabled={submitting} aria-busy={submitting}>
         {label}
       </button>
     </form>

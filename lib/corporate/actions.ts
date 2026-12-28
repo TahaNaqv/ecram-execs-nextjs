@@ -65,9 +65,9 @@ export async function requestReset(_prev: CorporateState, formData: FormData): P
         email: schema.corporateUsers.email,
       })
       .from(schema.corporateUsers)
-      .where(and(sql`lower(${schema.corporateUsers.email}) = ${email}`, sql`${schema.corporateUsers.status} <> 'removed'`))
+      .where(sql`lower(${schema.corporateUsers.email}) = ${email}`)
       .limit(1);
-    if (portalUser && (portalUser.status === "suspended" || !portalUser.active)) {
+    if (portalUser && (portalUser.status === "suspended" || portalUser.status === "removed" || !portalUser.active)) {
       return { status: "sent", email };
     }
     const [contact] = portalUser

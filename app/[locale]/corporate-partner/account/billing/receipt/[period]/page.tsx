@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { notFound } from "next/navigation";
 import { billingDetails } from "@/lib/corporate/billing";
 import { consolidatedVat } from "@/lib/corporate/invoice-receipt";
@@ -39,7 +40,9 @@ async function Receipt({
   searchParams: Promise<{ paymentId?: string }>;
 }) {
   const { period } = await params;
+  // Ignore any paymentId on the receipt URL. Settlement reads the payment id stored on the invoice row.
   await searchParams;
+  await connection();
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing/receipt", `/${period}`);
   const admin = await requireCompanyAdmin();
   const d = await getDict();

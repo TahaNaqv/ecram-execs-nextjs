@@ -4,8 +4,9 @@ import { db, schema } from "@/lib/db";
 import { emailBalanceFailed, emailPaymentReceived, notifyTeamBalanceFailed, notifyTeamChargeback, notifyTeamPaid } from "@/lib/email";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { invoiceOpenCents, recordingOn, recordPayment, recordRefund } from "@/lib/moneybird/payments";
+import { creditBooking } from "@/lib/moneybird/sync";
 import { amountOf, centsOf, mollie, MollieError, type MollieCustomer, type MollieMandate, type MolliePayment, type MollieRefund } from "./client";
-import { addDays, amsterdamDay, balanceDueOn, chargeAllowed, requiresManualConfirmation, upfrontCents } from "@/lib/payments/schedule";
+import { addDays, amsterdamDay, balanceDueOn, chargeAllowed, creditTerms, requiresManualConfirmation, upfrontCents } from "@/lib/payments/schedule";
 import { isLoopbackOrigin, mollieConfig, safeCheckoutUrl, webhookOrigin } from "./config";
 import { publicOrigin } from "./origin";
 
@@ -60,6 +61,13 @@ async function booking(requestId: string) {
 }
 
 const payable = (status: string | null | undefined) => status === "confirmed" || status === "completed";
+
+const CONSOLIDATED_ALLOCATION = /^(tr_\w{4,40}):[0-9a-f-]{36}$/i;
+
+/** The Mollie payment that actually holds the money. Consolidated settlements store `tr_…:<bookingId>`. */
+export function mollieChargeId(mollieId: string) {
+  return CONSOLIDATED_ALLOCATION.exec(mollieId)?.[1] ?? mollieId;
+}
 
 /** Paid, less refunded, by this booking's payments in the key's mode. */
 export async function paidNet(requestId: string, mode: "test" | "live", opts: { unrecordedOnly?: boolean } = {}): Promise<number> {
@@ -164,24 +172,41 @@ export async function refreshPayment(id: string): Promise<{ status: string } | n
   let nowPaid = false;
   let chargedBackDelta = 0;
   let statusOut = row.status;
+  let allocation = false;
 
   try {
     if (!row.mollieId) return { status: statusOut };
 
+    const chargeId = mollieChargeId(row.mollieId);
     try {
-      m = await mollie<MolliePayment>("GET", `payments/${encodeURIComponent(row.mollieId)}`);
+      m = await mollie<MolliePayment>("GET", `payments/${encodeURIComponent(chargeId)}`);
     } catch (err) {
       await save(row.id, { lastError: describe(err) });
       throw err;
     }
-    if (centsOf(m.amount) !== row.amountCents || (row.requestId && m.metadata?.requestId !== row.requestId) || m.mode !== row.mode) {
+    allocation = chargeId !== row.mollieId;
+    const mismatch = allocation
+      ? m.mode !== row.mode || m.metadata?.type !== "corporate_consolidated_invoice" || Boolean(m.metadata?.requestId)
+      : centsOf(m.amount) !== row.amountCents || (row.requestId && m.metadata?.requestId !== row.requestId) || m.mode !== row.mode;
+    if (mismatch) {
       await save(row.id, { lastError: "mismatch: Mollie's payment does not match this booking" });
+      m = undefined;
       return { status: statusOut };
     }
-    nowPaid = m.status === "paid" && row.status !== "paid";
-    chargedBackDelta = centsOf(m.amountChargedBack) - row.chargedBackCents;
-    statusOut = m.status;
-    await save(row.id, { ...fromMollie(m), lastError: null });
+    if (allocation) {
+      if (m.status !== "paid") {
+        await save(row.id, { lastError: "mismatch: the consolidated payment is not paid" });
+        m = undefined;
+        return { status: statusOut };
+      }
+      await save(row.id, { status: "paid", method: m.method ?? row.method, paidAt: row.paidAt ?? (m.paidAt ? new Date(m.paidAt) : new Date()), lastError: null });
+      statusOut = "paid";
+    } else {
+      nowPaid = m.status === "paid" && row.status !== "paid";
+      chargedBackDelta = centsOf(m.amountChargedBack) - row.chargedBackCents;
+      statusOut = m.status;
+      await save(row.id, { ...fromMollie(m), lastError: null });
+    }
   } finally {
     await dropLease(id).catch(() => undefined);
   }
@@ -363,7 +388,7 @@ export async function dueNow(requestId: string): Promise<Due> {
   if (!chargeAllowed(r.paymentPlan, r.status)) return NOTHING;
   if (paid < upfront) return { cents: upfront - paid, purpose: "upfront", first: true };
   if (!payable(r.status)) return NOTHING;
-  if (r.invoiceTermsDays != null) return NOTHING;
+  if (creditTerms(r.invoiceTermsDays)) return NOTHING;
   const due = balanceDueOn(r.paymentPlan, r.pickupAt);
   if (r.paymentPlan === "C" || r.balanceAttemptedAt || (due && amsterdamDay() >= due)) {
     return { cents: await amountDue(requestId), purpose: "pay", first: false };
@@ -716,7 +741,28 @@ export async function refundable(paymentId: string): Promise<number> {
   if (!row || row.status !== "paid") return 0;
   const ours = await db.select({ amount: rf.amountCents, status: rf.status }).from(rf).where(eq(rf.paymentId, paymentId));
   const given = ours.filter((x) => (REFUND_LIVE as readonly string[]).includes(x.status)).reduce((sum, x) => sum + x.amount, 0);
-  return Math.max(0, row.amountCents - row.chargedBackCents - Math.max(row.refundedCents, given));
+  const bookingLeft = Math.max(0, row.amountCents - row.chargedBackCents - Math.max(row.refundedCents, given));
+  if (!row.mollieId) return bookingLeft;
+  const chargeId = mollieChargeId(row.mollieId);
+  if (chargeId === row.mollieId) return bookingLeft;
+  const [period] = await db
+    .select({ totalCents: schema.corporatePeriodInvoices.totalCents })
+    .from(schema.corporatePeriodInvoices)
+    .where(eq(schema.corporatePeriodInvoices.molliePaymentId, chargeId))
+    .limit(1);
+  const siblings = await db.select({ id: p.id, refunded: p.refundedCents, chargedBack: p.chargedBackCents }).from(p).where(sql`${p.mollieId} like ${`${chargeId}:%`}`);
+  const siblingIds = siblings.map((item) => item.id);
+  const siblingRefunds = siblingIds.length
+    ? await db.select({ amount: rf.amountCents, status: rf.status, paymentId: rf.paymentId }).from(rf).where(inArray(rf.paymentId, siblingIds))
+    : [];
+  const refundedOnCharge = siblings.reduce((sum, item) => {
+    const live = siblingRefunds
+      .filter((refund) => refund.paymentId === item.id && (REFUND_LIVE as readonly string[]).includes(refund.status))
+      .reduce((inner, refund) => inner + refund.amount, 0);
+    return sum + Math.max(item.refunded, live) + item.chargedBack;
+  }, 0);
+  const parentLeft = Math.max(0, (period?.totalCents ?? row.amountCents) - refundedOnCharge);
+  return Math.min(bookingLeft, parentLeft);
 }
 
 async function sendRefund(refund: Refund, mollieId: string, reference: string): Promise<void> {
@@ -750,7 +796,7 @@ export async function refundPayment(paymentId: string, cents: number, adminId: s
     if (amount > (await refundable(paymentId))) return { status: "failed", error: "too_much" };
     const [refund] = await db.insert(rf).values({ paymentId, amountCents: amount, status: "creating", adminId }).returning();
     try {
-      await sendRefund(refund, row.mollieId!, row.reference);
+      await sendRefund(refund, mollieChargeId(row.mollieId!), row.reference);
     } catch (err) {
       const [now] = await db.select({ status: rf.status }).from(rf).where(eq(rf.id, refund.id)).limit(1);
       if (now?.status === "failed") return { status: "failed", error: "mollie", detail: describe(err) };
@@ -758,6 +804,7 @@ export async function refundPayment(paymentId: string, cents: number, adminId: s
     if (row.requestId) {
       await db.insert(schema.requestEvents).values({ requestId: row.requestId, adminId, event: "refunded", params: { amount: (amount / 100).toFixed(2) } });
     }
+    await refreshRefunds(row.id);
     return { status: "done" };
   } finally {
     await release(row.id);
@@ -767,12 +814,13 @@ export async function refundPayment(paymentId: string, cents: number, adminId: s
 async function refreshRefunds(paymentId: string): Promise<void> {
   const [row] = await db.select().from(p).where(eq(p.id, paymentId)).limit(1);
   if (!row?.mollieId) return;
+  const chargeId = mollieChargeId(row.mollieId);
   const list = await db.select().from(rf).where(eq(rf.paymentId, paymentId));
   for (const refund of list) {
     let status = refund.status;
     if (status === "creating" && !refund.mollieRefundId) {
       try {
-        await sendRefund(refund, row.mollieId, row.reference);
+        await sendRefund(refund, chargeId, row.reference);
         const [now] = await db.select({ status: rf.status, id: rf.mollieRefundId }).from(rf).where(eq(rf.id, refund.id)).limit(1);
         status = now?.status ?? status;
         refund.mollieRefundId = now?.id ?? null;
@@ -781,7 +829,7 @@ async function refreshRefunds(paymentId: string): Promise<void> {
       }
     } else if (refund.mollieRefundId && !(REFUND_DONE as readonly string[]).includes(status)) {
       try {
-        const m = await mollie<MollieRefund>("GET", `payments/${encodeURIComponent(row.mollieId)}/refunds/${encodeURIComponent(refund.mollieRefundId)}`);
+        const m = await mollie<MollieRefund>("GET", `payments/${encodeURIComponent(chargeId)}/refunds/${encodeURIComponent(refund.mollieRefundId)}`);
         status = m.status;
         await db.update(rf).set({ status, lastError: null, updatedAt: new Date() }).where(eq(rf.id, refund.id));
       } catch (err) {
@@ -792,6 +840,19 @@ async function refreshRefunds(paymentId: string): Promise<void> {
     if (status === "refunded" && !refund.moneybirdRegisteredAt && row.requestId && refund.mollieRefundId && row.moneybirdRegisteredAt && recordingOn()) {
       const outcome = await recordRefund(row.requestId, refund.amountCents, new Date(), refund.mollieRefundId);
       if (outcome === "done") await db.update(rf).set({ moneybirdRegisteredAt: new Date(), updatedAt: new Date() }).where(eq(rf.id, refund.id));
+    }
+  }
+  const settled = await db.select({ amount: rf.amountCents, status: rf.status }).from(rf).where(eq(rf.paymentId, paymentId));
+  const refundedCents = settled.filter((refund) => refund.status === "refunded").reduce((sum, refund) => sum + refund.amount, 0);
+  if (row.mollieId && mollieChargeId(row.mollieId) !== row.mollieId && refundedCents !== row.refundedCents) {
+    await db.update(p).set({ refundedCents, updatedAt: new Date() }).where(eq(p.id, paymentId));
+  }
+  if (row.requestId && refundedCents >= row.amountCents) {
+    const bookingRow = await booking(row.requestId);
+    if (bookingRow?.status === "cancelled") {
+      await creditBooking(row.requestId, 0, null).catch((err) =>
+        console.error(`[mollie] Moneybird credit for ${row.reference} failed:`, describe(err)),
+      );
     }
   }
 }
@@ -909,14 +970,14 @@ export async function paymentView(requestId: string, locale: "en" | "nl"): Promi
   let paidLabel: string | null = null;
   const r = await booking(requestId);
   // Corporate credit bookings are invoiced. The card checkout does not apply.
-  if (r?.invoiceTermsDays != null) return null;
+  if (creditTerms(r?.invoiceTermsDays)) return null;
   if (r) {
     const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
     const paid = await paidNet(requestId, mollieConfig()!.mode);
     const left = total - paid - (summary.first ? summary.due : 0);
     if (paid > 0 && left > 0) {
       paidLabel = formatCents(paid, locale);
-      const restOn = !r.balanceAttemptedAt && r.invoiceTermsDays == null && (summary.first || r.mollieMandateId) ? balanceDueOn(r.paymentPlan, r.pickupAt) : null;
+      const restOn = !r.balanceAttemptedAt && !creditTerms(r.invoiceTermsDays) && (summary.first || r.mollieMandateId) ? balanceDueOn(r.paymentPlan, r.pickupAt) : null;
       rest = { label: formatCents(left, locale), on: restOn ? formatDay(new Date(`${restOn}T12:00:00Z`), locale) : "" };
     }
   }

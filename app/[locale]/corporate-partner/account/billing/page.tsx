@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
@@ -33,6 +34,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
   const payQuery = await searchParams;
   const payState = payQuery.pay;
   const admin = await requireCompanyAdmin();
+  await connection();
   const d = await getDict();
   let invoices: Awaited<ReturnType<typeof listConsolidatedInvoices>> = [];
   let profile: Awaited<ReturnType<typeof companyBillingProfile>> = null;

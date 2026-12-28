@@ -163,6 +163,7 @@ async function notices(mode: "test" | "live", today: string, requestId?: string,
         isNull(q.noticeSentAt),
         isNull(q.balanceAttemptedAt),
         isNotNull(q.mollieMandateId),
+        sql`coalesce(${q.invoiceTermsDays}, 0) = 0`,
         onOrBefore(BALANCE_DAYS_BEFORE + NOTICE_DAYS_BEFORE_CHARGE, today),
         sql`${rideMinus(BALANCE_DAYS_BEFORE)} > ${today}::date`,
       ),
@@ -192,7 +193,7 @@ async function balances(mode: "test" | "live", today: string, requestId?: string
   const rows = await db
     .select()
     .from(q)
-    .where(and(one(requestId), inArray(q.paymentPlan, ["A", "B"]), eq(q.status, "confirmed"), isNull(q.balanceAttemptedAt), isNull(q.declinedAt), isNull(q.invoiceTermsDays), onOrBefore(BALANCE_DAYS_BEFORE, today)))
+    .where(and(one(requestId), inArray(q.paymentPlan, ["A", "B"]), eq(q.status, "confirmed"), isNull(q.balanceAttemptedAt), isNull(q.declinedAt), sql`coalesce(${q.invoiceTermsDays}, 0) = 0`, onOrBefore(BALANCE_DAYS_BEFORE, today)))
     .orderBy(q.pickupAt)
     .limit(limit);
   for (const r of rows) {

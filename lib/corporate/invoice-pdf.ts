@@ -37,7 +37,7 @@ function wrap(text: string, width: number) {
 export function textInvoicePdf(company: string, invoice: ConsolidatedInvoice): Uint8Array {
   const rows = [
     "ECRAM EXECS",
-    `Consolidated invoice ${invoice.period}`,
+    `Monthly Consolidated Invoice ${invoice.period}`,
     company,
     `Invoice ${invoice.invoiceNumber}`,
     `Invoice date ${invoice.invoiceDate}  Due ${invoice.dueDate ?? "-"}  ${invoice.status}${invoice.paidAt ? `  Paid ${invoice.paidAt}` : ""}`,

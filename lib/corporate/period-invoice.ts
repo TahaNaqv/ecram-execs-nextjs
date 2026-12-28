@@ -142,22 +142,25 @@ async function savePeriod(accountId: string, period: string, reference: string, 
       state: schema.corporatePeriodInvoices.state,
       paidAt: schema.corporatePeriodInvoices.paidAt,
       totalCents: schema.corporatePeriodInvoices.totalCents,
+      molliePaymentId: schema.corporatePeriodInvoices.molliePaymentId,
+      settlement: schema.corporatePeriodInvoices.settlement,
     })
     .from(schema.corporatePeriodInvoices)
     .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)))
     .limit(1);
   const locked = Boolean(existing && (existing.state === "paid" || existing.paidAt));
+  const checkoutLocked = Boolean(existing && (locked || existing.molliePaymentId || existing.settlement));
   const patch = {
     reference,
     moneybirdId: String(inv.id),
     number: inv.invoice_id,
-    state: locked ? "paid" : String(inv.state),
-    totalCents: locked ? (existing?.totalCents ?? totalCents) : centsFromMoney(inv.total_price_incl_tax) || totalCents,
+    state: locked ? "paid" : existing?.molliePaymentId ? existing.state : String(inv.state),
+    totalCents: checkoutLocked ? (existing?.totalCents ?? totalCents) : centsFromMoney(inv.total_price_incl_tax) || totalCents,
     url,
     paymentUrl: url,
     lastError: null as string | null,
     sentAt: inv.sent_at ? new Date(inv.sent_at) : SENT.includes(String(inv.state)) ? new Date() : null,
-    paidAt: locked ? (existing?.paidAt ?? new Date()) : String(inv.state) === "paid" ? (inv.paid_at ? new Date(inv.paid_at) : new Date()) : null,
+    paidAt: locked ? (existing?.paidAt ?? new Date()) : existing?.molliePaymentId ? null : String(inv.state) === "paid" ? (inv.paid_at ? new Date(inv.paid_at) : new Date()) : null,
     updatedAt: new Date(),
   };
   await db

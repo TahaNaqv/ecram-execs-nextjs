@@ -2837,8 +2837,8 @@
     "invoicePayNow": "Nu betalen",
     "invoiceViewReceipt": "Ontvangstbewijs bekijken",
     "invoicePayFailed": "De betaling kon niet worden gestart. Probeer het opnieuw.",
-    "invoiceReceiptHeading": "Btw-factuur en betaalbewijs",
-    "invoiceReceiptMetaTitle": "Btw-factuur en betaalbewijs",
+    "invoiceReceiptHeading": "Maandelijkse verzamelfactuur",
+    "invoiceReceiptMetaTitle": "Maandelijkse verzamelfactuur",
     "invoicePaidAt": "Betaald op",
     "invoiceAmountExcl": "Bedrag excl. btw",
     "invoiceVatLow": "Btw 9%",
@@ -2967,7 +2967,8 @@
     },
     "backToBookings": "Alle boekingen",
     "createdNotice": "Dank u. Uw boeking is verstuurd: onze boekingsmanager controleert elke boeking persoonlijk, meestal binnen het uur. De prijs staat bij de boeking.",
-    "confirmedNotice": "Uw boeking is bevestigd. U kunt nu betalen of via uw maandelijkse bedrijfsfactuur afrekenen.",
+    "confirmedNotice": "Uw boeking is bevestigd. Betaal met uw kaart, inclusief de servicekosten.",
+    "confirmedNoticeCredit": "Uw boeking is bevestigd. Die wordt afgerekend op uw maandelijkse verzamelfactuur.",
     "paidNotice": "Uw boeking is bevestigd en betaald. Dank u.",
     "payNow": "Nu betalen",
     "reviewNew": "Onze boekingsmanager beoordeelt deze boeking. Deze pagina werkt zichzelf bij zodra er nieuws is, en u ontvangt ook een e-mail.",
@@ -3068,6 +3069,9 @@
     "saveBillingDetails": "Factuurgegevens opslaan",
     "saveChanges": "Wijzigingen opslaan",
     "notAvailable": "NA",
+    "profileEdit": "Bewerken",
+    "profileSave": "Opslaan",
+    "profileCancel": "Annuleren",
     "statusActive": "Actief",
     "statusInvited": "Uitgenodigd",
     "statusSuspended": "Geschorst",
@@ -3122,7 +3126,7 @@
         "companyName": "Vul de bedrijfsnaam in.",
         "kvkNumber": "Vul een KvK-nummer van 8 cijfers in, een buitenlands registratienummer, of laat het leeg.",
         "billingEmail": "Vul een geldig factuur-e-mailadres in, of laat het leeg.",
-        "billingEmailTaken": "Dit factuur-e-mailadres is al in gebruik bij een ander zakelijk account."
+        "billingEmailTaken": "Dit factuur-e-mailadres is al in gebruik bij een ander zakelijk account of een gemachtigde gebruiker."
       }
     }
   },

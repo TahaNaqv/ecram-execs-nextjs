@@ -18,6 +18,62 @@ export type BillingState =
   | { status: "error"; message: string; fieldErrors: Partial<Record<ProfileField, string>>; values: Record<string, string> }
   | { status: "locked"; message: string };
 
+/** The company admin saves company details. Payment terms are never accepted from this form. */
+export async function savePartnerCompanyProfile(_prev: BillingState, formData: FormData): Promise<BillingState> {
+  const d = await dictionaryFromForm(formData);
+  const t = d.portal.billing;
+  if (await corporatePortalSessionRejected()) return { status: "locked", message: d.corporatePartner.sessionExpired };
+  const account = await corporatePortalAccount();
+  if (!account || account.role !== "company_admin") return { status: "locked", message: d.corporatePartner.sessionExpired };
+
+  const companyName = String(formData.get("companyName") ?? "");
+  const kvkNumber = String(formData.get("kvkNumber") ?? "");
+  const vatNumber = String(formData.get("vatNumber") ?? "");
+  const billingEmail = String(formData.get("billingEmail") ?? "");
+  const values = { companyName, kvkNumber, vatNumber, billingEmail };
+  const fieldErrors: Partial<Record<ProfileField, string>> = {};
+
+  const name = companyName.trim();
+  if (name.length < 2 || name.length > 200) fieldErrors.companyName = t.errors.companyName;
+  const kvk = dutchKvkSchema.safeParse(kvkNumber);
+  if (!kvk.success) fieldErrors.kvkNumber = t.errors.kvkNumber;
+  const vat = corporateVatSchema.safeParse(vatNumber);
+  if (!vat.success) fieldErrors.vatNumber = t.errors.vatNumber;
+  const emailRaw = billingEmail.trim();
+  let billing: string | null = null;
+  if (emailRaw) {
+    const email = billingEmailSchema.safeParse(emailRaw);
+    if (!email.success) fieldErrors.billingEmail = t.errors.billingEmail;
+    else {
+      const taken = await corporateBillingEmailConflict(email.data, account.accountId);
+      if (taken) fieldErrors.billingEmail = t.errors.billingEmailTaken;
+      else billing = email.data;
+    }
+  }
+  if (Object.keys(fieldErrors).length > 0 || !kvk.success || !vat.success) {
+    return { status: "error", message: t.fixFields, fieldErrors, values };
+  }
+
+  try {
+    await db
+      .update(schema.corporateContacts)
+      .set({
+        companyName: name,
+        kvkNumber: kvk.data ? kvk.data.toUpperCase() : null,
+        vatNumber: vat.data || null,
+        billingEmail: billing,
+        invoiceEmail: billing,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.corporateContacts.id, account.accountId));
+  } catch (err) {
+    console.error("[portal] company profile save failed", err);
+    return { status: "error", message: t.failed, fieldErrors: {}, values };
+  }
+  refresh();
+  return { status: "ok", notice: t.savedProfile };
+}
+
 /** The partner saves their own billing details on the portal. */
 export async function savePartnerBilling(_prev: BillingState, formData: FormData): Promise<BillingState> {
   const d = await dictionaryFromForm(formData);

@@ -6,17 +6,9 @@ import { corporatePaymentTerms, requireCompanyAdmin } from "@/lib/corporate/port
 import { getDict } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
+import { CompanyDetailsCard } from "../../../_components/company-details-card";
 import { BillingForm } from "../../../_components/portal-billing-form";
 import { PortalPage } from "../../../_components/portal-shell";
-
-function Fact({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt className="text-[11px] tracking-[0.16em] text-ink-600 uppercase">{label}</dt>
-      <dd className="m-0 mt-1 text-[15px] text-ink-950">{value}</dd>
-    </div>
-  );
-}
 
 /** Company profile for the company admin. Authorised bookers receive 403. */
 async function Profile() {
@@ -36,10 +28,30 @@ async function Profile() {
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <section className="border border-ink-225 bg-white p-5 lg:col-span-7 md:p-6">
-        <h2 className="m-0 font-serif text-[28px] font-normal text-ink-950">{copy.companyDetailsHeading}</h2>
-        <dl className="mt-5 mb-0 grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Fact label={copy.paymentTerms} value={terms === 0 ? p.paymentTermsImmediate : terms ? interpolate(p.paymentTermsShort, { days: terms }) : na} />
-        </dl>
+        <CompanyDetailsCard
+          locale={locale}
+          canEdit
+          heading={copy.companyDetailsHeading}
+          na={na}
+          paymentTerms={terms === 0 ? p.paymentTermsImmediate : terms ? interpolate(p.paymentTermsShort, { days: terms }) : na}
+          initial={{
+            companyName: profile?.companyName ?? "",
+            kvkNumber: profile?.kvkNumber ?? "",
+            vatNumber: profile?.vatNumber || details?.vatNumber || "",
+            billingEmail: profile?.billingEmail || details?.invoiceEmail || "",
+          }}
+          labels={{
+            companyName: copy.companyName,
+            kvkNumber: p.kvkNumber,
+            vat: copy.vat,
+            billingEmail: copy.billingEmail,
+            paymentTerms: copy.paymentTerms,
+            edit: p.profileEdit,
+            save: p.profileSave,
+            cancel: p.profileCancel,
+          }}
+          copy={t}
+        />
         <div className="my-6 border-t border-ink-225" />
         <h3 className="m-0 font-serif text-[22px] font-normal text-ink-950">{p.billingAddressHeading}</h3>
         {!details?.complete ? <p className="mt-2 mb-4 text-[14px] text-ink-700">{t.introMissing}</p> : <p className="mt-2 mb-4 text-[14px] text-ink-700">{t.intro}</p>}
@@ -49,14 +61,8 @@ async function Profile() {
           phone={contact.phone}
           loginEmail={contact.email}
           copy={t}
-          companyProfile
-          company={{
-            companyName: profile?.companyName ?? "",
-            kvkNumber: profile?.kvkNumber ?? "",
-            vatNumber: profile?.vatNumber || details?.vatNumber || "",
-            billingEmail: profile?.billingEmail || details?.invoiceEmail || "",
-          }}
-          saveLabel={p.saveChanges}
+          addressOnly
+          saveLabel={p.saveBillingDetails}
         />
       </section>
 

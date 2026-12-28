@@ -17,6 +17,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ period: st
     if (gate.account.role !== "company_admin") return json(403, "Forbidden");
 
     const { period } = await ctx.params;
+    // Query payment ids are ignored; refresh reads only the Mollie id stored on the period row.
     await refreshConsolidatedPayment(gate.account.accountId, period);
     const invoice = await consolidatedInvoiceFor(gate.account.accountId, gate.account.paymentTermsDays, period);
     if (!invoice) return json(404, "Invoice not found");

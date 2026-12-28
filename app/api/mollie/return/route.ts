@@ -22,6 +22,8 @@ export async function GET(req: NextRequest) {
   const origin = requestOrigin(req);
   const locale: Locale = isLocale(params.get("locale") ?? undefined) ? (params.get("locale") as Locale) : "en";
   const ref = params.get("ref") ?? "";
+  // A payment id on the return URL is not proof of payment. Booking and consolidated settlement look up the stored id.
+  params.delete("paymentId");
   const stay = params.get("stay") === "1";
   const home = NextResponse.redirect(`${origin}${localizedPath("/", locale)}`, 303);
   try {

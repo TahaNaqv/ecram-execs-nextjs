@@ -1,29 +1,34 @@
 import "server-only";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { amountOf, centsOf, mollie, MollieError, type MolliePayment } from "@/lib/mollie/client";
+import type { CorporatePeriodSettlement } from "@/lib/db/schema";
+import { amountOf, mollie, MollieError, type MolliePayment } from "@/lib/mollie/client";
 import { isLoopbackOrigin, mollieConfig, safeCheckoutUrl } from "@/lib/mollie/config";
 import { recordPayment } from "@/lib/moneybird/payments";
 import { syncBookingPaymentStatus } from "@/lib/mollie/pay";
-import { consolidatedInvoiceFor } from "./portal-invoices";
-import { billingMonth, isBillingPeriod, periodInvoiceReference } from "./period-invoice";
+import { consolidatedInvoiceFor, payableLinesForPeriod, unpaidCreditLinesInPeriod, type SettlementBooking } from "./portal-invoices";
+import { isBillingPeriod } from "./period-invoice";
 import type { CorporatePaymentTerms } from "./portal-session";
 
 const OPEN = new Set(["open", "pending", "authorized"]);
 
 export const CORPORATE_CONSOLIDATED_TYPE = "corporate_consolidated_invoice";
 
-async function invoiceNumberFor(accountId: string, period: string, stored?: string | null) {
-  const month = billingMonth(period).replace("-", "");
-  const sequence = period.length > 7 ? period.slice(8) : "";
-  const shared = sequence ? `C-${month}-${sequence}` : `C-${month}`;
-  if (stored?.trim().startsWith(`${shared}-`)) return stored.trim();
-  const [contact] = await db
-    .select({ kvkNumber: schema.corporateContacts.kvkNumber })
-    .from(schema.corporateContacts)
-    .where(eq(schema.corporateContacts.id, accountId))
-    .limit(1);
-  return periodInvoiceReference(accountId, period, contact?.kvkNumber);
+type PeriodRow = typeof schema.corporatePeriodInvoices.$inferSelect;
+
+function expectedMode(config: { mode: "test" | "live" }): "test" | "live" {
+  if (process.env.NODE_ENV === "production" || config.mode === "live") return "live";
+  return "test";
+}
+
+function paidCentsOf(payment: MolliePayment) {
+  if (payment.amount?.currency !== "EUR") return null;
+  const cents = Math.round(Number(payment.amount.value) * 100);
+  return Number.isInteger(cents) ? cents : null;
+}
+
+function allocationId(paymentId: string, requestId: string) {
+  return `${paymentId}:${requestId}`;
 }
 
 async function periodRow(accountId: string, period: string) {
@@ -35,14 +40,39 @@ async function periodRow(accountId: string, period: string) {
   return row ?? null;
 }
 
-async function ensurePeriodRow(accountId: string, period: string, invoiceNumber: string, totalCents: number) {
+function snapshotOf(lines: SettlementBooking[]): CorporatePeriodSettlement {
+  return { bookings: lines.map((line) => ({ requestId: line.requestId, reference: line.reference, unpaidCents: line.unpaidCents })) };
+}
+
+function sameSnapshot(stored: CorporatePeriodSettlement | null | undefined, lines: SettlementBooking[]) {
+  const current = snapshotOf(lines).bookings;
+  const previous = stored?.bookings ?? [];
+  if (previous.length !== current.length) return false;
+  return previous.every((row, index) => row.requestId === current[index]?.requestId && row.unpaidCents === current[index]?.unpaidCents);
+}
+
+async function ensurePeriodRow(
+  accountId: string,
+  period: string,
+  invoiceNumber: string,
+  totalCents: number,
+  settlement: CorporatePeriodSettlement,
+) {
   const existing = await periodRow(accountId, period);
   if (existing) {
     if (existing.state === "paid" || existing.paidAt) return existing;
-    if ((existing.totalCents ?? 0) !== totalCents || existing.number !== invoiceNumber) {
+    const amountChanged = (existing.totalCents ?? 0) !== totalCents || !sameSnapshot(existing.settlement, settlement.bookings);
+    if (amountChanged || existing.number !== invoiceNumber) {
       await db
         .update(schema.corporatePeriodInvoices)
-        .set({ totalCents, number: invoiceNumber, reference: invoiceNumber, updatedAt: new Date() })
+        .set({
+          totalCents,
+          settlement,
+          number: invoiceNumber,
+          reference: invoiceNumber,
+          ...(amountChanged ? { molliePaymentId: null, paymentUrl: null } : {}),
+          updatedAt: new Date(),
+        })
         .where(eq(schema.corporatePeriodInvoices.id, existing.id));
     }
     return (await periodRow(accountId, period))!;
@@ -56,111 +86,167 @@ async function ensurePeriodRow(accountId: string, period: string, invoiceNumber:
       number: invoiceNumber,
       state: "open",
       totalCents,
+      settlement,
     })
     .onConflictDoNothing()
     .returning();
   return created ?? (await periodRow(accountId, period))!;
 }
 
-async function settleIncludedBookings(accountId: string, period: string, paidAt: Date, paymentId: string, mode: "test" | "live") {
-  const invoice = await consolidatedInvoiceFor(accountId, null, period);
-  if (!invoice) return;
-  for (const line of invoice.lines) {
-    if (line.paid || line.unpaidCents <= 0) continue;
-    const mollieId = `${paymentId}:${line.requestId}`;
-    const [existing] = await db
-      .select({ id: schema.payments.id })
-      .from(schema.payments)
-      .where(eq(schema.payments.mollieId, mollieId))
-      .limit(1);
-    if (!existing) {
-      await db.insert(schema.payments).values({
-        requestId: line.requestId,
-        reference: line.reference,
-        mollieId,
-        mode,
-        purpose: "pay",
-        status: "paid",
-        amountCents: line.unpaidCents,
-        paidAt,
-      });
+async function bookingsToSettle(row: PeriodRow, accountId: string, period: string): Promise<SettlementBooking[]> {
+  const stored = row.settlement?.bookings?.filter((line) => line.requestId && line.unpaidCents > 0) ?? [];
+  if (stored.length > 0) return stored;
+  if (row.state === "paid" || row.paidAt) return unpaidCreditLinesInPeriod(accountId, period, row.paidAt);
+  return payableLinesForPeriod(accountId, null, period);
+}
+
+async function recordSettledInvoices(lines: SettlementBooking[], paidAt: Date, paymentId: string) {
+  for (const line of lines) {
+    const mollieId = allocationId(paymentId, line.requestId);
+    const outcome = await recordPayment(line.requestId, line.unpaidCents, paidAt, mollieId).catch((err) => {
+      console.error("[corporate] Moneybird settlement failed", line.reference, err instanceof Error ? err.message : err);
+      return "failed" as const;
+    });
+    if (outcome === "done") {
+      await db
+        .update(schema.payments)
+        .set({ moneybirdRegisteredAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(schema.payments.mollieId, mollieId), isNull(schema.payments.moneybirdRegisteredAt)));
     }
+    await syncBookingPaymentStatus(line.requestId).catch(() => undefined);
     await db
       .update(schema.quoteRequests)
-      .set({ paymentStatus: "PAID" })
+      .set({ paymentStatus: "PAID", updatedAt: new Date() })
       .where(eq(schema.quoteRequests.id, line.requestId));
-    await db
-      .update(schema.moneybirdInvoices)
-      .set({ state: "paid", unpaidCents: 0, paidAt, updatedAt: new Date() })
-      .where(and(eq(schema.moneybirdInvoices.requestId, line.requestId), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)));
-    await recordPayment(line.requestId, line.unpaidCents, paidAt, mollieId).catch((err) =>
-      console.error("[corporate] Moneybird settlement failed", line.reference, err instanceof Error ? err.message : err),
-    );
-    await syncBookingPaymentStatus(line.requestId).catch(() => undefined);
   }
 }
 
-export async function markConsolidatedPaid(accountId: string, period: string, paidAt: Date, paymentUrl?: string | null, paymentId?: string | null, mode?: "test" | "live") {
-  await db
-    .update(schema.corporatePeriodInvoices)
-    .set({
-      state: "paid",
-      paidAt,
-      lastError: null,
-      ...(paymentUrl ? { paymentUrl, url: paymentUrl } : {}),
-      updatedAt: new Date(),
-    })
-    .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)));
-  const row = await periodRow(accountId, period);
-  const settledId = paymentId || row?.molliePaymentId;
-  if (settledId) {
-    await settleIncludedBookings(accountId, period, paidAt, settledId, mode ?? mollieConfig()?.mode ?? "live");
-  }
+export async function markConsolidatedPaid(
+  accountId: string,
+  period: string,
+  paidAt: Date,
+  paymentUrl?: string | null,
+  paymentId?: string | null,
+  mode?: "test" | "live",
+) {
+  const current = await periodRow(accountId, period);
+  if (!current) return;
+  const settledId = paymentId || current.molliePaymentId;
+  if (!settledId) return;
+  const lines = await bookingsToSettle(current, accountId, period);
+  const settledMode = mode ?? mollieConfig()?.mode ?? "live";
+
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(schema.corporatePeriodInvoices)
+      .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)))
+      .for("update")
+      .limit(1);
+    if (!row) return;
+    if (row.molliePaymentId && row.molliePaymentId !== settledId) return;
+    await tx
+      .update(schema.corporatePeriodInvoices)
+      .set({
+        state: "paid",
+        paidAt: row.paidAt ?? paidAt,
+        molliePaymentId: settledId,
+        lastError: null,
+        ...(paymentUrl ? { paymentUrl, url: paymentUrl } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.corporatePeriodInvoices.id, row.id));
+
+    for (const line of lines) {
+      const mollieId = allocationId(settledId, line.requestId);
+      await tx
+        .insert(schema.payments)
+        .values({
+          requestId: line.requestId,
+          reference: line.reference,
+          mollieId,
+          mode: settledMode,
+          purpose: "pay",
+          status: "paid",
+          amountCents: line.unpaidCents,
+          paidAt,
+        })
+        .onConflictDoNothing();
+      const [booking] = await tx
+        .select({ status: schema.quoteRequests.status })
+        .from(schema.quoteRequests)
+        .where(eq(schema.quoteRequests.id, line.requestId))
+        .limit(1);
+      await tx
+        .update(schema.quoteRequests)
+        .set({
+          paymentStatus: "PAID",
+          ...(booking?.status === "confirmed" ? { status: "paid" as const } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.quoteRequests.id, line.requestId));
+      await tx
+        .update(schema.moneybirdInvoices)
+        .set({ state: "paid", unpaidCents: 0, paidAt, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.moneybirdInvoices.requestId, line.requestId),
+            eq(schema.moneybirdInvoices.kind, "invoice"),
+            isNull(schema.moneybirdInvoices.creditedAt),
+          ),
+        );
+    }
+  });
+
+  await recordSettledInvoices(lines, paidAt, settledId);
 }
 
 async function readPayment(id: string) {
   return mollie<MolliePayment>("GET", `payments/${encodeURIComponent(id)}`);
 }
 
-function paymentMatches(
-  payment: MolliePayment,
-  accountId: string,
-  period: string,
-  expectedCents: number,
-) {
+function paymentMatches(payment: MolliePayment, row: PeriodRow) {
   const config = mollieConfig();
   if (!config) return false;
-  if (process.env.NODE_ENV === "production" && (config.mode !== "live" || payment.mode !== "live")) return false;
-  if (payment.mode !== config.mode) return false;
-  if (payment.metadata?.type !== CORPORATE_CONSOLIDATED_TYPE) return false;
-  if (payment.metadata?.corporateAccountId !== accountId) return false;
-  if (payment.metadata?.period !== period) return false;
-  return centsOf(payment.amount) === expectedCents;
+  const mode = expectedMode(config);
+  if (payment.mode !== mode || payment.mode !== config.mode) return false;
+  if (!payment.metadata) return false;
+  if (payment.metadata.requestId) return false;
+  if (payment.metadata.type !== CORPORATE_CONSOLIDATED_TYPE) return false;
+  if (String(payment.metadata.corporateAccountId ?? "") !== String(row.corporateAccountId)) return false;
+  if (String(payment.metadata.period ?? "") !== String(row.period)) return false;
+  if (row.totalCents == null || row.totalCents <= 0) return false;
+  const paidCents = paidCentsOf(payment);
+  return paidCents === row.totalCents;
 }
 
 /** Ask Mollie whether this consolidated payment is paid, using only the payment id stored on our row. */
-export async function refreshConsolidatedPayment(accountId: string, period: string, _ignoredPaymentId?: string | null) {
+export async function refreshConsolidatedPayment(accountId: string, period: string) {
   const row = await periodRow(accountId, period);
   if (!row) return row;
+  if (!row.molliePaymentId || !/^tr_\w{4,40}$/.test(row.molliePaymentId)) return row;
   if (row.state === "paid" || row.paidAt) {
-    if (row.molliePaymentId) {
-      await settleIncludedBookings(accountId, period, row.paidAt ?? new Date(), row.molliePaymentId, mollieConfig()?.mode ?? "live");
-    }
+    await markConsolidatedPaid(accountId, period, row.paidAt ?? new Date(), row.paymentUrl, row.molliePaymentId, mollieConfig()?.mode ?? "live");
     return periodRow(accountId, period);
   }
-  const id = row.molliePaymentId;
-  if (!id || !/^tr_\w{4,40}$/.test(id)) return row;
+  if (row.totalCents == null || row.totalCents <= 0) return row;
   try {
-    const payment = await readPayment(id);
-    const expected = row.totalCents ?? 0;
-    if (!paymentMatches(payment, accountId, period, expected)) return row;
+    const payment = await readPayment(row.molliePaymentId);
+    if (payment.id !== row.molliePaymentId) return row;
+    if (!paymentMatches(payment, row)) return row;
     if (payment.status === "paid") {
-      await markConsolidatedPaid(accountId, period, payment.paidAt ? new Date(payment.paidAt) : new Date(), payment._links?.checkout?.href ?? row.paymentUrl, payment.id, payment.mode);
+      await markConsolidatedPaid(
+        accountId,
+        period,
+        payment.paidAt ? new Date(payment.paidAt) : new Date(),
+        payment._links?.checkout?.href ?? row.paymentUrl,
+        payment.id,
+        payment.mode,
+      );
     } else {
       await db
         .update(schema.corporatePeriodInvoices)
         .set({
-          molliePaymentId: payment.id,
           paymentUrl: payment._links?.checkout?.href ?? row.paymentUrl,
           updatedAt: new Date(),
         })
@@ -174,18 +260,21 @@ export async function refreshConsolidatedPayment(accountId: string, period: stri
 
 export async function refreshConsolidatedPayments(accountId: string) {
   const rows = await db
-    .select({ period: schema.corporatePeriodInvoices.period, molliePaymentId: schema.corporatePeriodInvoices.molliePaymentId, state: schema.corporatePeriodInvoices.state, paidAt: schema.corporatePeriodInvoices.paidAt })
+    .select({
+      period: schema.corporatePeriodInvoices.period,
+      molliePaymentId: schema.corporatePeriodInvoices.molliePaymentId,
+    })
     .from(schema.corporatePeriodInvoices)
     .where(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId));
   for (const row of rows) {
-    if (!row.molliePaymentId || row.state === "paid" || row.paidAt) continue;
+    if (!row.molliePaymentId) continue;
     await refreshConsolidatedPayment(accountId, row.period);
   }
 }
 
 /** Webhook: Mollie sent only the payment id. Look the payment up and mark the matching consolidated invoice paid. */
 export async function refreshCorporatePaymentByMollieId(mollieId: string): Promise<boolean> {
-  const [row] = await db
+  const [byId] = await db
     .select()
     .from(schema.corporatePeriodInvoices)
     .where(eq(schema.corporatePeriodInvoices.molliePaymentId, mollieId))
@@ -194,31 +283,36 @@ export async function refreshCorporatePaymentByMollieId(mollieId: string): Promi
   try {
     payment = await readPayment(mollieId);
   } catch (err) {
-    if (err instanceof MollieError && err.status === 404) return Boolean(row);
+    if (err instanceof MollieError && err.status === 404) return Boolean(byId);
     throw err;
   }
-  if (payment.metadata?.type !== CORPORATE_CONSOLIDATED_TYPE) return Boolean(row);
-  const accountId = row?.corporateAccountId || payment.metadata.corporateAccountId;
-  const period = row?.period || payment.metadata.period;
+  if (payment.metadata?.type !== CORPORATE_CONSOLIDATED_TYPE) return Boolean(byId);
+  const accountId = byId?.corporateAccountId || payment.metadata.corporateAccountId;
+  const period = byId?.period || payment.metadata.period;
   if (!accountId || !period || !isBillingPeriod(period)) return false;
-  if (row && payment.metadata.corporateAccountId && payment.metadata.corporateAccountId !== row.corporateAccountId) return true;
-  if (!row) {
-    const invoice = await consolidatedInvoiceFor(accountId, null, period);
-    if (!invoice) return false;
-    const number = await invoiceNumberFor(accountId, period, payment.metadata.invoiceNumber);
-    await ensurePeriodRow(accountId, period, number, invoice.unpaidCents);
+  const row = byId ?? (await periodRow(accountId, period));
+  if (!row) return false;
+  if (row.corporateAccountId !== accountId || row.period !== period) return true;
+  if (row.molliePaymentId && row.molliePaymentId !== payment.id) return true;
+  if (!paymentMatches(payment, row)) return true;
+  if (!row.molliePaymentId) {
     await db
       .update(schema.corporatePeriodInvoices)
       .set({ molliePaymentId: payment.id, updatedAt: new Date() })
-      .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)));
+      .where(
+        and(
+          eq(schema.corporatePeriodInvoices.id, row.id),
+          isNull(schema.corporatePeriodInvoices.molliePaymentId),
+          sql`${schema.corporatePeriodInvoices.totalCents} = ${row.totalCents}`,
+        ),
+      );
   }
   await refreshConsolidatedPayment(accountId, period);
   return true;
 }
 
-export function receiptPath(locale: string, period: string, paymentId?: string | null) {
-  const path = `/${locale}/corporate-partner/account/billing/receipt/${period}`;
-  return paymentId ? `${path}?paymentId=${encodeURIComponent(paymentId)}` : path;
+export function receiptPath(locale: string, period: string) {
+  return `/${locale}/corporate-partner/account/billing/receipt/${period}`;
 }
 
 /** Create or reuse a Mollie checkout for this consolidated invoice. */
@@ -233,17 +327,23 @@ export async function startConsolidatedCheckout(
   const invoice = await consolidatedInvoiceFor(accountId, paymentTermsDays, period);
   if (!invoice) return { error: "Invoice not found", status: 404 };
 
-  const chargeCents = Math.round(Number(invoice.unpaidCents));
+  const lines = await payableLinesForPeriod(accountId, paymentTermsDays, period);
+  const chargeCents = lines.reduce((sum, line) => sum + line.unpaidCents, 0);
   if (!Number.isInteger(chargeCents) || chargeCents < 0) return { error: "Invoice amount is not valid.", status: 409 };
-  const row = await ensurePeriodRow(accountId, period, invoice.invoiceNumber, chargeCents);
-  if (invoice.status === "Paid" || row.state === "paid" || row.paidAt || chargeCents <= 0) return { receipt: true };
+  if (invoice.status === "Paid" || chargeCents <= 0) return { receipt: true };
+
+  const settlement = snapshotOf(lines);
+  let row = await ensurePeriodRow(accountId, period, invoice.invoiceNumber, chargeCents, settlement);
+  if (row.state === "paid" || row.paidAt) return { receipt: true };
 
   const reusable = async (paymentId: string | null | undefined) => {
     if (!paymentId) return null;
     try {
       const payment = await readPayment(paymentId);
       const checkout = safeCheckoutUrl(payment._links?.checkout?.href, origin);
-      if (OPEN.has(payment.status) && checkout && paymentMatches(payment, accountId, period, chargeCents)) return checkout;
+      if (OPEN.has(payment.status) && checkout && paymentMatches(payment, { ...row, totalCents: chargeCents, molliePaymentId: paymentId })) {
+        return checkout;
+      }
     } catch (err) {
       console.error("[corporate] could not reuse Mollie checkout", period, err instanceof Error ? err.message : err);
     }
@@ -255,6 +355,19 @@ export async function startConsolidatedCheckout(
     if (refreshed?.state === "paid" || refreshed?.paidAt) return { receipt: true };
     const existing = await reusable(refreshed?.molliePaymentId ?? row.molliePaymentId);
     if (existing) return { url: existing };
+    try {
+      const stale = await readPayment(row.molliePaymentId);
+      if (OPEN.has(stale.status) && stale.isCancelable) {
+        await mollie("DELETE", `payments/${encodeURIComponent(row.molliePaymentId)}`);
+      }
+    } catch (err) {
+      console.error("[corporate] could not cancel a stale consolidated checkout", period, err instanceof Error ? err.message : err);
+    }
+    await db
+      .update(schema.corporatePeriodInvoices)
+      .set({ molliePaymentId: null, paymentUrl: null, updatedAt: new Date() })
+      .where(and(eq(schema.corporatePeriodInvoices.id, row.id), eq(schema.corporatePeriodInvoices.molliePaymentId, row.molliePaymentId)));
+    row = (await periodRow(accountId, period))!;
   }
 
   const config = mollieConfig();
@@ -279,7 +392,7 @@ export async function startConsolidatedCheckout(
     locale: locale === "nl" ? "nl_NL" : "en_GB",
   };
   const usableCheckout = (payment: MolliePayment) => {
-    if (!paymentMatches(payment, accountId, period, chargeCents)) return null;
+    if (!paymentMatches(payment, { ...row, totalCents: chargeCents })) return null;
     if (!OPEN.has(payment.status)) return null;
     return safeCheckoutUrl(payment._links?.checkout?.href, origin);
   };
@@ -287,13 +400,12 @@ export async function startConsolidatedCheckout(
     const baseKey = `${accountId}:${period}:${chargeCents}`;
     let payment = await mollie<MolliePayment>("POST", "payments", body, baseKey);
     let checkout = usableCheckout(payment);
-    // The first key returns the original payment. Once that checkout has expired, open a new one.
     if (!checkout) {
-      payment = await mollie<MolliePayment>("POST", "payments", body, `${baseKey}:${payment.id || row.molliePaymentId || "retry"}`);
+      payment = await mollie<MolliePayment>("POST", "payments", body, `${baseKey}:${payment.id || "retry"}`);
       checkout = usableCheckout(payment);
     }
     if (!checkout) {
-      return { error: paymentMatches(payment, accountId, period, chargeCents) ? "Mollie did not return a checkout URL." : "Mollie payment did not match this invoice.", status: 502 };
+      return { error: paymentMatches(payment, { ...row, totalCents: chargeCents }) ? "Mollie did not return a checkout URL." : "Mollie payment did not match this invoice.", status: 502 };
     }
     await db
       .update(schema.corporatePeriodInvoices)
@@ -302,6 +414,7 @@ export async function startConsolidatedCheckout(
         paymentUrl: checkout,
         state: "open",
         totalCents: chargeCents,
+        settlement,
         number: invoice.invoiceNumber,
         lastError: null,
         updatedAt: new Date(),

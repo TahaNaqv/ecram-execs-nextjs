@@ -146,6 +146,11 @@ export function invoiceTerms(days: number | null | undefined): 0 | 3 | 7 | 14 | 
   return days === 0 || days === 3 || days === 7 || days === 14 || days === 30 ? days : null;
 }
 
+/** Credit windows stay on the monthly invoice. Immediate (0) and unset terms pay by card, including the service fee. */
+export function creditTerms(days: number | null | undefined) {
+  return typeof days === "number" && days > 0;
+}
+
 export type LaunchSchedule = {
   plan: PaymentPlan | null;
   /** 180 days or more ahead: confirmed as soon as it is booked. */

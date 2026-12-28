@@ -152,7 +152,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
   const paid = booking.status === "paid" || booking.paymentStatus === "PAID";
   const confirmed = booking.status === "confirmed" || booking.status === "completed" || paid;
   const awaitingConfirmation = booking.status === "new" || booking.status === "contacted";
-  const creditAccount = booking.invoiceTermsDays === 3 || booking.invoiceTermsDays === 7;
+  const creditAccount = typeof booking.invoiceTermsDays === "number" && booking.invoiceTermsDays > 0;
   let dueCents = 0;
   let dueUnknown = false;
   if (mollieConfigured() && !paid && (booking.status === "confirmed" || booking.status === "completed")) {
@@ -211,7 +211,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
       {paid ? (
         <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.paidNotice}</p>
       ) : confirmed ? (
-        <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.confirmedNotice}</p>
+        <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{creditAccount ? p.confirmedNoticeCredit : p.confirmedNotice}</p>
       ) : awaitingConfirmation ? (
         <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.createdNotice}</p>
       ) : null}

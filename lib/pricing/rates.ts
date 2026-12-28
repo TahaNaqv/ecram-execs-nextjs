@@ -320,9 +320,15 @@ export function priceBooking(input: PriceInput): Price | null {
       const key = known ?? (custom ? car.key : null);
       if (!key || !Number.isInteger(car.count) || car.count < 1) continue;
       for (const part of parts) {
+        const customDay = overrides[car.key]?.[input.segment]?.[part.day] ?? custom?.[part.day] ?? null;
+        const customWeekday = overrides[car.key]?.[input.segment]?.weekday ?? custom?.weekday ?? null;
         const rate = known
           ? hourlyRate(known, input.segment, part.day, overrides)
-          : overrides[car.key]?.[input.segment]?.[part.day] ?? custom?.[part.day] ?? null;
+          : typeof customDay === "number" && customDay > 0
+            ? customDay
+            : part.day !== "weekday" && typeof customWeekday === "number" && customWeekday > 0
+              ? customWeekday
+              : null;
         if (rate == null) continue;
         lines.push({ key, count: car.count, rate, amount: rate * part.hours * car.count, day: part.day, hours: part.hours });
       }

@@ -1116,6 +1116,8 @@ export const corporatePeriodInvoices = pgTable(
     paymentUrl: text("payment_url"),
     /** Mollie payment that collects this consolidated invoice. */
     molliePaymentId: text("mollie_payment_id"),
+    /** Bookings and unpaid amounts snapshotted when the Mollie checkout was created. */
+    settlement: jsonb("settlement").$type<CorporatePeriodSettlement | null>(),
     lastError: text("last_error"),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     paidAt: timestamp("paid_at", { withTimezone: true }),
@@ -1523,6 +1525,9 @@ export type DriverBreakBlock = typeof driverBreakBlocks.$inferSelect;
 export type DriverApplication = typeof driverApplications.$inferSelect;
 export type CorporateContact = typeof corporateContacts.$inferSelect;
 export type CorporateUser = typeof corporateUsers.$inferSelect;
+export type CorporatePeriodSettlement = {
+  bookings: { requestId: string; reference: string; unpaidCents: number }[];
+};
 export type CorporatePeriodInvoice = typeof corporatePeriodInvoices.$inferSelect;
 export type BookingMessage = typeof bookingMessages.$inferSelect;
 export type MoneybirdInvoice = typeof moneybirdInvoices.$inferSelect;

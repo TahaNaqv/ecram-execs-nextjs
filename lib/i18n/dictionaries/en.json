@@ -2832,8 +2832,8 @@
     "invoicePayNow": "Pay Now",
     "invoiceViewReceipt": "View Receipt",
     "invoicePayFailed": "Payment could not be started. Please try again.",
-    "invoiceReceiptHeading": "VAT Invoice & Payment Receipt",
-    "invoiceReceiptMetaTitle": "VAT Invoice & Payment Receipt",
+    "invoiceReceiptHeading": "Monthly Consolidated Invoice",
+    "invoiceReceiptMetaTitle": "Monthly Consolidated Invoice",
     "invoicePaidAt": "Paid at",
     "invoiceAmountExcl": "Amount excl. VAT",
     "invoiceVatLow": "VAT 9%",
@@ -2962,7 +2962,8 @@
     },
     "backToBookings": "All bookings",
     "createdNotice": "Thank you. Your booking has been sent: our booking manager checks every booking by hand, usually within the hour. The price is on the booking.",
-    "confirmedNotice": "Your booking is confirmed. You can pay now or settle via your corporate monthly invoice.",
+    "confirmedNotice": "Your booking is confirmed. Pay by card, including the service fee.",
+    "confirmedNoticeCredit": "Your booking is confirmed. It will be settled on your monthly consolidated invoice.",
     "paidNotice": "Your booking is confirmed and paid. Thank you.",
     "payNow": "Pay now",
     "reviewNew": "Our booking manager is reviewing this booking. This page updates by itself as soon as there is news, and we'll email you too.",
@@ -3063,6 +3064,9 @@
     "saveBillingDetails": "Save billing details",
     "saveChanges": "Save changes",
     "notAvailable": "NA",
+    "profileEdit": "Edit",
+    "profileSave": "Save",
+    "profileCancel": "Cancel",
     "statusActive": "Active",
     "statusInvited": "Invited",
     "statusSuspended": "Suspended",
@@ -3117,7 +3121,7 @@
         "companyName": "Please enter the company name.",
         "kvkNumber": "Enter an 8-digit KvK number, a foreign registration number, or leave it empty.",
         "billingEmail": "Please enter a valid billing email, or leave it empty.",
-        "billingEmailTaken": "This billing email is already used by another corporate account."
+        "billingEmailTaken": "This billing email is already used by another corporate account or authorised user."
       }
     }
   },

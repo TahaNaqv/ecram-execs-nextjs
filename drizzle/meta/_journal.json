@@ -446,15 +446,22 @@
     {
       "idx": 63,
       "version": "7",
-      "when": 1798455600000,
+      "when": 1798424000000,
       "tag": "0063_corporate_email_live_unique",
       "breakpoints": true
     },
     {
       "idx": 64,
       "version": "7",
-      "when": 1798460000000,
+      "when": 1798428000000,
       "tag": "0064_corporate_period_supplement",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1798432000000,
+      "tag": "0065_corporate_period_settlement",
       "breakpoints": true
     }
   ]

@@ -106,7 +106,7 @@ export const quoteSchema = (
         .trim()
         .toUpperCase()
         .transform((v) => v.replace(/\s+/g, " "))
-        .pipe(z.string().regex(/^[A-Z0-9][A-Z0-9 -]{1,11}$/, t.flightInvalid))
+        .pipe(z.string().regex(/^[A-Z0-9][A-Z0-9 -]{1,11}$|^[A-Z0-9]{1,3}-[A-Z0-9]{1,8}$/, t.flightInvalid))
         .optional(),
     ),
     pickupPlaceId: placeId,

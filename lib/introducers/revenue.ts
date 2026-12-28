@@ -184,7 +184,7 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
   return out;
 }
 
-type RefundCredit = { corporateAccountId: string; paidMonth: string; refundMonth: string; netCents: number };
+type RefundCredit = { corporateAccountId: string; paidMonth: string; refundMonth: string; refundAt: Date; netCents: number };
 
 async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
   if (accountIds.length === 0) return [];
@@ -219,6 +219,7 @@ async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
       corporateAccountId: row.corporateAccountId,
       paidMonth: amsterdamToday(row.paidAt).slice(0, 7),
       refundMonth: amsterdamToday(row.updatedAt).slice(0, 7),
+      refundAt: row.updatedAt,
       netCents: Math.max(0, Math.round(refundedGross * (1 - vatShare))),
     });
   }
@@ -247,16 +248,22 @@ async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
       corporateAccountId: row.corporateAccountId,
       paidMonth: amsterdamToday(originalPaid).slice(0, 7),
       refundMonth: amsterdamToday(at).slice(0, 7),
+      refundAt: at,
       netCents: Math.max(0, Math.round(refundedGross * (1 - vatShare))),
     });
   }
   return credits;
 }
 
-function refundsForMonth(credits: RefundCredit[], month: string) {
+function refundsForMonth(credits: RefundCredit[], month: string, issued: Map<string, Date>) {
   const map = new Map<string, number>();
   for (const credit of credits) {
-    if (credit.refundMonth !== month || credit.paidMonth >= month || credit.netCents <= 0) continue;
+    if (credit.paidMonth >= month || credit.refundMonth > month || credit.netCents <= 0) continue;
+    const alreadyIssued = [...issued.entries()].some(([issuedMonth, closedAt]) => {
+      if (issuedMonth <= credit.paidMonth || issuedMonth >= month) return false;
+      return credit.refundMonth <= issuedMonth && credit.refundAt.getTime() <= closedAt.getTime();
+    });
+    if (alreadyIssued) continue;
     map.set(credit.corporateAccountId, (map.get(credit.corporateAccountId) ?? 0) + credit.netCents);
   }
   return map;
@@ -284,7 +291,7 @@ function figuresForMonth(
   onIso: string,
   issued: Map<string, Date> = new Map(),
 ) {
-  const refunds = refundsForMonth(credits, month);
+  const refunds = refundsForMonth(credits, month, issued);
   const lines: IntroducerInvoiceLine[] = [];
   const companies: CompanyCommission[] = [];
   const inCycle = (booking: PaidBooking) => {

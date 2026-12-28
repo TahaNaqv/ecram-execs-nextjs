@@ -90,25 +90,42 @@ export async function assertCorporateEmailAvailable(email: string, exclude?: Cor
   return normalizeCorporateEmail(email);
 }
 
-export const CORPORATE_BILLING_EMAIL_TAKEN = "This billing email is already used by another corporate account.";
+export const CORPORATE_BILLING_EMAIL_TAKEN = "This billing email is already used by another corporate account or authorised user.";
 
 /**
- * Billing emails are unique among live corporate accounts.
- * Introducer emails are a separate portal and are never consulted here.
+ * Billing emails are unique across live corporate accounts and their authorised users.
+ * The current account may keep its own login or user emails. Introducer emails are never consulted.
  */
 export async function corporateBillingEmailConflict(email: string, accountId: string): Promise<string | null> {
   const needle = normalizeCorporateEmail(email);
   if (!needle) return null;
-  const [row] = await db
+  const [contact] = await db
     .select({ id: schema.corporateContacts.id })
     .from(schema.corporateContacts)
     .where(
       and(
         isNull(schema.corporateContacts.archivedAt),
         ne(schema.corporateContacts.id, accountId),
-        sql`(lower(coalesce(${schema.corporateContacts.billingEmail}, '')) = ${needle} or lower(coalesce(${schema.corporateContacts.invoiceEmail}, '')) = ${needle})`,
+        sql`(
+          lower(${schema.corporateContacts.email}) = ${needle}
+          or lower(coalesce(${schema.corporateContacts.billingEmail}, '')) = ${needle}
+          or lower(coalesce(${schema.corporateContacts.invoiceEmail}, '')) = ${needle}
+        )`,
       ),
     )
     .limit(1);
-  return row ? CORPORATE_BILLING_EMAIL_TAKEN : null;
+  if (contact) return CORPORATE_BILLING_EMAIL_TAKEN;
+
+  const [user] = await db
+    .select({ id: schema.corporateUsers.id })
+    .from(schema.corporateUsers)
+    .where(
+      and(
+        sql`lower(${schema.corporateUsers.email}) = ${needle}`,
+        sql`${schema.corporateUsers.status} <> 'removed'`,
+        ne(schema.corporateUsers.corporateAccountId, accountId),
+      ),
+    )
+    .limit(1);
+  return user ? CORPORATE_BILLING_EMAIL_TAKEN : null;
 }
