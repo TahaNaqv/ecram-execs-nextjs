@@ -3,10 +3,20 @@ import { asc, isNull, sql } from "drizzle-orm";
 import { requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { amsterdamToday } from "@/lib/drivers/time";
-import { PageBody, PageHeader } from "../../../_components/ui";
+import { ArrowLeftIcon } from "../../../_components/icons";
+import { PageBody, PageHeader, btn } from "../../../_components/ui";
 import { IntroducerRecordForm } from "../record-form";
 
 export const instant = false;
+
+function BackToIntroducers() {
+  return (
+    <Link href="/admin/introducers" className={`${btn.base} ${btn.secondary} ${btn.md} mb-4`}>
+      <ArrowLeftIcon size={16} />
+      Back to introducers
+    </Link>
+  );
+}
 
 export default async function NewIntroducerPage() {
   const admin = await requireArea("/admin/introducers");
@@ -14,6 +24,7 @@ export default async function NewIntroducerPage() {
   if (!secrets) {
     return (
       <PageBody>
+        <BackToIntroducers />
         <PageHeader title="Add introducer" description="Only an admin can create an introducer from a signed agreement." />
       </PageBody>
     );
@@ -30,8 +41,8 @@ export default async function NewIntroducerPage() {
   const today = amsterdamToday();
   return (
     <PageBody>
+      <BackToIntroducers />
       <PageHeader title="Add introducer" description="Create the account from the signed agreement. The introducer sets their own password from the setup email." />
-      <p className="mt-3 text-sm"><Link href="/admin/introducers" className="underline">Back to introducers</Link></p>
       <div className="mt-6 rounded-xl border border-zinc-200 bg-white p-5">
         <IntroducerRecordForm
           secrets={secrets}

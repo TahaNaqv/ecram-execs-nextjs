@@ -26,6 +26,7 @@ export function BookingsCard({
   empty,
   rows,
   statusLabels,
+  embedded = false,
 }: {
   title: string;
   description: string;
@@ -33,9 +34,11 @@ export function BookingsCard({
   rows: BookingRow[];
   /** Resolved on the server so this client card never imports the dictionary / next/headers. */
   statusLabels: Record<RequestStatus, string>;
+  /** Inside the add-ons tab card: no outer box of its own. */
+  embedded?: boolean;
 }) {
-  return (
-    <Card className="mt-6 overflow-hidden">
+  const body = (
+    <>
       <header className="flex items-start justify-between gap-4 border-b border-zinc-100 px-5 py-4">
         <div>
           <h2 className="text-sm font-semibold text-zinc-950">{title}</h2>
@@ -77,6 +80,8 @@ export function BookingsCard({
           )}
         </PaginatedList>
       )}
-    </Card>
+    </>
   );
+  if (embedded) return body;
+  return <Card className="mt-6 overflow-hidden">{body}</Card>;
 }

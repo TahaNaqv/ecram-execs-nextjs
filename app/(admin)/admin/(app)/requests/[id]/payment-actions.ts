@@ -2,13 +2,16 @@
 
 import { refresh, revalidatePath } from "next/cache";
 import { z } from "zod";
-import { requireAdmin } from "@/lib/auth/session";
+import { requireAdmin, requireArea } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { and, eq } from "drizzle-orm";
 import { mollieConfig } from "@/lib/mollie/config";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
-import { refreshPayment, refundPayment } from "@/lib/mollie/pay";
+import { bookingReceivedCents, refreshPayment, refundPayment } from "@/lib/mollie/pay";
 import { declineBooking } from "@/lib/mollie/decline";
+import { emailPaymentReminder } from "@/lib/email";
+import { invoiceCents } from "@/lib/moneybird/invoice";
+import { creditTerms } from "@/lib/payments/schedule";
 
 export type PaymentActionState = { ok?: boolean; error?: string };
 
@@ -66,6 +69,31 @@ export async function setInvoiceTerms(_prev: PaymentActionState, formData: FormD
   const terms = raw === "7" || raw === "14" || raw === "30" ? Number(raw) : null;
   if (!id.success || (raw !== "" && terms === null)) return { error: t.failed };
   await db.update(schema.quoteRequests).set({ invoiceTermsDays: terms, updatedAt: new Date() }).where(eq(schema.quoteRequests.id, id.data));
+  refresh();
+  return { ok: true };
+}
+
+/** Emails the customer the remaining balance, due date, and a link to pay on the booking page. */
+export async function sendPaymentReminder(_prev: PaymentActionState, formData: FormData): Promise<PaymentActionState> {
+  const admin = await requireArea("/admin/requests");
+  const t = (await adminDictionary()).admin.payments;
+  const id = z.uuid().safeParse(formData.get("requestId"));
+  if (!id.success) return { error: t.failed };
+  const [booking] = await db.select().from(schema.quoteRequests).where(eq(schema.quoteRequests.id, id.data)).limit(1);
+  if (!booking || creditTerms(booking.invoiceTermsDays)) return { error: t.failed };
+  if (booking.status !== "confirmed" && booking.status !== "completed" && booking.status !== "paid") return { error: t.failed };
+  const total = invoiceCents({ quotedAmount: booking.quotedAmount, priceEstimate: booking.priceEstimate ?? null }) ?? 0;
+  const paid = await bookingReceivedCents(booking.id, mollieConfig()?.mode);
+  const remaining = Math.max(0, total - paid);
+  if (remaining <= 0) return { error: t.reminderNone };
+  const sent = await emailPaymentReminder(booking);
+  if (!sent) return { error: t.failed };
+  await db.insert(schema.requestEvents).values({
+    requestId: booking.id,
+    adminId: admin.id,
+    event: "reminder_sent",
+    params: { amount: (remaining / 100).toFixed(2) },
+  });
   refresh();
   return { ok: true };
 }

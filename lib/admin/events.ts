@@ -72,6 +72,7 @@ export const REQUEST_EVENTS = [
   "balance_charged",
   "balance_failed",
   "notice_sent",
+  "reminder_sent",
   "card_expires",
   "auto_approved",
   "auto_approve_stopped",
@@ -138,6 +139,8 @@ export type EventLabels = {
   balanceFailed: string;
   /** Interpolates {date}: the customer was told the balance is charged on that day */
   noticeSent: string;
+  /** Interpolates {amount}: the team emailed a remaining-balance reminder */
+  reminderSent: string;
   /** Interpolates {date}: the saved card expires before the balance date */
   cardExpires: string;
   /** Approved by itself: booked 6 months or more ahead, fee paid */
@@ -206,6 +209,7 @@ export function renderEvent(
   if (event === "balance_charged") return fill(labels.balanceCharged, { amount: formatAmount(params?.amount ?? null) });
   if (event === "balance_failed") return fill(labels.balanceFailed, { amount: formatAmount(params?.amount ?? null) });
   if (event === "notice_sent") return fill(labels.noticeSent, { date: params?.date ?? "" });
+  if (event === "reminder_sent") return fill(labels.reminderSent, { amount: formatAmount(params?.amount ?? null) });
   if (event === "card_expires") return fill(labels.cardExpires, { date: params?.date ?? "" });
   if (event === "auto_approved") return labels.autoApproved;
   if (event === "auto_approve_stopped") return fill(labels.autoApproveStopped, { reference: params?.clashWith ?? "" });

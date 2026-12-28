@@ -6,10 +6,12 @@ import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { mollieConfig } from "@/lib/mollie/config";
 import { recordingOn } from "@/lib/moneybird/recording";
-import { paymentsFor, refundable } from "@/lib/mollie/pay";
+import { bookingReceivedCents, paymentsFor, refundable } from "@/lib/mollie/pay";
+import { invoiceCents } from "@/lib/moneybird/invoice";
+import { creditTerms } from "@/lib/payments/schedule";
 import { AlertIcon, EuroIcon } from "../../../_components/icons";
 import { Card, CardHeader } from "../../../_components/ui";
-import { CheckPaymentsButton, RefundForm } from "./payment-controls";
+import { CheckPaymentsButton, RefundForm, SendPaymentReminderButton } from "./payment-controls";
 
 const euros = (cents: number | null | undefined) => (cents == null ? "—" : formatEuro((cents / 100).toFixed(2)));
 const plain = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
@@ -34,8 +36,16 @@ export async function PaymentCard({ r }: { r: QuoteRequest }) {
   const [rows, { admin }] = await Promise.all([paymentsFor(r.id), adminDictionary()]);
   const t = admin.payments;
   const config = mollieConfig();
-  if (rows.length === 0 && !config) return null;
-  if (rows.length === 0 && !(r.status === "confirmed" || r.status === "completed")) return null;
+  const totalCents = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
+  const paidCents = await bookingReceivedCents(r.id, config?.mode);
+  const remainingCents = Math.max(0, totalCents - paidCents);
+  const showReminder =
+    remainingCents > 0 &&
+    !creditTerms(r.invoiceTermsDays) &&
+    r.status !== "cancelled" &&
+    (r.status === "confirmed" || r.status === "completed" || r.status === "paid");
+  if (rows.length === 0 && !config && !showReminder) return null;
+  if (rows.length === 0 && !(r.status === "confirmed" || r.status === "completed") && !showReminder) return null;
 
   // What the credit invoice gives back (it is open for that much while the money has not been returned)
   const [credit] = await db
@@ -46,6 +56,14 @@ export async function PaymentCard({ r }: { r: QuoteRequest }) {
     .limit(1);
   const owed = credit?.unpaid != null && credit.unpaid < 0 ? -credit.unpaid : null;
   const recording = recordingOn();
+  const [lastReminder] = showReminder
+    ? await db
+        .select({ createdAt: schema.requestEvents.createdAt })
+        .from(schema.requestEvents)
+        .where(and(eq(schema.requestEvents.requestId, r.id), eq(schema.requestEvents.event, "reminder_sent")))
+        .orderBy(desc(schema.requestEvents.createdAt))
+        .limit(1)
+    : [];
   const [anyInvoice] = await db
     .select({ id: schema.moneybirdInvoices.id })
     .from(schema.moneybirdInvoices)
@@ -132,6 +150,12 @@ export async function PaymentCard({ r }: { r: QuoteRequest }) {
         {r.status === "cancelled" && items.some(({ left }) => left > 0) && owed == null && (
           <p className="m-0 text-[13px] text-amber-800">{anyInvoice ? t.paidAfterCancel : t.paidAfterCancelNoInvoice}</p>
         )}
+        {showReminder ? (
+          <div className="flex flex-col gap-2">
+            <SendPaymentReminderButton requestId={r.id} copy={t} />
+            {lastReminder ? <p className="m-0 text-xs text-zinc-500">{interpolate(t.lastReminder, { when: formatTimestamp(lastReminder.createdAt) })}</p> : null}
+          </div>
+        ) : null}
         {config && rows.length > 0 && <CheckPaymentsButton requestId={r.id} copy={t} />}
       </div>
     </Card>

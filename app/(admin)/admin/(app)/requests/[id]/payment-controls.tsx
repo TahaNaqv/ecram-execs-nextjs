@@ -5,7 +5,7 @@ import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { btn, field, fieldLabel } from "../../../_components/ui";
 import { useActionNotice } from "../../../_components/action-feedback";
-import { checkPayments, refundAction, type PaymentActionState } from "./payment-actions";
+import { checkPayments, refundAction, sendPaymentReminder, type PaymentActionState } from "./payment-actions";
 
 type Copy = Dictionary["admin"]["payments"];
 
@@ -17,6 +17,20 @@ export function CheckPaymentsButton({ requestId, copy: t }: { requestId: string;
       <input type="hidden" name="requestId" value={requestId} />
       <button disabled={pending} className={`${btn.base} ${btn.secondary} ${btn.sm}`}>
         {pending ? t.checking : t.check}
+      </button>
+      {state.error && <span className="text-xs text-red-700">{state.error}</span>}
+    </form>
+  );
+}
+
+export function SendPaymentReminderButton({ requestId, copy: t }: { requestId: string; copy: Copy }) {
+  const [state, action, pending] = useActionState<PaymentActionState, FormData>(sendPaymentReminder, {});
+  useActionNotice(state, t.reminderSent);
+  return (
+    <form action={action} className="flex items-center gap-3">
+      <input type="hidden" name="requestId" value={requestId} />
+      <button disabled={pending} className={`${btn.base} ${btn.primary} ${btn.sm}`}>
+        {pending ? t.sendingReminder : t.sendReminder}
       </button>
       {state.error && <span className="text-xs text-red-700">{state.error}</span>}
     </form>

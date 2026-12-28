@@ -13,7 +13,7 @@ import type { RequestStatus } from "@/lib/quotes/constants";
 import { Card, PageBody, PageHeader, Skeleton } from "../../_components/ui";
 import { addonLabel, LOW_STOCK } from "./addon-rules";
 import { AvailabilityCard, StockCard, SuppliersCard, type AvailabilityRow, type StockRow, type SupplierRow } from "./addons-manager";
-import { BookingsCard } from "./bookings-card";
+import { BookingsTabs } from "./bookings-tabs";
 import { ProtectionCompaniesCard } from "./protection-manager";
 
 const { quoteRequests: q, protectionCompanies: pc } = schema;
@@ -118,24 +118,15 @@ async function Addons() {
         title="Add-ons"
         description={low > 0 ? `${low} of ${rows.length} add-ons are running low.` : "Bookings with add-ons or close protection, and the stock and suppliers behind them."}
       />
-      <BookingsCard
-        title="Close protection bookings"
-        description="Bookings that asked for close protection: the ones to come first, then the last 30 days."
-        empty="No bookings with close protection in the last 30 days or to come."
+      <BookingsTabs
         statusLabels={statusLabels}
-        rows={cpBookings.map((b) => ({
+        protection={cpBookings.map((b) => ({
           ...b,
           detail: approver ? (b.companyId ? (companyName.get(b.companyId) ?? "—") : "No company yet") : null,
           // A past booking without a company is history, not something to arrange
           missing: approver && !b.companyId && !b.past,
         }))}
-      />
-      <BookingsCard
-        title="Bookings with add-ons"
-        description="Bookings with in-car add-ons or the trailer: the ones to come first, then the last 30 days."
-        empty="No bookings with add-ons in the last 30 days or to come."
-        statusLabels={statusLabels}
-        rows={addonBookings.map((b) => ({ ...b, detail: addonsLine(b.extras), missing: false }))}
+        addons={addonBookings.map((b) => ({ ...b, detail: addonsLine(b.extras), missing: false }))}
       />
       {approver ? (
         <ProtectionCompaniesCard

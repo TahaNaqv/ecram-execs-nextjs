@@ -59,18 +59,15 @@ export default async function IntroducerDetailPage({ params }: { params: Promise
   };
   return (
     <PageBody>
+      <Link href="/admin/introducers" className={`${btn.base} ${btn.secondary} ${btn.md} mb-4`}>
+        <ArrowLeftIcon size={16} />
+        Back to introducers
+      </Link>
       <PageHeader
         title={person.legalName || person.name}
         description="Identity, payout details, referred companies, and the account setup link."
         actions={<Link href="/admin/introducers/invoices" className={`${btn.base} ${btn.secondary} ${btn.md}`}>Invoices</Link>}
       />
-      <Link
-        href="/admin/introducers"
-        className="mt-3 inline-flex items-center gap-2 text-sm font-medium text-neutral-600 no-underline hover:text-neutral-900"
-      >
-        <ArrowLeftIcon size={16} />
-        Back to Introducers
-      </Link>
       {secrets ? <SetupInviteButton id={person.id} email={person.email ?? ""} passwordSet={Boolean(person.passwordSetAt)} /> : null}
       {secrets && person.agreementPdfUrl ? (
         <p className="mt-3 text-sm"><a className="underline" href={`/api/admin/introducers/file?key=${encodeURIComponent(person.agreementPdfUrl)}`}>View signed agreement</a></p>

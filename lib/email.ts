@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import nodemailer, { type Transporter } from "nodemailer";
 import { db, schema } from "@/lib/db";
 import type { DriverApplication, QuoteRequest } from "@/lib/db/schema";
@@ -21,11 +21,12 @@ import { isCloseProtectionExtraLine } from "@/lib/pricing/close-protection";
 import { formatReceiptLineLabel, receiptLineItems } from "@/lib/pricing/receipt-lines";
 import { fillTemplate } from "@/lib/admin/template-tags";
 import { templateOverride, type TemplateKey } from "@/lib/admin/templates";
-import { mollieConfigured } from "@/lib/mollie/config";
+import { mollieConfig, mollieConfigured } from "@/lib/mollie/config";
+import { invoiceCents } from "@/lib/moneybird/invoice";
 import { getInvoiceUrl } from "@/lib/moneybird/config";
 import { receiptVerificationCode } from "@/lib/mollie/receipt";
 import { vatSplit } from "@/lib/payments/charges";
-import { leadNotice } from "@/lib/payments/schedule";
+import { balanceDueOn, leadNotice } from "@/lib/payments/schedule";
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -529,7 +530,7 @@ export async function notifyTeamPaid(q: QuoteRequest, cents: number, method: str
 }
 
 /** A short email to the customer about their booking's payment, with a link to the booking's page. */
-async function customerNote(q: QuoteRequest, kind: string, subjectKey: string, introKey: string, values: Record<string, string>) {
+async function customerNote(q: QuoteRequest, kind: string, subjectKey: string, introKey: string, values: Record<string, string>, extraHtml = "") {
   const link = customerLink(q);
   const missing = incompleteCustomerPayload(kind, {
     email: q.email,
@@ -558,6 +559,7 @@ async function customerNote(q: QuoteRequest, kind: string, subjectKey: string, i
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
       <p>${esc(intro)}</p>
+      ${extraHtml}
       <p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
@@ -567,21 +569,117 @@ async function customerNote(q: QuoteRequest, kind: string, subjectKey: string, i
 const longDate = (iso: string, locale: QuoteRequest["locale"]) =>
   new Intl.DateTimeFormat(locale === "nl" ? "nl-NL" : "en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${iso}T12:00:00Z`));
 
+type BalanceBreakdown = { totalCents: number; paidCents: number; remainingCents: number; dueOn: string | null };
+
+/** Total fare, what is already paid, and what is still due. Paid is the greater of Mollie receipts and the live Moneybird invoice. */
+async function bookingBalance(q: QuoteRequest): Promise<BalanceBreakdown> {
+  const totalCents = invoiceCents({ quotedAmount: q.quotedAmount, priceEstimate: q.priceEstimate ?? null }) ?? 0;
+  const mode = mollieConfig()?.mode ?? "live";
+  const rows = await db
+    .select({
+      amount: schema.payments.amountCents,
+      refunded: schema.payments.refundedCents,
+      chargedBack: schema.payments.chargedBackCents,
+    })
+    .from(schema.payments)
+    .where(and(eq(schema.payments.requestId, q.id), eq(schema.payments.mode, mode), eq(schema.payments.status, "paid")));
+  const molliePaid = Math.max(0, rows.reduce((sum, row) => sum + row.amount - row.refunded - row.chargedBack, 0));
+  const [invoice] = await db
+    .select({
+      cents: sql<number>`greatest(coalesce(${schema.moneybirdInvoices.totalCents}, 0) - coalesce(${schema.moneybirdInvoices.unpaidCents}, coalesce(${schema.moneybirdInvoices.totalCents}, 0)), 0)`.mapWith(Number),
+    })
+    .from(schema.moneybirdInvoices)
+    .where(and(eq(schema.moneybirdInvoices.requestId, q.id), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)))
+    .orderBy(desc(schema.moneybirdInvoices.createdAt))
+    .limit(1);
+  const paidCents = Math.max(molliePaid, invoice?.cents ?? 0);
+  return {
+    totalCents,
+    paidCents,
+    remainingCents: Math.max(0, totalCents - paidCents),
+    dueOn: balanceDueOn(q.paymentPlan, q.pickupAt),
+  };
+}
+
+function balanceTable(q: QuoteRequest, figures: BalanceBreakdown, labels: { total: string; deposit: string; remaining: string; due: string }) {
+  const due = figures.dueOn ? longDate(figures.dueOn, q.locale) : "";
+  const row = (label: string, value: string) =>
+    `<tr><td style="padding:2px 16px 2px 0;color:#71717a">${esc(label)}</td><td>${esc(value)}</td></tr>`;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 16px;font-family:Arial,sans-serif;font-size:14px">${[
+    row(labels.total, formatCurrency(figures.totalCents / 100)),
+    row(labels.deposit, formatCurrency(figures.paidCents / 100)),
+    row(labels.remaining, formatCurrency(figures.remainingCents / 100)),
+    due ? row(labels.due, due) : "",
+  ].join("")}</table>`;
+}
+
+async function balanceLabels(q: QuoteRequest) {
+  const { email: t } = await getDictionary(spokenLocale(q.locale));
+  return {
+    total: t.balanceTotalFare,
+    deposit: t.balanceDepositPaid,
+    remaining: t.balanceRemainingDue,
+    due: t.balanceRemainingDueDate,
+  };
+}
+
 /** Five days before the balance is charged: how much, to which card, on which day (a charge that is expected is not disputed). */
-export const emailBalanceNotice = (q: QuoteRequest, cents: number, dueOn: string, card: string | null) =>
-  customerNote(q, "balance notice", "balanceNoticeSubject", "balanceNoticeIntro", {
-    amount: formatCurrency(cents / 100),
-    date: longDate(dueOn, q.locale),
-    card: card ? ` (${card})` : "",
-  });
+export async function emailBalanceNotice(q: QuoteRequest, cents: number, dueOn: string, card: string | null) {
+  const figures = await bookingBalance(q);
+  const labels = await balanceLabels(q);
+  return customerNote(
+    q,
+    "balance notice",
+    "balanceNoticeSubject",
+    "balanceNoticeIntro",
+    {
+      amount: formatCurrency(cents / 100),
+      date: longDate(dueOn, q.locale),
+      card: card ? ` (${card})` : "",
+    },
+    balanceTable(q, { ...figures, remainingCents: cents, dueOn }, labels),
+  );
+}
 
 /** The balance could not be charged to the saved card: pay it on the booking's page. */
 export const emailBalanceFailed = (q: QuoteRequest, cents: number) =>
   customerNote(q, "balance failed", "balanceFailedSubject", "balanceFailedIntro", { amount: formatCurrency(cents / 100) });
 
 /** The saved card runs out before the balance date: the customer can pay the rest on the booking's page before then. */
-export const emailCardExpires = (q: QuoteRequest, dueOn: string) =>
-  customerNote(q, "card expires", "cardExpiresSubject", "cardExpiresIntro", { date: longDate(dueOn, q.locale) });
+export async function emailCardExpires(q: QuoteRequest, dueOn: string) {
+  const figures = await bookingBalance(q);
+  const labels = await balanceLabels(q);
+  return customerNote(
+    q,
+    "card expires",
+    "cardExpiresSubject",
+    "cardExpiresIntro",
+    {
+      date: longDate(dueOn, q.locale),
+      amount: formatCurrency(figures.remainingCents / 100),
+    },
+    balanceTable(q, { ...figures, dueOn }, labels),
+  );
+}
+
+/** Admin reminder: deposit paid, remaining balance, due date, and the booking page where the customer can pay. */
+export async function emailPaymentReminder(q: QuoteRequest) {
+  const figures = await bookingBalance(q);
+  if (figures.remainingCents <= 0) return false;
+  const labels = await balanceLabels(q);
+  const dueOn = figures.dueOn ?? (q.pickupAt ? q.pickupAt.slice(0, 10) : null);
+  return customerNote(
+    q,
+    "payment reminder",
+    "paymentReminderSubject",
+    "paymentReminderIntro",
+    {
+      amount: formatCurrency(figures.remainingCents / 100),
+      date: dueOn ? longDate(dueOn, q.locale) : "",
+    },
+    balanceTable(q, figures, labels),
+  );
+}
 
 /** The team could not take the booking: everything paid is refunded. */
 export const emailDeclined = (q: QuoteRequest, refundedCents: number) =>
@@ -691,6 +789,8 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number, payme
   const subject = fillTemplate(saved?.subject ?? t.paymentReceivedSubject, values);
   const intro = fillTemplate(saved?.body ?? t.paymentReceivedIntro, values);
   if (!subject.trim() || !intro.trim()) return abortIncompleteEmail("payment received", "template", { subject, intro, reference });
+  const figures = await bookingBalance(q);
+  const labels = await balanceLabels(q);
   const details = [
     pickup ? `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Pick-up</td><td>${esc(pickup)}</td></tr>` : "",
     vehicle ? `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Vehicle</td><td>${esc(vehicle)}</td></tr>` : "",
@@ -698,13 +798,15 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number, payme
     `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Amount</td><td>${esc(amount)}</td></tr>`,
     receiptCode ? `<tr><td style="padding:2px 16px 2px 0;color:#71717a">Receipt verification code</td><td><strong style="letter-spacing:2px">${esc(receiptCode)}</strong></td></tr>` : "",
   ].join("");
+  const remainingBlock = figures.remainingCents > 0 ? balanceTable(q, figures, labels) : "";
   const html = `
     <div style="font-family:Georgia,serif;font-size:15px;line-height:1.6;color:#0a0a0b;max-width:560px">
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: name.split(" ")[0] }))}</p>
       <p>${esc(intro)}</p>
       <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 16px;font-family:Arial,sans-serif;font-size:14px">${details}</table>
-      <p><a href="${esc(receipt)}">${esc(t.bookingOpenLink)}</a></p>
+      ${remainingBlock}
+      <p><a href="${esc(figures.remainingCents > 0 ? link! : receipt)}">${esc(t.bookingOpenLink)}</a></p>
       ${mollieReceiptUrl ? `<p><a href="${esc(mollieReceiptUrl)}">${esc(t.receiptOpenLink ?? "View payment receipt")}</a></p>` : ""}
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
