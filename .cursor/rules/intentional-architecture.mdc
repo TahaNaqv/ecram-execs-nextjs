@@ -1,0 +1,10 @@
+---
+description: Treat listed Ecram Execs product rules as intentional design, not bugs
+alwaysApply: true
+---
+
+# Intentional architecture
+
+Read and follow `docs/intentional-architecture.md` before reviewing, refactoring, or “fixing” introducer, corporate, billing, booking-status, or admin UI behavior.
+
+Do not flag the rules in that document as regressions, missing features, or bugs. When a request would reverse one of those rules, keep the documented behavior unless the user explicitly changes the rule.
