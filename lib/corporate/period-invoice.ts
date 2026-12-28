@@ -28,9 +28,24 @@ function companyCode(accountId: string, kvk?: string | null) {
   return accountId.replace(/-/g, "").slice(0, 8).toUpperCase();
 }
 
+/** YYYY-MM, or YYYY-MM-2 for a supplemental invoice raised after the month's invoice was paid. */
+export function isBillingPeriod(period: string) {
+  return /^\d{4}-(0[1-9]|1[0-2])(?:-[1-9]\d*)?$/.test(period);
+}
+
+export function billingMonth(period: string) {
+  return period.slice(0, 7);
+}
+
+function periodStamp(period: string) {
+  const month = billingMonth(period).replace("-", "");
+  const sequence = period.length > 7 ? period.slice(8) : "";
+  return sequence ? `${month}-${sequence}` : month;
+}
+
 /** Unique consolidated invoice reference per company, for example C-202612-12345678. */
 export function periodInvoiceReference(accountId: string, period: string, kvk?: string | null) {
-  return `C-${period.replace("-", "")}-${companyCode(accountId, kvk)}`;
+  return `C-${periodStamp(period)}-${companyCode(accountId, kvk)}`;
 }
 
 function savedHostedUrl(row: { url?: string | null; paymentUrl?: string | null; moneybirdId?: string | null } | null | undefined) {
@@ -122,17 +137,27 @@ async function sendManual(inv: MoneybirdSalesInvoice): Promise<MoneybirdSalesInv
 
 async function savePeriod(accountId: string, period: string, reference: string, inv: MoneybirdSalesInvoice, totalCents: number) {
   const url = realInvoiceUrl(inv);
+  const [existing] = await db
+    .select({
+      state: schema.corporatePeriodInvoices.state,
+      paidAt: schema.corporatePeriodInvoices.paidAt,
+      totalCents: schema.corporatePeriodInvoices.totalCents,
+    })
+    .from(schema.corporatePeriodInvoices)
+    .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)))
+    .limit(1);
+  const locked = Boolean(existing && (existing.state === "paid" || existing.paidAt));
   const patch = {
     reference,
     moneybirdId: String(inv.id),
     number: inv.invoice_id,
-    state: String(inv.state),
-    totalCents: centsFromMoney(inv.total_price_incl_tax) || totalCents,
+    state: locked ? "paid" : String(inv.state),
+    totalCents: locked ? (existing?.totalCents ?? totalCents) : centsFromMoney(inv.total_price_incl_tax) || totalCents,
     url,
     paymentUrl: url,
     lastError: null as string | null,
     sentAt: inv.sent_at ? new Date(inv.sent_at) : SENT.includes(String(inv.state)) ? new Date() : null,
-    paidAt: String(inv.state) === "paid" ? (inv.paid_at ? new Date(inv.paid_at) : new Date()) : null,
+    paidAt: locked ? (existing?.paidAt ?? new Date()) : String(inv.state) === "paid" ? (inv.paid_at ? new Date(inv.paid_at) : new Date()) : null,
     updatedAt: new Date(),
   };
   await db

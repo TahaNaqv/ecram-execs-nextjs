@@ -3066,6 +3066,8 @@
     "invoiceStatusPaid": "Betaald",
     "billingAddressHeading": "Factuuradres & contact",
     "saveBillingDetails": "Factuurgegevens opslaan",
+    "saveChanges": "Wijzigingen opslaan",
+    "notAvailable": "NA",
     "statusActive": "Actief",
     "statusInvited": "Uitgenodigd",
     "statusSuspended": "Geschorst",
@@ -3095,12 +3097,16 @@
       "country": "Landcode (bijv. NL)",
       "phone": "Telefoon",
       "phoneCountry": "Landcode",
+      "companyName": "Bedrijfsnaam",
+      "kvkNumber": "KvK-nummer",
+      "billingEmail": "Factuur-e-mail",
       "vatNumber": "Btw-nummer (optioneel)",
       "invoiceEmail": "Facturen sturen naar (optioneel)",
       "invoiceEmailNote": "Laat dit leeg om facturen te ontvangen op {email}.",
       "save": "Factuurgegevens opslaan",
       "saving": "Opslaan…",
       "saved": "Uw factuurgegevens zijn opgeslagen.",
+      "savedProfile": "Uw bedrijfsprofiel is opgeslagen.",
       "failed": "Uw factuurgegevens konden niet worden opgeslagen. Probeer het opnieuw.",
       "fixFields": "Controleer de gemarkeerde velden.",
       "missingNotice": "Wij hebben het factuuradres van uw bedrijf nodig om uw boekingen te factureren.",
@@ -3112,7 +3118,11 @@
         "country": "Vul een landcode van twee letters in, zoals NL.",
         "phone": "Vul een geldig telefoonnummer in, zonder de landcode.",
         "vatNumber": "Vul een geldig btw-nummer in, of laat het leeg.",
-        "invoiceEmail": "Vul een geldig e-mailadres in, of laat het leeg."
+        "invoiceEmail": "Vul een geldig e-mailadres in, of laat het leeg.",
+        "companyName": "Vul de bedrijfsnaam in.",
+        "kvkNumber": "Vul een KvK-nummer van 8 cijfers in, een buitenlands registratienummer, of laat het leeg.",
+        "billingEmail": "Vul een geldig factuur-e-mailadres in, of laat het leeg.",
+        "billingEmailTaken": "Dit factuur-e-mailadres is al in gebruik bij een ander zakelijk account."
       }
     }
   },

@@ -6,7 +6,7 @@ import { isLoopbackOrigin, mollieConfig, safeCheckoutUrl } from "@/lib/mollie/co
 import { recordPayment } from "@/lib/moneybird/payments";
 import { syncBookingPaymentStatus } from "@/lib/mollie/pay";
 import { consolidatedInvoiceFor } from "./portal-invoices";
-import { periodInvoiceReference } from "./period-invoice";
+import { billingMonth, isBillingPeriod, periodInvoiceReference } from "./period-invoice";
 import type { CorporatePaymentTerms } from "./portal-session";
 
 const OPEN = new Set(["open", "pending", "authorized"]);
@@ -14,7 +14,9 @@ const OPEN = new Set(["open", "pending", "authorized"]);
 export const CORPORATE_CONSOLIDATED_TYPE = "corporate_consolidated_invoice";
 
 async function invoiceNumberFor(accountId: string, period: string, stored?: string | null) {
-  const shared = `C-${period.replace("-", "")}`;
+  const month = billingMonth(period).replace("-", "");
+  const sequence = period.length > 7 ? period.slice(8) : "";
+  const shared = sequence ? `C-${month}-${sequence}` : `C-${month}`;
   if (stored?.trim().startsWith(`${shared}-`)) return stored.trim();
   const [contact] = await db
     .select({ kvkNumber: schema.corporateContacts.kvkNumber })
@@ -36,6 +38,7 @@ async function periodRow(accountId: string, period: string) {
 async function ensurePeriodRow(accountId: string, period: string, invoiceNumber: string, totalCents: number) {
   const existing = await periodRow(accountId, period);
   if (existing) {
+    if (existing.state === "paid" || existing.paidAt) return existing;
     if ((existing.totalCents ?? 0) !== totalCents || existing.number !== invoiceNumber) {
       await db
         .update(schema.corporatePeriodInvoices)
@@ -197,7 +200,7 @@ export async function refreshCorporatePaymentByMollieId(mollieId: string): Promi
   if (payment.metadata?.type !== CORPORATE_CONSOLIDATED_TYPE) return Boolean(row);
   const accountId = row?.corporateAccountId || payment.metadata.corporateAccountId;
   const period = row?.period || payment.metadata.period;
-  if (!accountId || !period || !/^\d{4}-\d{2}$/.test(period)) return false;
+  if (!accountId || !period || !isBillingPeriod(period)) return false;
   if (row && payment.metadata.corporateAccountId && payment.metadata.corporateAccountId !== row.corporateAccountId) return true;
   if (!row) {
     const invoice = await consolidatedInvoiceFor(accountId, null, period);
@@ -226,7 +229,7 @@ export async function startConsolidatedCheckout(
   origin: string,
   locale: "en" | "nl",
 ): Promise<{ url: string } | { receipt: true } | { error: string; status: number }> {
-  if (!/^\d{4}-\d{2}$/.test(period)) return { error: "Invoice not found", status: 404 };
+  if (!isBillingPeriod(period)) return { error: "Invoice not found", status: 404 };
   const invoice = await consolidatedInvoiceFor(accountId, paymentTermsDays, period);
   if (!invoice) return { error: "Invoice not found", status: 404 };
 

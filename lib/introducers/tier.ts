@@ -1,7 +1,7 @@
 /**
- * Commission for one referred company steps down on each anniversary of that company's first completed booking:
+ * Commission for one referred company steps down on each anniversary of that company's first completed or paid booking:
  * Year 1 2.5%, Year 2 2.0%, Year 3 1.5%, Year 4 1.0%, Year 5+ 0.5%.
- * Until the first ride completes, the company is Pending First Booking at the Year 1 rate.
+ * Until that first booking, the company is Pending First Booking at the Year 1 rate.
  */
 
 export const COMMISSION_SCHEDULE_BP = [250, 200, 150, 100, 50] as const;

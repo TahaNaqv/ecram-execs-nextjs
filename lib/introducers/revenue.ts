@@ -29,40 +29,76 @@ type PaidBooking = {
   paidAt: Date | null;
 };
 
-const paidInFull = sql`upper(coalesce(${schema.quoteRequests.paymentStatus}, '')) = 'PAID'`;
+const paidInFull = sql`(
+  upper(coalesce(${schema.quoteRequests.paymentStatus}, '')) = 'PAID'
+  or ${schema.quoteRequests.status} in ('paid', 'completed')
+)`;
 
-/** Refresh first-completed dates from live completed rides, then return the links. */
+function dayOf(value: unknown, fallback: Date) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return amsterdamToday(value);
+  if (typeof value === "string") {
+    const iso = /^(\d{4}-\d{2}-\d{2})/.exec(value.trim());
+    if (iso) return iso[1];
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) return amsterdamToday(parsed);
+  }
+  return amsterdamToday(fallback);
+}
+
+/** Referred companies are linked on corporate_contacts.introducerId and introducer_companies. Keep both in step. */
+async function ensureReferralLinks(introducerId?: string) {
+  const referred = await db
+    .select({
+      id: schema.corporateContacts.id,
+      introducerId: schema.corporateContacts.introducerId,
+      createdAt: schema.corporateContacts.createdAt,
+    })
+    .from(schema.corporateContacts)
+    .where(
+      and(
+        isNull(schema.corporateContacts.archivedAt),
+        sql`${schema.corporateContacts.introducerId} is not null`,
+        introducerId ? eq(schema.corporateContacts.introducerId, introducerId) : undefined,
+      ),
+    );
+  if (referred.length === 0) return;
+  const existing = await db
+    .select({ corporateAccountId: schema.introducerCompanies.corporateAccountId })
+    .from(schema.introducerCompanies)
+    .where(inArray(schema.introducerCompanies.corporateAccountId, referred.map((row) => row.id)));
+  const linked = new Set(existing.map((row) => row.corporateAccountId));
+  for (const row of referred) {
+    if (!row.introducerId || linked.has(row.id)) continue;
+    await db
+      .insert(schema.introducerCompanies)
+      .values({
+        introducerId: row.introducerId,
+        corporateAccountId: row.id,
+        dateOfIntroduction: amsterdamToday(row.createdAt),
+      })
+      .onConflictDoNothing();
+  }
+}
+
+/** Refresh each company's commission clock from its first completed or paid booking, then return the links. */
 export async function syncCompanyBookings(introducerId?: string) {
+  await ensureReferralLinks(introducerId);
   const links = await db
     .select()
     .from(schema.introducerCompanies)
     .where(introducerId ? eq(schema.introducerCompanies.introducerId, introducerId) : undefined);
   if (links.length === 0) return links;
   const accountIds = links.map((link) => link.corporateAccountId);
-  const completed = await db
-    .select({
-      corporateAccountId: schema.quoteRequests.corporateContactId,
-      pickupAt: schema.quoteRequests.pickupAt,
-      createdAt: schema.quoteRequests.createdAt,
-    })
-    .from(schema.quoteRequests)
-    .where(
-      and(
-        inArray(schema.quoteRequests.corporateContactId, accountIds),
-        eq(schema.quoteRequests.status, "completed"),
-        isNull(schema.quoteRequests.declinedAt),
-      ),
-    );
+  const settled = await paidBookings(accountIds);
   const first = new Map<string, string>();
-  for (const row of completed) {
-    if (!row.corporateAccountId) continue;
-    const day = typeof row.pickupAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(row.pickupAt) ? row.pickupAt.slice(0, 10) : amsterdamToday(row.createdAt);
+  for (const row of settled) {
     const prev = first.get(row.corporateAccountId);
-    if (!prev || day < prev) first.set(row.corporateAccountId, day);
+    if (!prev || row.day < prev) first.set(row.corporateAccountId, row.day);
   }
   for (const link of links) {
-    const day = first.get(link.corporateAccountId) ?? null;
-    if (day && day !== link.firstCompletedBookingDate && day >= link.dateOfIntroduction) {
+    const raw = first.get(link.corporateAccountId) ?? null;
+    const day = raw && raw < link.dateOfIntroduction ? link.dateOfIntroduction : raw;
+    if (day && day !== link.firstCompletedBookingDate) {
       await db
         .update(schema.introducerCompanies)
         .set({ firstCompletedBookingDate: day })
@@ -97,6 +133,7 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
 
   const rows = await db
     .select({
+      id: q.id,
       corporateAccountId: q.corporateContactId,
       status: q.status,
       quotedAmount: q.quotedAmount,
@@ -110,9 +147,23 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
     .from(q)
     .where(and(inArray(q.corporateContactId, accountIds), paidInFull, isNull(q.declinedAt), sql`${q.status} <> 'cancelled'`));
 
+  const paidRows = rows.length
+    ? await db
+        .select({ requestId: pay.requestId, paidAt: pay.paidAt })
+        .from(pay)
+        .where(and(inArray(pay.requestId, rows.map((row) => row.id)), eq(pay.status, "paid")))
+    : [];
+  const paidAtByRequest = new Map<string, Date>();
+  for (const paid of paidRows) {
+    if (!paid.requestId || !paid.paidAt) continue;
+    const prev = paidAtByRequest.get(paid.requestId);
+    if (!prev || paid.paidAt > prev) paidAtByRequest.set(paid.requestId, paid.paidAt);
+  }
+
   const out: PaidBooking[] = [];
   for (const row of rows) {
     if (!row.corporateAccountId) continue;
+    const paidAt = paidAtByRequest.get(row.id) ?? (row.paidOn ? new Date(row.paidOn) : null);
     const received = Math.max(row.molliePaid, row.moneybirdPaid);
     const grossCents = received > 0 ? received : Math.round(grossEuros(row) * 100);
     if (grossCents <= 0) continue;
@@ -120,14 +171,14 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
     const vat = vatOf(gross, row.priceEstimate);
     const netCents = Math.max(0, Math.round((gross - vat.low - vat.high) * 100));
     if (netCents <= 0) continue;
-    const paidDay = row.paidOn ? amsterdamToday(new Date(row.paidOn)) : null;
-    const pickupDay = typeof row.pickupAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(row.pickupAt) ? row.pickupAt.slice(0, 10) : amsterdamToday(row.createdAt);
+    const paidDay = paidAt && !Number.isNaN(paidAt.getTime()) ? dayOf(paidAt, row.createdAt) : null;
+    const pickupDay = dayOf(row.pickupAt, row.createdAt);
     out.push({
       corporateAccountId: row.corporateAccountId,
       day: paidDay ?? pickupDay,
       netCents,
-      completed: row.status === "completed",
-      paidAt: row.paidOn ? new Date(row.paidOn) : null,
+      completed: row.status === "completed" || row.status === "paid",
+      paidAt: paidAt && !Number.isNaN(paidAt.getTime()) ? paidAt : null,
     });
   }
   return out;

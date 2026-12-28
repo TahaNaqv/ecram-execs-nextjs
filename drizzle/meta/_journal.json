@@ -449,6 +449,13 @@
       "when": 1798455600000,
       "tag": "0063_corporate_email_live_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1798460000000,
+      "tag": "0064_corporate_period_supplement",
+      "breakpoints": true
     }
   ]
 }

@@ -89,3 +89,26 @@ export async function assertCorporateEmailAvailable(email: string, exclude?: Cor
   if (conflict) throw new CorporateEmailTakenError(conflict);
   return normalizeCorporateEmail(email);
 }
+
+export const CORPORATE_BILLING_EMAIL_TAKEN = "This billing email is already used by another corporate account.";
+
+/**
+ * Billing emails are unique among live corporate accounts.
+ * Introducer emails are a separate portal and are never consulted here.
+ */
+export async function corporateBillingEmailConflict(email: string, accountId: string): Promise<string | null> {
+  const needle = normalizeCorporateEmail(email);
+  if (!needle) return null;
+  const [row] = await db
+    .select({ id: schema.corporateContacts.id })
+    .from(schema.corporateContacts)
+    .where(
+      and(
+        isNull(schema.corporateContacts.archivedAt),
+        ne(schema.corporateContacts.id, accountId),
+        sql`(lower(coalesce(${schema.corporateContacts.billingEmail}, '')) = ${needle} or lower(coalesce(${schema.corporateContacts.invoiceEmail}, '')) = ${needle})`,
+      ),
+    )
+    .limit(1);
+  return row ? CORPORATE_BILLING_EMAIL_TAKEN : null;
+}

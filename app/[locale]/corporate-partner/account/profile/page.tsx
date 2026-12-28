@@ -31,17 +31,14 @@ async function Profile() {
     status === "active" ? p.statusActive : status === "invited" ? p.statusInvited : status === "suspended" ? p.statusSuspended : status;
   const managers = profile?.users.filter((user) => user.role === "company_admin") ?? [];
   const bookers = profile?.users.filter((user) => user.role === "authorised_booker") ?? [];
+  const na = p.notAvailable;
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <section className="border border-ink-225 bg-white p-5 lg:col-span-7 md:p-6">
         <h2 className="m-0 font-serif text-[28px] font-normal text-ink-950">{copy.companyDetailsHeading}</h2>
         <dl className="mt-5 mb-0 grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Fact label={copy.companyName} value={profile?.companyName || "—"} />
-          <Fact label={p.kvkNumber} value={profile?.kvkNumber || "—"} />
-          <Fact label={copy.vat} value={profile?.vatNumber || details?.vatNumber || "—"} />
-          <Fact label={copy.billingEmail} value={profile?.billingEmail || details?.invoiceEmail || "—"} />
-          <Fact label={copy.paymentTerms} value={terms === 0 ? p.paymentTermsImmediate : terms ? interpolate(p.paymentTermsShort, { days: terms }) : "—"} />
+          <Fact label={copy.paymentTerms} value={terms === 0 ? p.paymentTermsImmediate : terms ? interpolate(p.paymentTermsShort, { days: terms }) : na} />
         </dl>
         <div className="my-6 border-t border-ink-225" />
         <h3 className="m-0 font-serif text-[22px] font-normal text-ink-950">{p.billingAddressHeading}</h3>
@@ -52,8 +49,14 @@ async function Profile() {
           phone={contact.phone}
           loginEmail={contact.email}
           copy={t}
-          addressOnly
-          saveLabel={p.saveBillingDetails}
+          companyProfile
+          company={{
+            companyName: profile?.companyName ?? "",
+            kvkNumber: profile?.kvkNumber ?? "",
+            vatNumber: profile?.vatNumber || details?.vatNumber || "",
+            billingEmail: profile?.billingEmail || details?.invoiceEmail || "",
+          }}
+          saveLabel={p.saveChanges}
         />
       </section>
 

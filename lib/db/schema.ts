@@ -1129,7 +1129,7 @@ export const corporatePeriodInvoices = pgTable(
     uniqueIndex("corporate_period_invoices_account_period_key").on(t.corporateAccountId, t.period),
     uniqueIndex("corporate_period_invoices_moneybird_key").on(t.moneybirdId).where(sql`${t.moneybirdId} is not null`),
     uniqueIndex("corporate_period_invoices_mollie_key").on(t.molliePaymentId).where(sql`${t.molliePaymentId} is not null`),
-    check("corporate_period_invoices_period", sql`${t.period} ~ '^[0-9]{4}-[0-9]{2}$'`),
+    check("corporate_period_invoices_period", sql`${t.period} ~ '^[0-9]{4}-[0-9]{2}(-[1-9][0-9]*)?$'`),
   ],
 );
 

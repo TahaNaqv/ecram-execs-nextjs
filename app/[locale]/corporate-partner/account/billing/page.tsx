@@ -49,7 +49,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
   const terms = corporatePaymentTerms(profile?.paymentTermsDays ?? admin.paymentTermsDays);
   const open = invoices.filter((invoice) => invoice.status === "Open");
   const openTotal = open.reduce((sum, invoice) => sum + invoice.unpaidCents, 0);
-  const billingEmail = profile?.billingEmail || details?.invoiceEmail || "—";
+  const billingEmail = profile?.billingEmail || details?.invoiceEmail || p.notAvailable;
   const canExport = invoices.length > 0;
 
   return (
@@ -110,7 +110,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
                     <td className="py-3 pr-4">{invoice.period}</td>
                     <td className="py-3 pr-4">{invoice.invoiceNumber}</td>
                     <td className="py-3 pr-4">{invoice.invoiceDate}</td>
-                    <td className="py-3 pr-4">{invoice.dueDate}</td>
+                    <td className="py-3 pr-4">{invoice.dueDate || p.notAvailable}</td>
                     <td className="py-3 pr-4">{euros(invoice.status === "Open" ? invoice.unpaidCents : invoice.totalCents, locale)}</td>
                     <td className="py-3 pr-4">
                       <span className={`inline-flex rounded-full px-3 py-1 text-[11px] font-semibold tracking-[0.12em] uppercase ${invoice.status === "Paid" ? "bg-[#ffffff]/15 text-[#ffffff]" : "bg-[#d4bc7d] text-[#0A1638]"}`}>

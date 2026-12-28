@@ -29,6 +29,7 @@ const ALLOW_IDENTICAL = new Set([
   "admin.moneybird.states.open",
   "portal.invoiceStates.open",
   "portal.invoiceStatusOpen",
+  "portal.notAvailable",
   "portal.invoiceColStatus",
   "portal.openInvoicesValue",
   "portal.billing.postcode",

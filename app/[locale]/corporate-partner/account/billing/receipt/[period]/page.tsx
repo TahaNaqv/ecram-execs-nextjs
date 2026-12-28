@@ -5,7 +5,7 @@ import { consolidatedVat } from "@/lib/corporate/invoice-receipt";
 import { refreshConsolidatedPayment } from "@/lib/corporate/mollie-invoice";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
-import { consolidatedInvoiceFor } from "@/lib/corporate/portal-invoices";
+import { consolidatedInvoiceFor, isBillingPeriod } from "@/lib/corporate/portal-invoices";
 import { requireCompanyAdmin } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { getDict } from "@/lib/i18n/get-dictionary";
@@ -45,7 +45,7 @@ async function Receipt({
   const d = await getDict();
   const copy = d.corporatePartner;
   const p = d.portal;
-  if (!/^\d{4}-\d{2}$/.test(period)) notFound();
+  if (!isBillingPeriod(period)) notFound();
 
   let invoice: Awaited<ReturnType<typeof consolidatedInvoiceFor>> = null;
   let profile: Awaited<ReturnType<typeof companyBillingProfile>> = null;
@@ -87,7 +87,7 @@ async function Receipt({
         </div>
         <div className="text-[14px] text-slate-300">
           <p className="m-0">{p.invoiceColIssued}: {invoice.invoiceDate}</p>
-          <p className="mt-1 mb-0">{p.invoiceColDue}: {invoice.dueDate ?? "—"}</p>
+          <p className="mt-1 mb-0">{p.invoiceColDue}: {invoice.dueDate ?? p.notAvailable}</p>
           <p className="mt-1 mb-0">{p.invoiceColStatus}: {invoice.status === "Paid" ? p.invoiceStatusPaid : p.invoiceStatusOpen}</p>
           {invoice.status === "Paid" && paidAt ? <p className="mt-1 mb-0">{copy.invoicePaidAt}: {paidStamp(paidAt, locale)}</p> : null}
           {invoice.status !== "Paid" ? <p className="mt-1 mb-0">{copy.invoiceReceiptPending}</p> : null}
@@ -107,7 +107,7 @@ async function Receipt({
             {invoice.lines.map((line) => (
               <tr key={line.requestId} className="border-b border-[#ffffff]/10 text-[#ffffff]">
                 <td className="py-3 pr-4">{line.reference}</td>
-                <td className="py-3 pr-4">{line.pickupAt ?? "—"}</td>
+                <td className="py-3 pr-4">{line.pickupAt ?? p.notAvailable}</td>
                 <td className="py-3 pr-4">{line.route}</td>
                 <td className="py-3">{euros(line.amountCents, locale)}</td>
               </tr>

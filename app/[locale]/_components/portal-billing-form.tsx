@@ -11,7 +11,7 @@ import { Status } from "./corporate-ui";
 import { PhoneDialField, splitStoredPhone } from "./phone-dial-field";
 
 type Copy = Dictionary["portal"]["billing"];
-type Field = "street" | "postcode" | "city" | "country" | "vatNumber" | "invoiceEmail";
+type Field = "street" | "postcode" | "city" | "country" | "vatNumber" | "invoiceEmail" | "companyName" | "kvkNumber" | "billingEmail";
 
 const labelClass = "flex w-full box-border flex-col gap-2 text-[11px] tracking-[0.2em] text-ink-600 uppercase";
 const inputClass =
@@ -25,6 +25,8 @@ export function BillingForm({
   loginEmail,
   copy: t,
   addressOnly = false,
+  companyProfile = false,
+  company,
   saveLabel,
 }: {
   locale: Locale;
@@ -34,11 +36,21 @@ export function BillingForm({
   copy: Copy;
   /** Company profile keeps VAT and the invoice email read-only, and still posts them so a save does not clear them. */
   addressOnly?: boolean;
+  /** Main account manager edits the company record. Payment terms stay on the page as read-only text. */
+  companyProfile?: boolean;
+  company?: { companyName: string; kvkNumber: string; vatNumber: string; billingEmail: string };
   saveLabel?: string;
 }) {
   const [state, action, pending] = useActionState<BillingState, FormData>(savePartnerBilling, { status: "idle" });
   const err = state.status === "error" ? state.fieldErrors : {};
-  const value = (key: Field) => (state.status === "error" && key in state.values ? state.values[key] : initial[key]);
+  const value = (key: Field) => {
+    if (state.status === "error" && key in state.values) return state.values[key];
+    if (key === "companyName") return company?.companyName ?? "";
+    if (key === "kvkNumber") return company?.kvkNumber ?? "";
+    if (key === "billingEmail") return company?.billingEmail ?? initial.invoiceEmail;
+    if (key === "vatNumber") return companyProfile ? (company?.vatNumber ?? initial.vatNumber) : initial.vatNumber;
+    return initial[key as keyof BillingDetails] as string;
+  };
   const stored = splitStoredPhone(phone);
   const phoneCountry = state.status === "error" && state.values.phoneCountry ? state.values.phoneCountry : stored.country;
   const phoneNumber = state.status === "error" && "phone" in state.values ? state.values.phone : stored.number;
@@ -64,6 +76,14 @@ export function BillingForm({
 
   return (
     <form action={action} noValidate className="mx-auto flex w-full box-border flex-col gap-4 text-left">
+      {companyProfile ? (
+        <>
+          {input("companyName", t.companyName, { autoComplete: "organization", required: true, maxLength: 200 })}
+          {input("kvkNumber", t.kvkNumber, { maxLength: 24, autoComplete: "off" })}
+          {input("vatNumber", t.vatNumber, { maxLength: 30, placeholder: "NL123456789B01" })}
+          {input("billingEmail", t.billingEmail, { type: "email", autoComplete: "email", maxLength: 254, placeholder: loginEmail })}
+        </>
+      ) : null}
       {input("street", t.street, { autoComplete: "street-address", required: true, maxLength: 200 })}
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         {input("postcode", t.postcode, { autoComplete: "postal-code", required: true, maxLength: 20 })}
@@ -92,7 +112,9 @@ export function BillingForm({
           </span>
         )}
       </label>
-      {addressOnly ? (
+      {companyProfile ? (
+        <input type="hidden" name="invoiceEmail" value={value("billingEmail")} />
+      ) : addressOnly ? (
         <>
           <input type="hidden" name="vatNumber" value={initial.vatNumber} />
           <input type="hidden" name="invoiceEmail" value={initial.invoiceEmail} />

@@ -320,8 +320,8 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
               </Fact>
               {booking.returnAt && <Fact label={d.booking.summaryReturn}>{formatPickup(booking.returnAt, locale)}</Fact>}
               {booking.flightNumber && <Fact label={d.booking.flight}>{booking.flightNumber}</Fact>}
-              {booking.poReference ? <Fact label={p.poReference}>{booking.poReference}</Fact> : null}
-              <Fact label={d.booking.reviewDistance}>{routeLine}</Fact>
+              <Fact label={p.poReference}>{booking.poReference || p.notAvailable}</Fact>
+              <Fact label={d.booking.reviewDistance}>{routeLine || p.notAvailable}</Fact>
               {bespoke ? (
                 booking.itinerary && (
                   <div className="sm:col-span-2">
@@ -398,6 +398,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
                   <Pill >{formatPartnerAmount(booking.quotedAmount, locale)}</Pill>
                 </Fact>
               )}
+              {!booking.quotedAmount && !booking.priceEstimate && <Fact label={p.labelQuote}>{p.notAvailable}</Fact>}
               {!booking.quotedAmount && booking.priceEstimate && (
                 <Fact label={d.booking.priceEstimateLabel}>
                   <span className="flex flex-col items-start gap-2">

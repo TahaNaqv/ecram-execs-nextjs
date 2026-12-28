@@ -1,4 +1,5 @@
 import { receiptPath, refreshConsolidatedPayment } from "@/lib/corporate/mollie-invoice";
+import { isBillingPeriod } from "@/lib/corporate/period-invoice";
 import { corporateApiAccount } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { isLocale } from "@/lib/i18n/config";
@@ -20,7 +21,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ period: str
       return Response.redirect(login, 303);
     }
     if (gate.account.role !== "company_admin") return Response.redirect(new URL(localizedPath("/corporate-partner/account", locale), origin), 303);
-    if (/^\d{4}-\d{2}$/.test(period)) {
+    if (isBillingPeriod(period)) {
       await refreshConsolidatedPayment(gate.account.accountId, period);
     }
     return Response.redirect(receipt, 303);

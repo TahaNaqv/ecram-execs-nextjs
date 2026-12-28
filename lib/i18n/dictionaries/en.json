@@ -3061,6 +3061,8 @@
     "invoiceStatusPaid": "Paid",
     "billingAddressHeading": "Billing address & contact",
     "saveBillingDetails": "Save billing details",
+    "saveChanges": "Save changes",
+    "notAvailable": "NA",
     "statusActive": "Active",
     "statusInvited": "Invited",
     "statusSuspended": "Suspended",
@@ -3090,12 +3092,16 @@
       "country": "Country code (e.g. NL)",
       "phone": "Phone",
       "phoneCountry": "Country code",
+      "companyName": "Company name",
+      "kvkNumber": "KvK number",
+      "billingEmail": "Billing email",
       "vatNumber": "VAT number (optional)",
       "invoiceEmail": "Send invoices to (optional)",
       "invoiceEmailNote": "Leave it empty to receive invoices at {email}.",
       "save": "Save billing details",
       "saving": "Saving…",
       "saved": "Your billing details have been saved.",
+      "savedProfile": "Your company profile has been saved.",
       "failed": "We could not save your billing details. Please try again.",
       "fixFields": "Please check the highlighted fields.",
       "missingNotice": "We need your company's billing address to invoice your bookings.",
@@ -3107,7 +3113,11 @@
         "country": "Please enter a two-letter country code, such as NL.",
         "phone": "Please enter a valid phone number, without the country code.",
         "vatNumber": "Please enter a valid VAT number, or leave it empty.",
-        "invoiceEmail": "Please enter a valid email address, or leave it empty."
+        "invoiceEmail": "Please enter a valid email address, or leave it empty.",
+        "companyName": "Please enter the company name.",
+        "kvkNumber": "Enter an 8-digit KvK number, a foreign registration number, or leave it empty.",
+        "billingEmail": "Please enter a valid billing email, or leave it empty.",
+        "billingEmailTaken": "This billing email is already used by another corporate account."
       }
     }
   },
