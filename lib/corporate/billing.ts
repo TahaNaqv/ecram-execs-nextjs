@@ -64,6 +64,24 @@ export async function billingDetails(contactId: string): Promise<BillingDetails 
   };
 }
 
+/** Confirmed partner bookings whose Moneybird invoice is still waiting on a billing address. */
+export async function releaseInvoicesWaitingOnBilling(contactId: string) {
+  const waiting = await db
+    .select({ id: schema.moneybirdInvoices.requestId })
+    .from(schema.moneybirdInvoices)
+    .innerJoin(schema.quoteRequests, eq(schema.quoteRequests.id, schema.moneybirdInvoices.requestId))
+    .where(
+      and(
+        eq(schema.quoteRequests.corporateContactId, contactId),
+        inArray(schema.quoteRequests.status, ["confirmed", "paid", "completed"]),
+        eq(schema.moneybirdInvoices.kind, "invoice"),
+        isNull(schema.moneybirdInvoices.creditedAt),
+        like(schema.moneybirdInvoices.lastError, "billing_missing%"),
+      ),
+    );
+  syncAfterEach(waiting.flatMap((row) => (row.id ? [row.id] : [])));
+}
+
 /** Saves the details, then invoices the partner's confirmed bookings that were waiting on them. */
 export async function saveBilling(contactId: string, input: BillingInput): Promise<boolean> {
   const [saved] = await db
@@ -81,20 +99,7 @@ export async function saveBilling(contactId: string, input: BillingInput): Promi
     .where(eq(c.id, contactId))
     .returning({ id: c.id });
   if (!saved) return false;
-  const waiting = await db
-    .select({ id: schema.moneybirdInvoices.requestId })
-    .from(schema.moneybirdInvoices)
-    .innerJoin(schema.quoteRequests, eq(schema.quoteRequests.id, schema.moneybirdInvoices.requestId))
-    .where(
-      and(
-        eq(schema.quoteRequests.corporateContactId, contactId),
-        inArray(schema.quoteRequests.status, ["confirmed", "paid", "completed"]),
-        eq(schema.moneybirdInvoices.kind, "invoice"),
-        isNull(schema.moneybirdInvoices.creditedAt),
-        like(schema.moneybirdInvoices.lastError, "billing_missing%"),
-      ),
-    );
-  syncAfterEach(waiting.flatMap((row) => (row.id ? [row.id] : [])));
+  await releaseInvoicesWaitingOnBilling(contactId);
   return true;
 }
 

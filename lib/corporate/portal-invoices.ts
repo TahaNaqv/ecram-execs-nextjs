@@ -8,6 +8,7 @@ import { isMockMoneybirdId } from "@/lib/moneybird/live";
 import { fromInvoice, getInvoice } from "@/lib/moneybird/sync";
 import { amsterdamToday } from "@/lib/drivers/time";
 import { partnerOwns } from "./bookings";
+import { consolidatedVat } from "./invoice-receipt";
 import { billingMonth, isBillingPeriod, periodInvoiceReference } from "./period-invoice";
 import { corporatePaymentTerms, requireCompanyAdmin, type CorporatePaymentTerms } from "./portal-session";
 
@@ -296,7 +297,15 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
       unpaidCents: status === "Paid" ? 0 : unpaidCents,
       paymentUrl: null,
       receiptUrl: null,
-      paidAt: stored?.paidAt ? stored.paidAt.toISOString() : null,
+      paidAt: stored?.paidAt
+        ? stored.paidAt.toISOString()
+        : status === "Paid"
+          ? lines
+              .map((line) => settledAt.get(line.requestId))
+              .filter((value): value is Date => value instanceof Date)
+              .sort((a, b) => b.getTime() - a.getTime())[0]
+              ?.toISOString() ?? null
+          : null,
       lines,
     } satisfies ConsolidatedInvoice;
   };
@@ -443,24 +452,90 @@ export async function unpaidCreditLinesInPeriod(contactId: string, period: strin
   return lines;
 }
 
-export function invoiceCsv(invoices: ConsolidatedInvoice[]) {
-  const rows = [["Period", "Invoice date", "Due date", "Status", "Reference", "Pickup", "Route", "Amount EUR", "Unpaid EUR"]];
+function csvCell(value: string) {
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
+/** Leading tab keeps Excel from turning dates and 2-decimal amounts into ######## or 532.5. */
+function csvText(value: string) {
+  return `\t${value}`;
+}
+
+function csvDay(value: string | null | undefined) {
+  if (!value) return "NA";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return csvText(value);
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "NA";
+  return csvText(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Amsterdam", year: "numeric", month: "2-digit", day: "2-digit" }).format(date));
+}
+
+function csvMoney(cents: number) {
+  return csvText((Math.round(cents) / 100).toFixed(2));
+}
+
+/** One row per consolidated invoice, including supplement periods and every booking on that invoice. */
+export async function invoiceCsv(accountId: string, invoices: ConsolidatedInvoice[]) {
+  const [contact] = await db
+    .select({
+      companyName: schema.corporateContacts.companyName,
+      kvkNumber: schema.corporateContacts.kvkNumber,
+      vatNumber: schema.corporateContacts.vatNumber,
+    })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, accountId))
+    .limit(1);
+  const company = {
+    companyName: contact?.companyName?.trim() || "NA",
+    kvkNumber: contact?.kvkNumber?.trim() || "NA",
+    vatNumber: contact?.vatNumber?.trim() || "NA",
+  };
+  const ids = invoices.flatMap((invoice) => invoice.lines.map((line) => line.requestId));
+  const bookings = ids.length
+    ? await db
+        .select({ id: schema.quoteRequests.id, poReference: schema.quoteRequests.poReference })
+        .from(schema.quoteRequests)
+        .where(inArray(schema.quoteRequests.id, ids))
+    : [];
+  const poById = new Map(bookings.map((row) => [row.id, row.poReference?.trim() || ""]));
+  const header = [
+    "Company Name",
+    "KvK Number",
+    "VAT / BTW",
+    "Period",
+    "Invoice Number",
+    "Issue Date",
+    "Due Date",
+    "Paid Date",
+    "Status",
+    "Booking References",
+    "PO / Cost Centre",
+    "Net Amount Excl. VAT (EUR)",
+    "VAT Amount (EUR)",
+    "Total Incl. VAT (EUR)",
+  ];
+  const rows = [header];
   for (const invoice of invoices) {
-    for (const line of invoice.lines) {
-      rows.push([
-        invoice.period,
-        invoice.invoiceDate,
-        invoice.dueDate ?? "",
-        invoice.status,
-        line.reference,
-        line.pickupAt ?? "",
-        line.route,
-        (line.amountCents / 100).toFixed(2),
-        (line.unpaidCents / 100).toFixed(2),
-      ]);
-    }
+    const vat = await consolidatedVat(invoice);
+    const references = invoice.lines.map((line) => line.reference).filter(Boolean);
+    const pos = [...new Set(invoice.lines.map((line) => poById.get(line.requestId) || "").filter(Boolean))];
+    rows.push([
+      company.companyName,
+      company.kvkNumber,
+      company.vatNumber,
+      invoice.period,
+      invoice.invoiceNumber,
+      csvDay(invoice.invoiceDate),
+      csvDay(invoice.dueDate),
+      invoice.status === "Paid" ? csvDay(invoice.paidAt) : "NA",
+      invoice.status === "Paid" ? "PAID" : "OPEN",
+      references.join("; ") || "NA",
+      pos.join("; ") || "NA",
+      csvMoney(vat.exclCents),
+      csvMoney(vat.vatLowCents + vat.vatHighCents),
+      csvMoney(invoice.totalCents),
+    ]);
   }
-  return rows.map((row) => row.map((cell) => (/[",\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell)).join(",")).join("\n");
+  return `\uFEFF${rows.map((row) => row.map((cell) => csvCell(cell ?? "")).join(",")).join("\r\n")}\r\n`;
 }
 
 export function invoiceHtml(

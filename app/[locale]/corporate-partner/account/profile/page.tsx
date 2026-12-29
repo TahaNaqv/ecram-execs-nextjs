@@ -7,7 +7,6 @@ import { getDict } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
 import { CompanyDetailsCard } from "../../../_components/company-details-card";
-import { BillingForm } from "../../../_components/portal-billing-form";
 import { PortalPage } from "../../../_components/portal-shell";
 
 /** Company profile for the company admin. Authorised bookers receive 403. */
@@ -32,6 +31,8 @@ async function Profile() {
           locale={locale}
           canEdit
           heading={copy.companyDetailsHeading}
+          billingHeading={p.billingAddressHeading}
+          billingIntro={!details?.complete ? t.introMissing : t.intro}
           na={na}
           paymentTerms={terms === 0 ? p.paymentTermsImmediate : terms ? interpolate(p.paymentTermsShort, { days: terms }) : na}
           initial={{
@@ -40,29 +41,23 @@ async function Profile() {
             vatNumber: profile?.vatNumber || details?.vatNumber || "",
             billingEmail: profile?.billingEmail || details?.invoiceEmail || "",
           }}
+          billing={details ?? { street: "", postcode: "", city: "", country: "NL", vatNumber: "", invoiceEmail: "", complete: false }}
+          phone={contact.phone}
           labels={{
             companyName: copy.companyName,
             kvkNumber: p.kvkNumber,
             vat: copy.vat,
             billingEmail: copy.billingEmail,
             paymentTerms: copy.paymentTerms,
+            street: t.street,
+            postcode: t.postcode,
+            city: t.city,
+            phone: t.phone,
             edit: p.profileEdit,
             save: p.profileSave,
             cancel: p.profileCancel,
           }}
           copy={t}
-        />
-        <div className="my-6 border-t border-ink-225" />
-        <h3 className="m-0 font-serif text-[22px] font-normal text-ink-950">{p.billingAddressHeading}</h3>
-        {!details?.complete ? <p className="mt-2 mb-4 text-[14px] text-ink-700">{t.introMissing}</p> : <p className="mt-2 mb-4 text-[14px] text-ink-700">{t.intro}</p>}
-        <BillingForm
-          locale={locale}
-          initial={details ?? { street: "", postcode: "", city: "", country: "NL", vatNumber: "", invoiceEmail: "", complete: false }}
-          phone={contact.phone}
-          loginEmail={contact.email}
-          copy={t}
-          addressOnly
-          saveLabel={p.saveBillingDetails}
         />
       </section>
 

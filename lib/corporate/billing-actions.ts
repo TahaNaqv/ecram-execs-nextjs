@@ -6,7 +6,7 @@ import { db, schema } from "@/lib/db";
 import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
 import { phoneLengthOk } from "@/lib/phone";
 import { billingEmailSchema, corporateVatSchema, dutchKvkSchema } from "@/lib/validation/partner-fields";
-import { billingFromForm, billingSchema, saveBilling, type BillingField } from "./billing";
+import { billingFromForm, billingSchema, releaseInvoicesWaitingOnBilling, type BillingField } from "./billing";
 import { corporatePortalAccount, corporatePortalSessionRejected } from "./portal-session";
 
 export type ProfileField = BillingField | "phone" | "companyName" | "kvkNumber" | "billingEmail";
@@ -132,21 +132,31 @@ export async function savePartnerBilling(_prev: BillingState, formData: FormData
   if (!parsed.success || Object.keys(fieldErrors).length > 0 || (companyProfile && !companyPatch)) {
     return { status: "error", message: t.fixFields, fieldErrors, values };
   }
-  const ok = await saveBilling(contact.id, {
-    ...parsed.data,
-    vatNumber: companyPatch ? companyPatch.vatNumber : parsed.data.vatNumber,
-    invoiceEmail: companyPatch ? companyPatch.billingEmail : parsed.data.invoiceEmail,
-  })
-    .then(async (saved) => {
-      if (!saved) return false;
-      await db
+  const vatNumber = companyPatch ? companyPatch.vatNumber : parsed.data.vatNumber;
+  const invoiceEmail = companyPatch ? companyPatch.billingEmail : parsed.data.invoiceEmail;
+  const ok = await db
+    .transaction(async (tx) => {
+      const [saved] = await tx
         .update(schema.corporateContacts)
         .set({
+          billingStreet: parsed.data.street,
+          billingPostcode: parsed.data.postcode.toUpperCase(),
+          billingCity: parsed.data.city,
+          billingCountry: parsed.data.country,
+          vatNumber,
+          invoiceEmail,
+          billingEmail: invoiceEmail,
           phone: `+${phoneCountry} ${phone.replace(/\D/g, "")}`,
           ...(companyPatch ?? {}),
           updatedAt: new Date(),
         })
-        .where(eq(schema.corporateContacts.id, contact.id));
+        .where(eq(schema.corporateContacts.id, contact.id))
+        .returning({ id: schema.corporateContacts.id });
+      return Boolean(saved);
+    })
+    .then(async (saved) => {
+      if (!saved) return false;
+      await releaseInvoicesWaitingOnBilling(contact.id);
       return true;
     })
     .catch((err) => {

@@ -22,7 +22,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ period: st
     const invoice = await consolidatedInvoiceFor(gate.account.accountId, gate.account.paymentTermsDays, period);
     if (!invoice) return json(404, "Invoice not found");
 
-    const pdf = await renderConsolidatedInvoicePdf(gate.account.companyName || "Corporate account", invoice);
+    const pdf = await renderConsolidatedInvoicePdf(gate.account.accountId, gate.account.paymentTermsDays, invoice);
     const filename = `ecram-invoice-${invoice.period}.pdf`;
     return new Response(Buffer.from(pdf), {
       headers: {

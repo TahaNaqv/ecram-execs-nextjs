@@ -1,109 +1,481 @@
 import "server-only";
-import { htmlToPdf } from "@/lib/introducers/invoice-pdf";
+import { and, eq, inArray } from "drizzle-orm";
+import { db, schema } from "@/lib/db";
+import { invoiceLines, lineGrossCents, type InvoiceLabels } from "@/lib/moneybird/invoice";
+import type { Price } from "@/lib/pricing/rates";
 import { consolidatedVat } from "./invoice-receipt";
-import { invoiceHtml, type ConsolidatedInvoice } from "./portal-invoices";
+import { eurosNl, PdfDoc, wrapPdfText } from "./pdf-doc";
+import type { ConsolidatedInvoice } from "./portal-invoices";
 
-const PAGE_WIDTH = 595;
-const PAGE_HEIGHT = 842;
+type CorporatePaymentTerms = 0 | 3 | 7;
 
-function pdfSafe(value: string) {
-  return value
-    .replace(/€/g, "EUR ")
-    .replace(/[→–—]/g, "-")
-    .replace(/[^\x20-\x7E]/g, "?")
-    .replace(/\\/g, "\\\\")
-    .replace(/\(/g, "\\(")
-    .replace(/\)/g, "\\)");
+function corporatePaymentTerms(value: unknown): CorporatePaymentTerms | null {
+  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return 0;
+  const days = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return days === 0 || days === 3 || days === 7 ? days : null;
 }
 
-function wrap(text: string, width: number) {
-  const words = text.split(/\s+/).filter(Boolean);
-  const lines: string[] = [];
-  let current = "";
-  for (const word of words) {
-    const next = current ? `${current} ${word}` : word;
-    if (next.length > width && current) {
-      lines.push(current);
-      current = word;
-    } else {
-      current = next;
+const NAVY = "0.039 0.086 0.220";
+const INK = "0.063 0.133 0.310";
+const MUTED = "0.35 0.40 0.52";
+const WHITE = "1 1 1";
+const RULE = "0.78 0.81 0.88";
+const ROW = "0.96 0.97 0.99";
+
+const LABELS: InvoiceLabels = {
+  services: {
+    airport_transfer: "Airport Transfer",
+    business_travel: "Business Travel",
+    hourly: "Hourly / As Directed",
+    private_occasion: "Private Occasion",
+    bespoke: "Bespoke Programme",
+  },
+  addOns: {
+    trailer: "Luggage Trailer",
+    champagne: "Champagne",
+    chocolates: "Chocolates",
+    flowers: "Flowers",
+    newspapers: "Newspapers",
+    chocolatesClassic: "Classic Selection",
+    chocolatesDairyFree: "Dietary-Safe Selection",
+    closeProtectionPrefix: "Private Security",
+    cp_8h_1officer: "One Close Protection Officer (8 Hours)",
+    cp_12h_1officer: "One Close Protection Officer (12 Hours)",
+    cp_24h_2officers: "Close Protection Officer (24 Hour Coverage)",
+    cp_advance_risk: "Two Close Protection Officers (8 Hours)",
+    cp_risk_assessment_addon: "Security Advance Planning & Risk Assessment",
+  },
+};
+
+export type InvoiceParty = {
+  companyName: string;
+  kvkNumber: string;
+  vatNumber: string;
+  billingEmail: string;
+  address: string;
+  paymentTermsDays: CorporatePaymentTerms | null;
+};
+
+export type InvoiceItem = {
+  when: string;
+  reference: string;
+  passengerPo: string;
+  description: string;
+  vatPct: 9 | 21;
+  netCents: number;
+  totalCents: number;
+};
+
+export type StatementRow = {
+  period: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  dueDate: string;
+  bookings: number;
+  netCents: number;
+  vatCents: number;
+  totalCents: number;
+  status: "Open" | "Paid";
+};
+
+function termsLabel(days: CorporatePaymentTerms | null) {
+  if (days === 3 || days === 7) return `${days} days`;
+  if (days === 0) return "Immediate";
+  return "NA";
+}
+
+function termsFromDates(issueDate: string, dueDate: string | null): CorporatePaymentTerms | null {
+  if (!dueDate) return null;
+  const days = Math.round((Date.parse(`${dueDate}T00:00:00Z`) - Date.parse(`${issueDate}T00:00:00Z`)) / 86_400_000);
+  return days === 0 || days === 3 || days === 7 ? days : null;
+}
+
+function day(value: string | null | undefined) {
+  if (!value) return "NA";
+  return value.slice(0, 10);
+}
+
+function routeOf(booking: {
+  collection: string | null;
+  destination: string | null;
+  destinations: string[] | null;
+  durationHours: number | null;
+}) {
+  const places = [booking.collection, ...(booking.destinations ?? [])]
+    .map((part) => part?.trim())
+    .filter((part): part is string => Boolean(part));
+  const dropoff = booking.destination?.trim();
+  if (dropoff && dropoff !== places[places.length - 1]) places.push(dropoff);
+  if (places.length >= 2) return `${places[0]} -> ${places.slice(1).join(" -> ")}`;
+  if (places.length === 1) return places[0];
+  if (booking.durationHours) return `${booking.durationHours} hours, as directed`;
+  return "Chauffeur service";
+}
+
+function whenOf(pickupAt: string | null) {
+  if (!pickupAt) return "NA";
+  return pickupAt.slice(0, 16).replace("T", " ");
+}
+
+export async function invoiceParty(accountId: string, paymentTermsDays: CorporatePaymentTerms | null): Promise<InvoiceParty> {
+  const [row] = await db
+    .select({
+      companyName: schema.corporateContacts.companyName,
+      kvkNumber: schema.corporateContacts.kvkNumber,
+      vatNumber: schema.corporateContacts.vatNumber,
+      billingEmail: schema.corporateContacts.billingEmail,
+      invoiceEmail: schema.corporateContacts.invoiceEmail,
+      email: schema.corporateContacts.email,
+      street: schema.corporateContacts.billingStreet,
+      postcode: schema.corporateContacts.billingPostcode,
+      city: schema.corporateContacts.billingCity,
+      country: schema.corporateContacts.billingCountry,
+      paymentTermsDays: schema.corporateContacts.paymentTermsDays,
+    })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, accountId))
+    .limit(1);
+  const address = [row?.street, [row?.postcode, row?.city].filter(Boolean).join(" "), row?.country || "NL"].filter(Boolean).join(", ");
+  return {
+    companyName: row?.companyName?.trim() || "Corporate account",
+    kvkNumber: row?.kvkNumber?.trim() || "NA",
+    vatNumber: row?.vatNumber?.trim() || "NA",
+    billingEmail: row?.billingEmail?.trim() || row?.invoiceEmail?.trim() || row?.email || "NA",
+    address: address || "NA",
+    paymentTermsDays: corporatePaymentTerms(paymentTermsDays) ?? corporatePaymentTerms(row?.paymentTermsDays),
+  };
+}
+
+export async function invoiceItems(invoice: ConsolidatedInvoice): Promise<InvoiceItem[]> {
+  const ids = invoice.lines.map((line) => line.requestId);
+  if (ids.length === 0) return [];
+  const bookings = await db
+    .select({
+      id: schema.quoteRequests.id,
+      reference: schema.quoteRequests.reference,
+      pickupAt: schema.quoteRequests.pickupAt,
+      collection: schema.quoteRequests.collection,
+      destination: schema.quoteRequests.destination,
+      destinations: schema.quoteRequests.destinations,
+      durationHours: schema.quoteRequests.durationHours,
+      passengerName: schema.quoteRequests.passengerName,
+      name: schema.quoteRequests.name,
+      poReference: schema.quoteRequests.poReference,
+      service: schema.quoteRequests.service,
+      vehicle: schema.quoteRequests.vehicle,
+      vehicles: schema.quoteRequests.vehicles,
+      locale: schema.quoteRequests.locale,
+      quotedAmount: schema.quoteRequests.quotedAmount,
+      priceEstimate: schema.quoteRequests.priceEstimate,
+      returnAt: schema.quoteRequests.returnAt,
+      passengers: schema.quoteRequests.passengers,
+    })
+    .from(schema.quoteRequests)
+    .where(inArray(schema.quoteRequests.id, ids));
+  const charges = await db
+    .select({
+      requestId: schema.bookingCharges.requestId,
+      description: schema.bookingCharges.description,
+      amountCents: schema.bookingCharges.amountCents,
+      vatBasisPoints: schema.bookingCharges.vatBasisPoints,
+      billing: schema.bookingCharges.billing,
+      status: schema.bookingCharges.status,
+    })
+    .from(schema.bookingCharges)
+    .where(and(inArray(schema.bookingCharges.requestId, ids), eq(schema.bookingCharges.status, "active")));
+  const byId = new Map(bookings.map((row) => [row.id, row]));
+  const chargesById = new Map<string, { description: string; cents: number; vatBasisPoints: number }[]>();
+  for (const charge of charges) {
+    if (charge.billing === "separate") continue;
+    const list = chargesById.get(charge.requestId) ?? [];
+    list.push({ description: charge.description, cents: charge.amountCents, vatBasisPoints: charge.vatBasisPoints });
+    chargesById.set(charge.requestId, list);
+  }
+
+  const items: InvoiceItem[] = [];
+  for (const line of invoice.lines) {
+    const booking = byId.get(line.requestId);
+    const route = booking ? routeOf(booking) : line.route.replaceAll("→", "->");
+    const passenger = booking?.passengerName?.trim() || booking?.name?.trim() || "NA";
+    const po = booking?.poReference?.trim();
+    const passengerPo = po ? `${passenger} / ${po}` : passenger;
+    const priced = invoiceLines(
+      {
+        reference: line.reference,
+        service: booking?.service ?? "business_travel",
+        collection: booking?.collection ?? null,
+        destination: booking?.destination ?? null,
+        durationHours: booking?.durationHours ?? null,
+        pickupAt: booking?.pickupAt ?? line.pickupAt,
+        returnAt: booking?.returnAt ?? null,
+        passengers: booking?.passengers ?? null,
+        vehicle: booking?.vehicle ?? null,
+        vehicles: booking?.vehicles ?? null,
+        locale: booking?.locale === "nl" ? "nl" : "en",
+        quotedAmount: booking?.quotedAmount ?? null,
+        priceEstimate: (booking?.priceEstimate as Price | null) ?? null,
+        charges: chargesById.get(line.requestId),
+      },
+      LABELS,
+      line.amountCents,
+    );
+    for (const pricedLine of priced) {
+      const totalCents = lineGrossCents(pricedLine.cents, pricedLine.rate);
+      const kind =
+        pricedLine.ledger === "rides" && !/kilomet/i.test(pricedLine.description)
+          ? "Chauffeur Service"
+          : pricedLine.description.replace(new RegExp(`^${line.reference}\\s*[·|]\\s*`), "");
+      items.push({
+        when: whenOf(booking?.pickupAt ?? line.pickupAt),
+        reference: line.reference,
+        passengerPo,
+        description: `${kind}: ${route}`,
+        vatPct: pricedLine.rate === "low" ? 9 : 21,
+        netCents: pricedLine.cents,
+        totalCents,
+      });
     }
   }
-  if (current) lines.push(current);
-  return lines.length ? lines : [""];
+  return items;
 }
 
-/** A one-file PDF that does not need Chrome, used when the HTML renderer is unavailable. */
-export function textInvoicePdf(company: string, invoice: ConsolidatedInvoice): Uint8Array {
-  const rows = [
-    "ECRAM EXECS",
-    `Monthly Consolidated Invoice ${invoice.period}`,
-    company,
-    `Invoice ${invoice.invoiceNumber}`,
-    `Invoice date ${invoice.invoiceDate}  Due ${invoice.dueDate ?? "-"}  ${invoice.status}${invoice.paidAt ? `  Paid ${invoice.paidAt}` : ""}`,
-    "",
-    "Reference    Pickup                 Route                                      Amount",
-    ...invoice.lines.flatMap((line) =>
-      wrap(`${line.reference}  ${line.pickupAt ?? ""}  ${line.route}  EUR ${(line.amountCents / 100).toFixed(2)}`, 92),
-    ),
-    "",
-    `Total EUR ${(invoice.totalCents / 100).toFixed(2)}`,
-  ];
-
-  const pages: string[][] = [];
-  let page: string[] = [];
-  for (const row of rows) {
-    if (page.length >= 48) {
-      pages.push(page);
-      page = [];
-    }
-    page.push(row);
-  }
-  if (page.length) pages.push(page);
-
-  const objects: string[] = [];
-  const pageIds: number[] = [];
-  const fontId = 3 + pages.length * 2;
-  objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
-  pages.forEach((lines, index) => {
-    const pageId = 3 + index * 2;
-    const contentId = pageId + 1;
-    pageIds.push(pageId);
-    const stream = [
-      "BT",
-      "/F1 11 Tf",
-      "50 790 Td",
-      "14 TL",
-      ...lines.map((line, lineIndex) => `${lineIndex === 0 ? "" : "T* " }(${pdfSafe(line)}) Tj`),
-      "ET",
-    ].join("\n");
-    objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}] /Contents ${contentId} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`;
-    objects[contentId] = `<< /Length ${Buffer.byteLength(stream, "latin1")} >>\nstream\n${stream}\nendstream`;
-  });
-  objects[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
-  objects[fontId] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
-
-  let body = "%PDF-1.4\n";
-  const offsets = [0];
-  for (let id = 1; id <= fontId; id++) {
-    offsets[id] = Buffer.byteLength(body, "latin1");
-    body += `${id} 0 obj\n${objects[id]}\nendobj\n`;
-  }
-  const xref = Buffer.byteLength(body, "latin1");
-  body += `xref\n0 ${fontId + 1}\n0000000000 65535 f \n`;
-  for (let id = 1; id <= fontId; id++) body += `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
-  body += `trailer\n<< /Size ${fontId + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new Uint8Array(Buffer.from(body, "latin1"));
-}
-
-/** Prefer the HTML renderer; fall back to a plain PDF so the download still opens. */
-export async function renderConsolidatedInvoicePdf(company: string, invoice: ConsolidatedInvoice): Promise<Uint8Array> {
-  try {
+export async function statementRows(invoices: ConsolidatedInvoice[]): Promise<StatementRow[]> {
+  const rows: StatementRow[] = [];
+  for (const invoice of invoices) {
     const vat = await consolidatedVat(invoice);
-    const pdf = await htmlToPdf(invoiceHtml(company, invoice, vat));
-    if (pdf.byteLength > 4 && pdf[0] === 0x25 && pdf[1] === 0x50 && pdf[2] === 0x44 && pdf[3] === 0x46) return pdf;
-  } catch (err) {
-    console.error("[corporate] invoice HTML renderer failed", err);
+    rows.push({
+      period: invoice.period,
+      invoiceNumber: invoice.invoiceNumber,
+      invoiceDate: invoice.invoiceDate,
+      dueDate: invoice.dueDate ?? "NA",
+      bookings: invoice.lines.length,
+      netCents: vat.exclCents,
+      vatCents: vat.vatLowCents + vat.vatHighCents,
+      totalCents: invoice.totalCents,
+      status: invoice.status,
+    });
   }
-  return textInvoicePdf(company, invoice);
+  return rows;
+}
+
+function header(doc: PdfDoc, title: string, subtitle: string) {
+  doc.fill(NAVY, 0, 742, 595, 100);
+  doc.text("F1", 10, 40, 808, "0.82 0.86 0.95", "ECRAM EXECS");
+  doc.text("F2", 16, 40, 782, WHITE, title);
+  doc.text("F1", 10, 40, 762, "0.82 0.86 0.95", subtitle);
+  doc.y = 720;
+}
+
+function footer(doc: PdfDoc, note: string) {
+  doc.ensure(36);
+  doc.y -= 8;
+  doc.line(RULE, 36, doc.y, 559, doc.y);
+  doc.y -= 16;
+  doc.paragraph("F1", 8, 36, MUTED, note, 523, 11);
+  doc.text("F1", 8, 36, 28, MUTED, "Ecram Execs Chauffeur Services  |  Amsterdam, Netherlands");
+}
+
+/** Statement of every consolidated invoice for the signed-in company. */
+export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow[]) {
+  const doc = new PdfDoc();
+  header(doc, "CONSOLIDATED INVOICES STATEMENT", party.companyName);
+  const meta = [
+    `Company: ${party.companyName}`,
+    `KvK: ${party.kvkNumber}    VAT / BTW: ${party.vatNumber}`,
+    `Billing address: ${party.address}`,
+    `Payment terms: ${termsLabel(party.paymentTermsDays ?? (rows[0] ? termsFromDates(rows[0].invoiceDate, rows[0].dueDate === "NA" ? null : rows[0].dueDate) : null))}`,
+  ];
+  for (const line of meta) {
+    doc.paragraph("F1", 9, 36, INK, line, 523, 13);
+  }
+  doc.y -= 8;
+
+  const cols = [
+    { title: "Period", x: 36, w: 52 },
+    { title: "Invoice #", x: 88, w: 92 },
+    { title: "Issue Date", x: 180, w: 54 },
+    { title: "Due Date", x: 234, w: 54 },
+    { title: "Bookings", x: 288, w: 42 },
+    { title: "Net Excl. VAT", x: 330, w: 62 },
+    { title: "VAT", x: 392, w: 52 },
+    { title: "Total Incl. VAT", x: 444, w: 68 },
+    { title: "Status", x: 512, w: 47 },
+  ];
+  const drawHead = () => {
+    doc.fill(NAVY, 36, doc.y - 4, 523, 16);
+    for (const col of cols) doc.text("F2", 6.5, col.x + 2, doc.y, WHITE, col.title);
+    doc.y -= 18;
+  };
+  drawHead();
+
+  const paid = rows.filter((row) => row.status === "Paid").reduce((sum, row) => sum + row.totalCents, 0);
+  const open = rows.filter((row) => row.status === "Open").reduce((sum, row) => sum + row.totalCents, 0);
+  if (rows.length === 0) {
+    doc.paragraph("F1", 9, 36, MUTED, "No consolidated invoices for this account.", 523);
+  }
+  rows.forEach((row, index) => {
+    const values = [
+      row.period,
+      row.invoiceNumber,
+      row.invoiceDate,
+      row.dueDate,
+      String(row.bookings),
+      eurosNl(row.netCents),
+      eurosNl(row.vatCents),
+      eurosNl(row.totalCents),
+      row.status === "Paid" ? "PAID" : "OPEN",
+    ];
+    const wrapped = values.map((value, i) => wrapPdfText(value, cols[i].w - 4, 6.5));
+    const height = Math.max(...wrapped.map((lines) => lines.length)) * 9 + 6;
+    if (doc.y - height < 56) {
+      doc.addPage();
+      header(doc, "CONSOLIDATED INVOICES STATEMENT", party.companyName);
+      drawHead();
+    }
+    if (index % 2 === 0) doc.fill(ROW, 36, doc.y - height + 10, 523, height);
+    doc.stroke(RULE, 36, doc.y - height + 10, 523, height);
+    wrapped.forEach((lines, i) => {
+      lines.forEach((line, lineIndex) => doc.text("F1", 6.5, cols[i].x + 2, doc.y - lineIndex * 9, INK, line));
+    });
+    doc.y -= height;
+  });
+
+  doc.y -= 12;
+  doc.ensure(48);
+  doc.fill(NAVY, 36, doc.y - 28, 523, 40);
+  doc.text("F2", 8, 44, doc.y, WHITE, `Total Paid  ${eurosNl(paid)}`);
+  doc.text("F2", 8, 210, doc.y, WHITE, `Total Open  ${eurosNl(open)}`);
+  doc.text("F2", 8, 380, doc.y, WHITE, `Grand Total  ${eurosNl(paid + open)}`);
+  footer(doc, "This statement lists every consolidated corporate invoice for the company, including supplement periods.");
+  return doc.bytes();
+}
+
+/** Dutch corporate tax invoice for one consolidated period. */
+export function buildCorporateInvoicePdf(
+  party: InvoiceParty,
+  invoice: ConsolidatedInvoice,
+  items: InvoiceItem[],
+  vat: { exclCents: number; vatLowCents: number; vatHighCents: number; inclCents: number },
+) {
+  const doc = new PdfDoc();
+  const status = invoice.status === "Paid" ? "PAID" : "OPEN";
+  header(doc, "CORPORATE INVOICE", "TAX INVOICE / FACTUUR");
+
+  const left = [
+    ["Invoice Number", invoice.invoiceNumber],
+    ["Billing Period", invoice.period],
+    ["Issue Date", invoice.invoiceDate],
+    ["Due Date", invoice.dueDate ?? "NA"],
+    ["Payment Terms", termsLabel(party.paymentTermsDays ?? termsFromDates(invoice.invoiceDate, invoice.dueDate))],
+    ["Status", status],
+  ];
+  left.forEach(([label, value], index) => {
+    const y = 718 - index * 14;
+    doc.text("F1", 8, 36, y, MUTED, label);
+    doc.text("F2", 9, 130, y, INK, value);
+  });
+  doc.y = 620;
+  doc.text("F2", 9, 36, doc.y, MUTED, "BILLED TO");
+  doc.text("F2", 9, 320, doc.y, MUTED, "SUPPLIER");
+  const billed = [party.companyName, `KvK ${party.kvkNumber}`, `VAT / BTW ${party.vatNumber}`, party.address, party.billingEmail];
+  const supplier = [
+    "Ecram Execs Chauffeur Services",
+    "Amsterdam, Netherlands",
+    `BTW ${process.env.ECRAM_BTW_NUMBER?.trim() || "NA"}`,
+  ];
+  let billedY = doc.y - 14;
+  for (const [index, line] of billed.entries()) {
+    const wrapped = wrapPdfText(line, 260, 9, index === 0);
+    for (const part of wrapped) {
+      doc.text(index === 0 ? "F2" : "F1", 9, 36, billedY, INK, part);
+      billedY -= 12;
+    }
+  }
+  let supplierY = doc.y - 14;
+  for (const [index, line] of supplier.entries()) {
+    doc.text(index === 0 ? "F2" : "F1", 9, 320, supplierY, INK, line);
+    supplierY -= 12;
+  }
+  doc.y = Math.min(billedY, supplierY) - 8;
+
+  const cols = [
+    { title: "Date & Time", x: 36, w: 72 },
+    { title: "Booking Ref", x: 108, w: 58 },
+    { title: "Passenger / PO Ref", x: 166, w: 78 },
+    { title: "Route / Service Description", x: 244, w: 168 },
+    { title: "VAT %", x: 412, w: 32 },
+    { title: "Net (EUR)", x: 444, w: 54 },
+    { title: "Total (EUR)", x: 498, w: 61 },
+  ];
+  const drawHead = () => {
+    doc.fill(NAVY, 36, doc.y - 4, 523, 16);
+    for (const col of cols) doc.text("F2", 6.5, col.x + 2, doc.y, WHITE, col.title);
+    doc.y -= 18;
+  };
+  drawHead();
+
+  if (items.length === 0) doc.paragraph("F1", 9, 36, MUTED, "No bookings on this invoice.", 523);
+  items.forEach((item, index) => {
+    const values = [item.when, item.reference, item.passengerPo, item.description, `${item.vatPct}%`, eurosNl(item.netCents), eurosNl(item.totalCents)];
+    const wrapped = values.map((value, i) => wrapPdfText(value, cols[i].w - 4, 7));
+    const height = Math.max(...wrapped.map((lines) => lines.length)) * 10 + 6;
+    if (doc.y - height < 120) {
+      doc.addPage();
+      header(doc, "CORPORATE INVOICE", invoice.invoiceNumber);
+      drawHead();
+    }
+    if (index % 2 === 0) doc.fill(ROW, 36, doc.y - height + 10, 523, height);
+    doc.stroke(RULE, 36, doc.y - height + 10, 523, height);
+    wrapped.forEach((lines, i) => {
+      lines.forEach((line, lineIndex) => {
+        const right = i >= 5;
+        if (right) doc.textRight("F1", 7, cols[i].x + cols[i].w - 3, doc.y - lineIndex * 10, INK, line);
+        else doc.text("F1", 7, cols[i].x + 2, doc.y - lineIndex * 10, INK, line);
+      });
+    });
+    doc.y -= height;
+  });
+
+  doc.y -= 14;
+  doc.ensure(78);
+  const boxX = 300;
+  const rows: [string, string, boolean][] = [
+    ["Subtotal (Excl. VAT)", eurosNl(vat.exclCents), false],
+    ["BTW / VAT 9%", eurosNl(vat.vatLowCents), false],
+    ["BTW / VAT 21%", eurosNl(vat.vatHighCents), false],
+    ["TOTAL AMOUNT (INCL. VAT)", eurosNl(vat.inclCents), true],
+  ];
+  rows.forEach(([label, value, strong], index) => {
+    const y = doc.y - index * 16;
+    if (strong) doc.fill(NAVY, boxX, y - 4, 259, 16);
+    doc.text(strong ? "F2" : "F1", 8, boxX + 8, y, strong ? WHITE : INK, label);
+    doc.textRight(strong ? "F2" : "F1", 8, 551, y, strong ? WHITE : INK, value);
+  });
+  doc.y -= 78;
+
+  const note =
+    invoice.status === "Paid"
+      ? `Paid via Mollie${invoice.paidAt ? ` on ${day(invoice.paidAt)}` : ""}. This invoice is settled in full.`
+      : `Please pay ${eurosNl(invoice.unpaidCents || invoice.totalCents)} by ${invoice.dueDate ?? invoice.invoiceDate}, quoting invoice ${invoice.invoiceNumber}. Payment can be made from the Corporate Partner billing page.`;
+  footer(doc, note);
+  return doc.bytes();
+}
+
+/** Corporate invoice PDF. Uses the built-in renderer, never a browser. */
+export async function renderConsolidatedInvoicePdf(
+  accountId: string,
+  paymentTermsDays: CorporatePaymentTerms | null,
+  invoice: ConsolidatedInvoice,
+): Promise<Uint8Array> {
+  const [party, items, vat] = await Promise.all([invoiceParty(accountId, paymentTermsDays), invoiceItems(invoice), consolidatedVat(invoice)]);
+  return buildCorporateInvoicePdf(party, invoice, items, vat);
+}
+
+export async function renderInvoiceStatementPdf(
+  accountId: string,
+  paymentTermsDays: CorporatePaymentTerms | null,
+  invoices: ConsolidatedInvoice[],
+): Promise<Uint8Array> {
+  const [party, rows] = await Promise.all([invoiceParty(accountId, paymentTermsDays), statementRows(invoices)]);
+  return buildInvoiceStatementPdf(party, rows);
 }
