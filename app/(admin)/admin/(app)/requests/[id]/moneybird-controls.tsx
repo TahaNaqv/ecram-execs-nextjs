@@ -87,15 +87,16 @@ export function DueDateForm({ invoiceId, due, copy: t }: { invoiceId: string; du
   return (
     <form action={action} className="flex flex-col gap-1.5">
       <input type="hidden" name="invoiceId" value={invoiceId} />
-      <label className="flex flex-col gap-1">
-        <span className={fieldLabel}>{t.dueLabel}</span>
-        <span className="flex flex-wrap items-center gap-2">
+      {/* The button stays outside the label, so the field is named by its label alone */}
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1">
+          <span className={fieldLabel}>{t.dueLabel}</span>
           <input type="date" name="due" required defaultValue={due ?? undefined} className={`${field} h-9 w-auto`} />
-          <button disabled={pending} className={`${btn.base} ${btn.secondary} ${btn.sm}`}>
-            {pending ? t.dueSaving : t.dueSave}
-          </button>
-        </span>
-      </label>
+        </label>
+        <button disabled={pending} className={`${btn.base} ${btn.secondary} ${btn.sm}`}>
+          {pending ? t.dueSaving : t.dueSave}
+        </button>
+      </div>
       <p className="m-0 text-xs text-zinc-500">{t.dueNote}</p>
       {state.ok && <p className="m-0 text-xs text-emerald-700">{t.dueSaved}</p>}
       {state.error && <p className="m-0 text-xs text-red-700">{state.error}</p>}
