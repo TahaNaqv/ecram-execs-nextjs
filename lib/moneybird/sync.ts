@@ -1052,6 +1052,63 @@ export async function reissueBooking(requestId: string, adminId: string | null):
   return syncBooking(requestId, { deliver: "Email", locale: "en" });
 }
 
+/**
+ * Changes the due date of one sent invoice (the client, 30 Dec 2026): for this invoice only, the account's payment window
+ * stays as it is. Moneybird works a due date out from the invoice date and the days after it (`first_due_interval`), so
+ * those days are set and the date Moneybird then shows is checked and kept. Only an invoice that is still open.
+ */
+export async function changeDueDate(rowId: string, dueOn: string, adminId: string | null): Promise<SyncResult> {
+  if (!moneybirdConfig()) return { status: "off" };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueOn) || !Number.isFinite(Date.parse(`${dueOn}T12:00:00Z`))) return { status: "failed", error: "invalid_date" };
+  const [found] = await db.select().from(t).where(eq(t.id, rowId)).limit(1);
+  if (!found) return { status: "missing" };
+  if (found.kind !== "invoice" || !found.moneybirdId || !isSent(found) || found.creditedAt || !(OPEN_STATES as readonly string[]).includes(found.state)) {
+    return { status: "failed", error: "not_open" };
+  }
+  const row = await lease(found.id);
+  if (!row) return { status: "busy" };
+  try {
+    const inv = await getInvoice(row.moneybirdId!);
+    if (!inv) {
+      await release(row.id, { lastError: "rejected: removed in Moneybird" });
+      return { status: "failed", error: "not_open" };
+    }
+    if (!(OPEN_STATES as readonly string[]).includes(String(inv.state))) {
+      await release(row.id, { ...fromInvoice(inv) });
+      return { status: "failed", error: "not_open" };
+    }
+    const invoiceDate = /^\d{4}-\d{2}-\d{2}$/.test(inv.invoice_date ?? "") ? inv.invoice_date! : row.sentAt ? row.sentAt.toISOString().slice(0, 10) : null;
+    if (!invoiceDate) {
+      await release(row.id);
+      return { status: "failed", error: "no_invoice_date" };
+    }
+    const days = daysBetween(invoiceDate, dueOn);
+    if (days < 0) {
+      await release(row.id);
+      return { status: "failed", error: "before_invoice_date" };
+    }
+    let changed = await moneybird<MoneybirdSalesInvoice>("PATCH", `sales_invoices/${inv.id}.json`, { sales_invoice: { first_due_interval: days } });
+    // A write is checked by its own answer; only when that carries no due date is the invoice read again
+    if (!changed?.due_date) changed = (await getInvoice(String(inv.id))) ?? changed;
+    if (changed?.due_date !== dueOn) {
+      const error = `rejected: Moneybird kept the due date ${changed?.due_date ?? "unknown"}`;
+      await release(row.id, { ...(changed ? fromInvoice(changed) : {}) });
+      return { status: "failed", error };
+    }
+    await release(row.id, { ...fromInvoice(changed), dueOn, dueEditedAt: new Date(), dueEditedBy: adminId, lastError: null });
+    if (row.requestId) {
+      await db.insert(schema.requestEvents).values({ requestId: row.requestId, adminId, event: "mb_due", params: { number: row.number ?? row.reference, date: dueOn } });
+    }
+    return { status: "done" };
+  } catch (err) {
+    const error = describeError(err);
+    console.error(`[moneybird] due date of ${row.reference} could not be changed:`, error);
+    // The invoice itself is fine: the error is told to the person who asked, not kept on the row
+    await release(row.id);
+    return { status: "failed", error };
+  }
+}
+
 /** The booking's invoices for the admin, newest first. */
 export async function invoicesFor(requestId: string): Promise<Row[]> {
   return db.select().from(t).where(eq(t.requestId, requestId)).orderBy(desc(t.createdAt));

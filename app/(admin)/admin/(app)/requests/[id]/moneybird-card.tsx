@@ -8,11 +8,14 @@ import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { moneybirdConfigured, moneybirdInvoiceLink } from "@/lib/moneybird/config";
 import { mollieConfigured } from "@/lib/mollie/config";
-import { invoiceCents } from "@/lib/moneybird/invoice";
+import { invoiceCents, lineGrossCents } from "@/lib/moneybird/invoice";
+import { restInvoiceDue } from "@/lib/moneybird/terms";
+import { amsterdamToday } from "@/lib/admin/financials-shared";
+import { centsOf } from "@/lib/pricing/rates";
 import { billingComplete, invoiceEligible, invoicesFor, isSent } from "@/lib/moneybird/sync";
 import { AlertIcon, EuroIcon } from "../../../_components/icons";
 import { btn, Card, CardHeader } from "../../../_components/ui";
-import { CreditForm, ReissueButton, RetryButton } from "./moneybird-controls";
+import { CreditFeeForm, CreditForm, DueDateForm, ReissueButton, RetryButton } from "./moneybird-controls";
 
 const euros = (cents: number | null | undefined) => (cents == null ? "—" : formatEuro((cents / 100).toFixed(2)));
 
@@ -29,6 +32,20 @@ const TONE: Record<string, string> = {
 };
 
 /**
+ * What the booking's main invoice should be for: the whole booking, or (a company on a payment window, whose booking fee
+ * has an invoice of its own) the booking less the fee with its VAT.
+ */
+function mainCents(r: QuoteRequest, part: string): number | null {
+  const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null });
+  if (part !== "rest" || total == null) return total;
+  return total - lineGrossCents(centsOf(r.priceEstimate?.fee) ?? 0, "high");
+}
+
+const day = (iso: string | null | undefined) =>
+  iso ? new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${iso}T12:00:00Z`)) : null;
+const OPEN = ["open", "scheduled", "pending_payment", "reminded", "late"];
+
+/**
  * The booking's invoice in Moneybird (lib/moneybird/sync.ts): its number and state, what is still open, links to it, and
  * what the team can do: try again after an error, or credit it once the booking is cancelled. Hidden when Moneybird is not
  * connected and nothing was ever invoiced, and for a booking that was never confirmed.
@@ -39,10 +56,10 @@ export async function MoneybirdHeaderActions({ r }: { r: QuoteRequest }) {
   const t = admin.moneybird;
   const connected = moneybirdConfigured();
   const confirmed = r.status === "confirmed" || r.status === "completed";
-  const live = rows.find((row) => row.kind === "invoice" && !row.creditedAt) ?? null;
+  const live = rows.find((row) => row.kind === "invoice" && !row.creditedAt && row.part !== "booking_fee") ?? null;
   if (!live && (!connected || !confirmed)) return null;
   const automatic = !live && confirmed && connected ? await invoiceEligible(r.id) : true;
-  const bookingCents = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null });
+  const bookingCents = mainCents(r, live?.part ?? "full");
   const sent = live ? isSent(live) : false;
   const differs = Boolean(live && sent && bookingCents != null && live.totalCents != null && bookingCents !== live.totalCents);
   const error = live?.lastError ?? null;
@@ -73,11 +90,14 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
   const confirmed = r.status === "confirmed" || r.status === "completed";
   if (rows.length === 0 && (!connected || !confirmed)) return null;
 
-  const live = rows.find((row) => row.kind === "invoice" && !row.creditedAt) ?? null;
+  const live = rows.find((row) => row.kind === "invoice" && !row.creditedAt && row.part !== "booking_fee") ?? null;
+  // A company on a payment window: the booking fee has an invoice of its own, and the main invoice is the rest of the fare
+  const fee = rows.find((row) => row.kind === "invoice" && !row.creditedAt && row.part === "booking_fee") ?? null;
+  const restLater = Boolean(fee && !live && confirmed && !restInvoiceDue(r.pickupAt, amsterdamToday()));
   // A booking approved before Moneybird was connected is only invoiced when the team asks for it
-  const automatic = !live && confirmed && connected ? await invoiceEligible(r.id) : true;
+  const automatic = !live && !fee && confirmed && connected ? await invoiceEligible(r.id) : true;
   const credits = rows.filter((row) => row.kind === "credit");
-  const earlier = rows.filter((row) => row.kind === "invoice" && row !== live && row.state !== "void");
+  const earlier = rows.filter((row) => row.kind === "invoice" && row !== live && row !== fee && row.state !== "void");
   const [partner] = r.corporateContactId
     ? await db
         .select({ id: schema.corporateContacts.id, billingStreet: schema.corporateContacts.billingStreet, billingPostcode: schema.corporateContacts.billingPostcode, billingCity: schema.corporateContacts.billingCity })
@@ -85,10 +105,10 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
         .where(eq(schema.corporateContacts.id, r.corporateContactId))
         .limit(1)
     : [];
-  const bookingCents = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null });
+  const bookingCents = mainCents(r, live?.part ?? "full");
   const sent = live ? isSent(live) : false;
   const differs = Boolean(live && sent && bookingCents != null && live.totalCents != null && bookingCents !== live.totalCents);
-  const error = live?.lastError ?? null;
+  const error = live?.lastError ?? fee?.lastError ?? null;
   const errorText = !error
     ? null
     : error.startsWith("billing_missing")
@@ -104,6 +124,13 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
       {stateLabel(state)}
     </span>
   );
+
+  const dueLine = (row: { dueOn: string | null; termDays: number | null }) =>
+    row.dueOn || row.termDays ? (
+      <p className="m-0 text-right text-[13px] text-zinc-600">
+        {[row.dueOn ? interpolate(t.dueOn, { date: day(row.dueOn) ?? "" }) : null, row.termDays ? interpolate(t.termDays, { days: row.termDays }) : null].filter(Boolean).join(" · ")}
+      </p>
+    ) : null;
 
   const links = (row: { id?: string; moneybirdId: string | null; url: string | null; paymentUrl?: string | null; totalCents?: number | null; state?: string }) => {
     const inMoneybird = moneybirdInvoiceLink(row.moneybirdId || "");
@@ -129,16 +156,35 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
     <Card>
       <CardHeader title={t.title} icon={<EuroIcon />} />
       <div className="flex flex-col gap-4 p-5 text-sm">
-        {!live && confirmed && <p className="m-0 text-zinc-600">{automatic ? t.making : t.notAutomatic}</p>}
+        {!live && !restLater && confirmed && <p className="m-0 text-zinc-600">{automatic ? t.making : t.notAutomatic}</p>}
+
+        {fee && (
+          <div className="flex flex-col gap-2">
+            <p className="m-0 text-xs font-semibold uppercase tracking-wider text-zinc-500">{t.bookingFeeInvoice}</p>
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-semibold text-zinc-950">{fee.number ? interpolate(t.number, { number: fee.number }) : t.notSent}</span>
+              {badge(fee.state)}
+            </div>
+            <p className="m-0 text-right text-[15px] font-semibold tabular-nums text-zinc-950">{euros(fee.totalCents)}</p>
+            {dueLine(fee)}
+            {links(fee)}
+            {connected && isSent(fee) && OPEN.includes(fee.state) && <DueDateForm invoiceId={fee.id} due={fee.dueOn} copy={t} />}
+          </div>
+        )}
+
+        {restLater && <p className="m-0 text-zinc-600">{t.restLater}</p>}
 
         {live && (
-          <div className="flex flex-col gap-2">
+          <div className={`flex flex-col gap-2 ${fee ? "border-t border-zinc-100 pt-4" : ""}`}>
+            {live.part === "rest" && <p className="m-0 text-xs font-semibold uppercase tracking-wider text-zinc-500">{t.restInvoice}</p>}
             <div className="flex items-center justify-between gap-3">
               <span className="font-semibold text-zinc-950">{live.number ? interpolate(t.number, { number: live.number }) : t.notSent}</span>
               {badge(live.state)}
             </div>
             <p className="m-0 text-right text-[15px] font-semibold tabular-nums text-zinc-950">{euros(live.totalCents ?? bookingCents)}</p>
+            {dueLine(live)}
             {links(live)}
+            {connected && sent && OPEN.includes(live.state) && <DueDateForm invoiceId={live.id} due={live.dueOn} copy={t} />}
           </div>
         )}
 
@@ -168,9 +214,12 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
             copy={t}
             paid={live.state === "paid"}
             total={euros(live.totalCents)}
-            serviceFee={r.paymentPlan && r.priceEstimate?.fee ? euros(serviceFeeCents(r.priceEstimate)) : undefined}
+            // The rest of the fare has no fee line to keep: the fee is on its own invoice, which stands
+            serviceFee={live.part !== "rest" && r.paymentPlan && r.priceEstimate?.fee ? euros(serviceFeeCents(r.priceEstimate)) : undefined}
           />
         )}
+
+        {fee && isSent(fee) && r.status === "cancelled" && connected && <CreditFeeForm requestId={r.id} copy={t} total={euros(fee.totalCents)} />}
 
         {credits.filter((row) => Boolean(row.number) || (row.totalCents != null && row.totalCents !== 0) || Boolean(row.lastError)).map((row) => {
           // Money owed back: the credit is still open (negative), which happens only when the customer had already paid.

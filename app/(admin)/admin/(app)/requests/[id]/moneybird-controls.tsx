@@ -5,7 +5,7 @@ import type { Dictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { btn, field, fieldLabel } from "../../../_components/ui";
 import { useActionNotice } from "../../../_components/action-feedback";
-import { creditInvoice, reissueInvoice, retryInvoice, type MoneybirdState } from "./moneybird-actions";
+import { creditFeeInvoice, creditInvoice, reissueInvoice, retryInvoice, setInvoiceDueDate, type MoneybirdState } from "./moneybird-actions";
 
 type Copy = Dictionary["admin"]["moneybird"];
 
@@ -74,6 +74,48 @@ export function CreditForm({ requestId, copy: t, paid, total, serviceFee }: { re
       )}
       <button disabled={pending} className={`${btn.base} ${btn.primary} ${btn.md} self-start`}>
         {pending ? t.crediting : t.creditButton}
+      </button>
+      {state.error && <p className="m-0 text-xs text-red-700">{state.error}</p>}
+    </form>
+  );
+}
+
+/** One sent invoice's due date, changed for that invoice alone (in Moneybird too). */
+export function DueDateForm({ invoiceId, due, copy: t }: { invoiceId: string; due: string | null; copy: Copy }) {
+  const [state, action, pending] = useActionState<MoneybirdState, FormData>(setInvoiceDueDate, {});
+  useActionNotice(state, "Due date changed!");
+  return (
+    <form action={action} className="flex flex-col gap-1.5">
+      <input type="hidden" name="invoiceId" value={invoiceId} />
+      <label className="flex flex-col gap-1">
+        <span className={fieldLabel}>{t.dueLabel}</span>
+        <span className="flex flex-wrap items-center gap-2">
+          <input type="date" name="due" required defaultValue={due ?? undefined} className={`${field} h-9 w-auto`} />
+          <button disabled={pending} className={`${btn.base} ${btn.secondary} ${btn.sm}`}>
+            {pending ? t.dueSaving : t.dueSave}
+          </button>
+        </span>
+      </label>
+      <p className="m-0 text-xs text-zinc-500">{t.dueNote}</p>
+      {state.ok && <p className="m-0 text-xs text-emerald-700">{t.dueSaved}</p>}
+      {state.error && <p className="m-0 text-xs text-red-700">{state.error}</p>}
+    </form>
+  );
+}
+
+/** A cancelled booking's booking fee invoice stands (the fee is not refundable) unless the team credits it here. */
+export function CreditFeeForm({ requestId, copy: t, total }: { requestId: string; copy: Copy; total: string }) {
+  const [state, action, pending] = useActionState<MoneybirdState, FormData>(creditFeeInvoice, {});
+  useActionNotice(state, "Invoice updated!");
+  return (
+    <form action={action} className="flex flex-col gap-2 rounded-lg bg-zinc-50 p-3 ring-1 ring-inset ring-zinc-200">
+      <input type="hidden" name="requestId" value={requestId} />
+      <div>
+        <p className="m-0 text-[13px] font-semibold text-zinc-950">{t.creditFeeTitle}</p>
+        <p className="m-0 mt-0.5 text-xs text-zinc-500">{interpolate(t.creditFeeNote, { total })}</p>
+      </div>
+      <button disabled={pending} className={`${btn.base} ${btn.secondary} ${btn.md} self-start`}>
+        {pending ? t.crediting : t.creditFeeButton}
       </button>
       {state.error && <p className="m-0 text-xs text-red-700">{state.error}</p>}
     </form>
