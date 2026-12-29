@@ -201,6 +201,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
           />
           {pay === "blocked" && payment.due > 0 && <p className="m-0 text-[13px] text-ink-700">{d.booking.payLiveBlocked}</p>}
           {payment.first && payment.due > 0 && <p className="m-0 text-[15px]">{g.paySecureNote}</p>}
+          {payment.paying && payment.due > 0 && <p className="m-0 text-[15px]">{payment.paying === "booking_fee" ? g.payingBookingFee : g.payingRest}</p>}
           {payment.state === "paid" && payment.due === 0 && (
             <div className="flex flex-wrap items-center gap-4">
               <p className="m-0 text-[15px] font-semibold">

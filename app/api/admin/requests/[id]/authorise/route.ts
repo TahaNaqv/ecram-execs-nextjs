@@ -11,7 +11,7 @@ import { db, schema } from "@/lib/db";
 import { emailUpdatedReceipt } from "@/lib/email";
 import { mollieConfig, mollieConfigured } from "@/lib/mollie/config";
 import { bookingReceivedCents } from "@/lib/mollie/pay";
-import { getInvoiceUrl, invoiceBlocksStatus, isSent, liveInvoice, syncBooking } from "@/lib/moneybird/sync";
+import { getInvoiceUrl, invoiceBlocksStatus, isSent, linkedInvoice, liveInvoice, syncBooking } from "@/lib/moneybird/sync";
 import { vatSplit } from "@/lib/payments/charges";
 import { planFor } from "@/lib/payments/schedule";
 import {
@@ -350,7 +350,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           console.error(`[authorise] moneybird sync failed for ${latest.reference}`, err);
         });
       }
-      const inv = await liveInvoice(latest.id).catch(() => null);
+      const inv = await linkedInvoice(latest.id).catch(() => null);
       const invoiceUrl = getInvoiceUrl(inv);
 
       let emailed: boolean | null = sendMail ? false : null;
@@ -408,7 +408,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       );
     }
     const { emailed } = await result.followUp();
-    const inv = await liveInvoice(id).catch(() => null);
+    const inv = await linkedInvoice(id).catch(() => null);
     const invoiceUrl = getInvoiceUrl(inv);
 
     revalidatePath("/admin/corporate");

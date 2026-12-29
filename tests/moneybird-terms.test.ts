@@ -6,6 +6,7 @@ import {
   grossOf,
   grossOfLines,
   monthsOn,
+  payNow,
   paymentWindow,
   pickWorkflow,
   restInvoiceDue,
@@ -151,4 +152,22 @@ test("workflow: the server's id wins while Moneybird still has it", () => {
   assert.equal(pickWorkflow(workflows, "public", { public: "4" }), "3"); // an estimate workflow is never used
   assert.equal(pickWorkflow(null, "public", { public: "77" }), "77"); // Moneybird could not be asked
   assert.equal(pickWorkflow(null, "public"), undefined);
+});
+
+test("Pay now pays the booking fee invoice first, then the rest, never both at once", () => {
+  // Both open: the fee alone
+  assert.deepEqual(payNow({ fee: 1513, main: 44239 }, 0), { cents: 1513, part: "booking_fee" });
+  // The fee is paid: the rest
+  assert.deepEqual(payNow({ fee: 0, main: 44239 }, 0), { cents: 44239, part: "rest" });
+  // The fee was paid online a moment ago and is not on its invoice yet: the rest, in full
+  assert.deepEqual(payNow({ fee: 1513, main: 44239 }, 1513), { cents: 44239, part: "rest" });
+  // More than six months ahead: only the fee's invoice exists; once paid, nothing is due
+  assert.deepEqual(payNow({ fee: 1513, main: null }, 0), { cents: 1513, part: "booking_fee" });
+  assert.deepEqual(payNow({ fee: 0, main: null }, 0), { cents: 0, part: null });
+  // One invoice for everything: as before
+  assert.deepEqual(payNow({ fee: null, main: 45752 }, 0), { cents: 45752, part: null });
+  assert.deepEqual(payNow({ fee: null, main: 45752 }, 50000), { cents: 0, part: null });
+  // What it asks for is what the recording puts on that invoice
+  const ask = payNow({ fee: 1513, main: 44239 }, 0);
+  assert.deepEqual(allocatePayment(ask.cents, { open: 1513, already: 0 }, { open: 44239, already: 0 }), { fee: 1513, main: 0, left: 0 });
 });

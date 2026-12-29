@@ -1417,6 +1417,8 @@ export function ReviewStep({
                     {t.termsLink}
                   </a>
                   {t.termsAfter}
+                  {/* Paid at booking: the service fee in the price is kept when the customer cancels, and they agree to that here */}
+                  {payPlan ? ` ${t.payConsent}` : ""}
                 </span>
               </label>
               {payPlan && upfront != null && (

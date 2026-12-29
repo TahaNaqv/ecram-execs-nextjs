@@ -18,6 +18,11 @@ export type ReceiptPayment = {
   purpose: "upfront" | "balance" | "pay";
   status: string;
   paymentPlan?: string | null;
+  /**
+   * The booking agreed to the earlier way (before 30 Dec 2026): its payment at booking was the €12.50 service fee alone.
+   * Otherwise a payment at booking is the full amount.
+   */
+  feeFirst?: boolean;
 };
 
 export type ReceiptBooking = {
@@ -235,7 +240,7 @@ export function paymentReceiptBreakdown(
   const isFullPayment =
     bookingTotalCents > 0 &&
     Math.abs(paidCents - bookingTotalCents) <= 1 &&
-    !(payment.purpose === "upfront" && payment.paymentPlan !== "C");
+    !(payment.purpose === "upfront" && payment.feeFirst === true && payment.paymentPlan !== "C");
 
   const lines: { label: string; value: string; divider?: boolean }[] = [];
 
@@ -263,7 +268,7 @@ export function paymentReceiptBreakdown(
         { label: `${charge.description} (${pct}% VAT)`, value: formatCents(vatCents, "nl") },
       );
     }
-  } else if (payment.purpose === "upfront" || paidCents === feeCents || paidCents === feeGrossCents) {
+  } else if ((payment.purpose === "upfront" && payment.feeFirst === true) || paidCents === feeCents || paidCents === feeGrossCents) {
     // Upfront service fee payment: only show the fee actually paid, never unpaid ride charges.
     if (paidCents === feeGrossCents && feeGrossCents > feeCents) {
       lines.push(

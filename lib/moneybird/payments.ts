@@ -33,18 +33,25 @@ const sentRow = (row: Awaited<ReturnType<typeof liveInvoice>>): Sent | null =>
  * the main invoice, plus the booking fee's own for a company on a payment window. Null without a sent invoice.
  */
 export async function invoiceOpenCents(requestId: string): Promise<number | null> {
+  const parts = await invoiceOpenParts(requestId);
+  return parts ? (parts.fee ?? 0) + (parts.main ?? 0) : null;
+}
+
+/**
+ * The same, per invoice: what the booking fee's own invoice has open (null: there is none, or it is not sent) and what
+ * the main invoice has open. "Pay now" pays the booking fee's invoice first, then the rest (the client, 31 Dec 2026).
+ * Null without a sent invoice.
+ */
+export async function invoiceOpenParts(requestId: string): Promise<{ fee: number | null; main: number | null } | null> {
   if (!moneybirdConfig()) return null;
-  const rows = [sentRow(await liveFeeInvoice(requestId)), sentRow(await liveInvoice(requestId))].filter((row): row is Sent => row !== null);
-  if (rows.length === 0) return null;
-  let open = 0;
-  let found = false;
-  for (const row of rows) {
+  const open = async (row: Sent | null) => {
+    if (!row) return null;
     const inv = await getInvoice(row.moneybirdId);
-    if (!inv) continue;
-    found = true;
-    open += Math.max(0, centsFromMoney(inv.total_unpaid));
-  }
-  return found ? open : null;
+    return inv ? Math.max(0, centsFromMoney(inv.total_unpaid)) : null;
+  };
+  const fee = await open(sentRow(await liveFeeInvoice(requestId)));
+  const main = await open(sentRow(await liveInvoice(requestId)));
+  return fee == null && main == null ? null : { fee, main };
 }
 
 /** What this online payment (Mollie's id) has already put on the invoice, and what the invoice still has open. */

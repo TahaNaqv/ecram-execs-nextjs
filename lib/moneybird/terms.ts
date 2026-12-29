@@ -131,6 +131,21 @@ export function restLines(lines: readonly TermLine[], feeNet: number, feeWord: s
 }
 
 /**
+ * What "Pay now" asks for, and which invoice it settles: the booking fee's invoice first while it is open, then the rest
+ * of the fare, never both in one payment (the client, 31 Dec 2026). `open` is what each sent invoice has open (null: none
+ * sent); `pending` is what was paid online and is not on an invoice yet, which settles the fee's first, as recording does.
+ * `part` is null for a booking with one invoice.
+ */
+export function payNow(open: { fee: number | null; main: number | null }, pending: number): { cents: number; part: "booking_fee" | "rest" | null } {
+  const waiting = Math.max(0, pending);
+  if (open.fee == null) return { cents: Math.max(0, (open.main ?? 0) - waiting), part: null };
+  const fee = Math.max(0, open.fee - waiting);
+  if (fee > 0) return { cents: fee, part: "booking_fee" };
+  if (open.main == null) return { cents: 0, part: null };
+  return { cents: Math.max(0, open.main - Math.max(0, waiting - open.fee)), part: "rest" };
+}
+
+/**
  * One online payment over a booking's open invoices: the booking fee's invoice first, then the main one. `open` is what
  * each still has open (null when it does not exist or was not sent); `already` what this payment has put on it before
  * (a run that stopped half-way). Never more on an invoice than it has open.

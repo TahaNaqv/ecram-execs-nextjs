@@ -67,11 +67,20 @@ export async function operationsTodos(): Promise<TodoItem[]> {
   const cpReissue = await db.execute<{ id: string; reference: string }>(sql`
     select distinct r.id, r.reference from booking_charges c
     join quote_requests r on r.id = c.request_id
-    join moneybird_invoices i on i.request_id = r.id and i.kind = 'invoice' and i.credited_at is null and i.number is not null
+    join moneybird_invoices i on i.request_id = r.id and i.kind = 'invoice' and i.credited_at is null and i.number is not null and i.part <> 'booking_fee'
     where c.billing = 'balance' and c.status = 'active' and i.sent_at < c.created_at and r.status in ('confirmed', 'completed')
     limit 8`);
   for (const row of cpReissue) {
     items.push({ href: `/admin/requests/${row.id}`, title: `Reissue the invoice: ${row.reference}`, detail: "Close protection was added after its invoice was sent; Reissue makes the balance include it" });
+  }
+  // A ride that moved after its invoice went out, where Moneybird did not take the new due date (lib/moneybird/sync.ts)
+  const dueStuck = await db.execute<{ id: string; reference: string; number: string | null }>(sql`
+    select r.id, r.reference, i.number from moneybird_invoices i
+    join quote_requests r on r.id = i.request_id
+    where i.kind = 'invoice' and i.credited_at is null and i.number is not null and i.last_error like 'due_not_followed%'
+    limit 8`);
+  for (const row of dueStuck) {
+    items.push({ href: `/admin/requests/${row.id}`, title: `Check the due date: ${row.reference}`, detail: `The ride's date changed, but invoice ${row.number ?? ""} kept its due date. Set it on the booking, or in Moneybird` });
   }
   const cpCredit = await db.execute<{ id: string; reference: string; number: string }>(sql`
     select r.id, r.reference, c.invoice_number as number from booking_charges c

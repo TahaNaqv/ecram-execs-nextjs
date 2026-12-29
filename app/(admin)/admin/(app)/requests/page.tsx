@@ -29,7 +29,7 @@ import { db, schema } from "@/lib/db";
 import { mollieConfig } from "@/lib/mollie/config";
 import { getInvoiceUrl } from "@/lib/moneybird/config";
 import { invoiceCents } from "@/lib/moneybird/invoice";
-import { serviceFeeCents } from "@/lib/payments/schedule";
+import { isLegacySplit, serviceFeeCents } from "@/lib/payments/schedule";
 import { PaymentStatusBadge, paymentStanding, type PaymentStanding } from "../../_components/payment-status";
 import { ClickableRow } from "./clickable-row";
 import { LiveSearchInput } from "./live-search-input";
@@ -292,7 +292,8 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
     if (received > 0 && total > received) {
       const rest = formatEuro(((total - received) / 100).toFixed(2));
       const paidLabel = formatEuro((received / 100).toFixed(2));
-      const feeOnly = received === serviceFeeCents(r.priceEstimate);
+      // Only a booking on the earlier fee-first way paid the service fee alone; since 30 Dec 2026 a payment is the full amount
+      const feeOnly = isLegacySplit(r) && received === serviceFeeCents(r.priceEstimate);
       const title = interpolate(feeOnly ? t.requests.feePaidNote : t.requests.partPaidNote, { paid: paidLabel, rest });
       return { status: "PARTIAL" as const, title, label: feeOnly ? interpolate(t.review.serviceFeeBadge, { amount: paidLabel }) : undefined };
     }

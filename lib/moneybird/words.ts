@@ -39,7 +39,7 @@ export type InvoiceMail = {
   /** Before the link to the customer's booking page, where the invoice is paid by card or iDEAL */
   payOnline: string;
   /** A company's invoice can also be paid by bank transfer, with the invoice number as the reference */
-  payByBank: (number: string) => string;
+  payByBank: (number: string | null) => string;
   /** A charge typed excl. VAT, written out in the invoice email (close protection, 29 Nov 2026) */
   vatSplit: (net: string, rate: string, vat: string, total: string) => string;
 };
@@ -57,7 +57,7 @@ export const INVOICE_MAIL: Record<Locale, InvoiceMail> = {
     outstanding: "Outstanding amount",
     view: "View invoice",
     payOnline: "Pay now by card or iDEAL",
-    payByBank: (number) => `Or pay by bank transfer to the account on the invoice, with invoice number ${number} as the reference.`,
+    payByBank: (number) => `Or pay by bank transfer to the account on the invoice, with ${number ? `invoice number ${number}` : "the invoice number"} as the reference.`,
     vatSplit: (net, rate, vat, total) => `${net} excl. VAT / ${rate}% VAT: ${vat} / Total: ${total}`,
   },
   nl: {
@@ -72,7 +72,7 @@ export const INVOICE_MAIL: Record<Locale, InvoiceMail> = {
     outstanding: "Openstaand bedrag",
     view: "Bekijk factuur",
     payOnline: "Nu betalen met creditcard of iDEAL",
-    payByBank: (number) => `Of betaal per bankoverschrijving naar de rekening op de factuur, met factuurnummer ${number} als kenmerk.`,
+    payByBank: (number) => `Of betaal per bankoverschrijving naar de rekening op de factuur, met ${number ? `factuurnummer ${number}` : "het factuurnummer"} als kenmerk.`,
     // English VAT line for separately invoiced charges (QA: English-only money copy)
     vatSplit: (net, rate, vat, total) => `${net} excl. VAT / ${rate}% VAT: ${vat} / Total: ${total}`,
   },

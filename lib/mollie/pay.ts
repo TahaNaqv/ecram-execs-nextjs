@@ -1,9 +1,10 @@
 import "server-only";
+import { payNow } from "@/lib/moneybird/terms";
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { emailBalanceFailed, emailPaymentReceived, notifyTeamBalanceFailed, notifyTeamChargeback, notifyTeamPaid } from "@/lib/email";
 import { invoiceCents } from "@/lib/moneybird/invoice";
-import { invoiceOpenCents, recordingOn, recordPayment, recordRefund } from "@/lib/moneybird/payments";
+import { invoiceOpenParts, recordingOn, recordPayment, recordRefund } from "@/lib/moneybird/payments";
 import { amountOf, centsOf, mollie, MollieError, type MollieCustomer, type MollieMandate, type MolliePayment, type MollieRefund } from "./client";
 import { CONSENT_VERSION, LEGACY_SPLIT_CONSENT, addDays, amsterdamDay, bookingBalanceDueOn, chargeAllowed, isLegacySplit, requiresManualConfirmation, upfrontCents } from "@/lib/payments/schedule";
 import { isLoopbackOrigin, mollieConfig, safeCheckoutUrl, webhookOrigin } from "./config";
@@ -102,17 +103,27 @@ export async function bookingReceivedCents(requestId: string, mode?: "test" | "l
  * when Moneybird cannot be asked: the booking's full amount is never offered instead (it may be part-paid by transfer).
  */
 export async function amountDue(requestId: string): Promise<number> {
+  return (await amountDueNow(requestId)).cents;
+}
+
+/**
+ * What "Pay now" asks for, and which invoice it settles. A company on a payment window has two invoices: the booking
+ * fee's is paid first while it is open, then the rest of the fare (the client, 31 Dec 2026), never both in one payment.
+ * `part` is null for a booking with one invoice (or none yet).
+ */
+export async function amountDueNow(requestId: string): Promise<{ cents: number; part: "booking_fee" | "rest" | null }> {
   const config = mollieConfig();
-  if (!config) return 0;
+  if (!config) return { cents: 0, part: null };
   const r = await booking(requestId);
-  if (!r || !payable(r.status)) return 0;
-  const open = await invoiceOpenCents(requestId);
-  if (open != null) {
+  if (!r || !payable(r.status)) return { cents: 0, part: null };
+  const open = await invoiceOpenParts(requestId);
+  if (open) {
+    // Online payments Moneybird does not show yet: they settle the booking fee's invoice first, like the recording does
     const pending = recordingOn() ? await paidNet(requestId, config.mode, { unrecordedOnly: true }) : await paidNet(requestId, config.mode);
-    return Math.max(0, open - pending);
+    return payNow(open, pending);
   }
   const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
-  return Math.max(0, total - (await paidNet(requestId, config.mode)));
+  return { cents: Math.max(0, total - (await paidNet(requestId, config.mode))), part: null };
 }
 
 function fromMollie(m: MolliePayment): Partial<Payment> {
@@ -904,6 +915,8 @@ export type PaymentView = {
   paidOn: string | null;
   first: boolean;
   agreed: boolean;
+  /** A company on a payment window: which of its two invoices "Pay now" settles (the booking fee first, then the rest) */
+  paying: "booking_fee" | "rest" | null;
   rest: { label: string; on: string } | null;
   paidLabel: string | null;
   awaitingConfirmation: boolean;
@@ -943,6 +956,7 @@ export async function paymentView(requestId: string, locale: "en" | "nl"): Promi
     paidOn: summary.latest?.paidAt ? formatDay(summary.latest.paidAt, locale) : null,
     first: summary.first,
     agreed: Boolean(r?.consentedAt),
+    paying: r?.invoiceTermsDays && summary.due > 0 ? (await amountDueNow(requestId).catch(() => null))?.part ?? null : null,
     rest,
     paidLabel,
     awaitingConfirmation: Boolean(r && requiresManualConfirmation(r.paymentPlan) && !chargeAllowed(r.paymentPlan, r.status) && summary.due === 0),

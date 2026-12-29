@@ -188,9 +188,10 @@ export async function addCloseProtection(input: {
   notify: boolean;
 }): Promise<AddResult> {
   const paid = await paidCents(input.requestId);
-  const { invoiceOpenCents } = await import("@/lib/moneybird/payments");
+  const { invoiceOpenParts } = await import("@/lib/moneybird/payments");
+  // What the fare's own invoice has open: a paid booking fee invoice (a company on a payment window) says nothing about it
   const [open, currentInvoice] = await Promise.all([
-    invoiceOpenCents(input.requestId).catch(() => null),
+    invoiceOpenParts(input.requestId).then((parts) => parts?.main ?? null).catch(() => null),
     liveInvoice(input.requestId).catch(() => null),
   ]);
   const invoiceAlreadySent = Boolean(currentInvoice && isSent(currentInvoice));

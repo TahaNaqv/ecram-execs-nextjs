@@ -95,6 +95,7 @@ export async function setInvoiceDueDate(_prev: MoneybirdState, formData: FormDat
   if (result.status === "busy") return { error: t.busy };
   const error = result.error ?? "";
   if (error === "before_invoice_date") return { error: t.dueBeforeInvoice };
+  if (error === "too_late") return { error: t.dueTooLate };
   if (error === "not_open") return { error: t.dueNotOpen };
   if (error === "invalid_date") return { error: t.dueInvalid };
   if (error.startsWith("rejected")) return { error: interpolate(t.dueRejected, { detail: error.replace(/^rejected:\s*/, "") }) };

@@ -117,7 +117,9 @@ export async function MoneybirdCard({ r }: { r: QuoteRequest }) {
         ? t.noAmount
         : error.startsWith("total_mismatch")
           ? interpolate(t.totalMismatch, { detail: error.replace(/^total_mismatch:\s*/, "") })
-          : interpolate(t.error, { detail: error.replace(/^rejected:\s*/, "") });
+          : error.startsWith("due_not_followed")
+            ? t.dueNotFollowed
+            : interpolate(t.error, { detail: error.replace(/^rejected:\s*/, "") });
   const stateLabel = (state: string) => (t.states as Record<string, string>)[state] ?? state;
   const badge = (state: string) => (
     <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${TONE[state] ?? "bg-zinc-100 text-zinc-700 ring-zinc-200"}`}>

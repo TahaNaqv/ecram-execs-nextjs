@@ -1,4 +1,5 @@
 import { connection, NextRequest, NextResponse } from "next/server";
+import { isLegacySplit } from "@/lib/payments/schedule";
 import { and, desc, eq, or } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { getAdmin } from "@/lib/auth/session";
@@ -282,6 +283,7 @@ export async function GET(request: NextRequest) {
           purpose: payment.purpose,
           status: payment.status,
           paymentPlan: booking.paymentPlan,
+          feeFirst: isLegacySplit(booking),
         }
       : null;
 
