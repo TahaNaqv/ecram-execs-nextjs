@@ -1,17 +1,18 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { CORPORATE_TERM_DAYS, amsterdamToday } from "@/lib/admin/financials-shared";
+import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
 import { spokenLocale, type Locale } from "@/lib/i18n/config";
-import { isCorporateBooking } from "@/lib/quotes/audience";
+import { localizedPath } from "@/lib/i18n/pathnames";
+import { mollieConfigured } from "@/lib/mollie/config";
+import { guestUrl } from "@/lib/quotes/guest-link";
 import { formatCurrency } from "@/lib/pricing/rates";
-import { centsFromMoney, invoiceWorkflows, moneybird, moneyFromCents, MoneybirdError, salesTaxRates, type MoneybirdContact, type MoneybirdSalesInvoice } from "./client";
+import { centsFromMoney, invoiceWorkflowFor, moneybird, moneyFromCents, MoneybirdError, salesTaxRates, type MoneybirdContact, type MoneybirdSalesInvoice } from "./client";
 import { externalInvoiceUrl, getInvoiceUrl, moneybirdConfig, publicInvoiceUrl } from "./config";
 export { getInvoiceUrl };
 import {
   creditSplit,
-  dueInDays,
   guestCustomerId,
   invoiceCents,
   invoiceLines,
@@ -25,6 +26,7 @@ import {
 import { INVOICE_MAIL, INVOICE_WORDS } from "./words";
 import { balanceDueOn, daysBetween, serviceFeeCents } from "@/lib/payments/schedule";
 import { hasOnlinePayment, hasUnrecordedPayment, recordingOn } from "./recording";
+import { dueInterval, paymentWindow, termFor, tripEndDay, workflowKind, type PaymentWindow } from "./terms";
 
 /**
  * Keeps a booking's Moneybird invoice in step with the booking (the client's choice, 13 Nov 2026):
@@ -52,6 +54,8 @@ const OPEN_STATES = ["open", "scheduled", "pending_payment", "reminded", "late"]
 /** Errors that a retry cannot fix until something changes; the sweeper leaves them to the team. */
 export const LASTING_ERRORS = ["billing_missing", "no_amount", "total_mismatch", "rejected", "fee_too_high"] as const;
 const SINCE_KEY = "moneybird_since";
+/** Every invoice the portal makes is in English (the client, 30 Dec 2026: the Moneybird workflows are English too). */
+export const INVOICE_LOCALE: Locale = "en";
 
 export type Delivery = "Email" | "Manual";
 type Row = typeof t.$inferSelect;
@@ -174,6 +178,8 @@ export function fromInvoice(inv: MoneybirdSalesInvoice): Partial<Row> {
     ...(payment ? { paymentUrl: payment } : {}),
     sentAt: inv.sent_at ? new Date(inv.sent_at) : (SENT_STATES as readonly string[]).includes(state) ? new Date() : null,
     paidAt: state === "paid" ? (inv.paid_at ? new Date(inv.paid_at) : new Date()) : null,
+    // The due date as Moneybird has it (also after someone changed it there); a draft has none yet
+    ...(/^\d{4}-\d{2}-\d{2}$/.test(inv.due_date ?? "") ? { dueOn: inv.due_date! } : {}),
   };
 }
 
@@ -331,15 +337,29 @@ export async function deleteDraft(id: string): Promise<void> {
 }
 
 /**
- * Days from today until the invoice is due. Paid at booking (the client's rules of 15 Nov 2026): the rest is due when it is
- * charged to the card, 30 days before the ride; everything paid already (plan C, a kept fee) is due at once. Otherwise the
- * corporate or guest payment term.
+ * The payment window the booking's invoice is made with, or null when it is paid in full on confirmation. Only a company
+ * account's booking made on a window has one; the account's window on the day the invoice is made counts, so a change of
+ * window reaches the invoices made after it and no others.
+ */
+export function invoiceTerm(r: Pick<Booking, "invoiceTermsDays">, partner: Pick<Partner, "paymentTermsDays"> | null): PaymentWindow | null {
+  if (!partner || !paymentWindow(r.invoiceTermsDays)) return null;
+  return termFor(partner.paymentTermsDays, r.invoiceTermsDays);
+}
+
+/**
+ * Days from today until the invoice is due (lib/moneybird/terms.ts). A company on a payment window: the window after the
+ * invoice date for the booking fee, the window after the trip for the rest. Everyone else pays in full on confirmation, so
+ * the invoice is due on its own date. A kept fee's invoice is paid already: due at once.
  */
 function firstDueDays(r: Booking, partner: Partner | null, row: Row): number {
-  const corporate = Boolean(partner) || isCorporateBooking(r);
-  const balanceOn = isFeeRow(row) ? null : balanceDueOn(r.paymentPlan, r.pickupAt);
+  if (isFeeRow(row)) return 0;
   const today = amsterdamToday();
-  return r.paymentPlan ? (balanceOn ? Math.max(0, daysBetween(today, balanceOn)) : 0) : dueInDays(corporate, r.pickupAt, today, CORPORATE_TERM_DAYS);
+  const term = invoiceTerm(r, partner);
+  if (term == null) {
+    const balanceOn = balanceDueOn(r.paymentPlan, r.pickupAt);
+    return balanceOn ? Math.max(0, daysBetween(today, balanceOn)) : 0;
+  }
+  return dueInterval({ part: row.part, term, today, tripEnd: tripEndDay(r.pickupAt, r.returnAt) });
 }
 
 /** YYYY-MM-DD, `days` after today in Amsterdam */
@@ -351,15 +371,15 @@ function daysFromToday(days: number): string {
 
 async function createDraft(r: Booking, partner: Partner | null, row: Row, cents: number): Promise<MoneybirdSalesInvoice> {
   const config = moneybirdConfig()!;
-  const locale = spokenLocale(r.locale);
-  const [rates, dict, workflows] = await Promise.all([
+  const locale = INVOICE_LOCALE;
+  const term = invoiceTerm(r, partner);
+  const [rates, dict, workflowId] = await Promise.all([
     salesTaxRates(),
     getDictionary(locale),
-    invoiceWorkflows().catch(() => null),
+    invoiceWorkflowFor(workflowKind(term)).catch(() => undefined),
   ]);
-  const workflowId = workflows?.[locale];
-  if (workflows && !workflowId) console.warn(`[moneybird] no ${locale} invoice workflow: ${r.reference} uses the default workflow, in its language`);
-  const contactId = await ensureContact(r, partner, workflowId);
+  // Only a company's contact keeps the workflow as its own default; a guest's contact is left as Moneybird has it
+  const contactId = await ensureContact(r, partner, partner ? workflowId : undefined);
   const words = INVOICE_WORDS[locale];
   // Close protection added after booking, more than 30 days out, is part of the total: its own line at its own VAT
   const charges = isFeeRow(row)
@@ -391,8 +411,12 @@ async function createDraft(r: Booking, partner: Partner | null, row: Row, cents:
     { services: dict.services, addOns: dict.addOns },
     cents,
   );
-  const balanceOn = isFeeRow(row) ? null : balanceDueOn(r.paymentPlan, r.pickupAt);
+  const balanceOn = isFeeRow(row) || term != null ? null : balanceDueOn(r.paymentPlan, r.pickupAt);
   const firstDue = firstDueDays(r, partner, row);
+  // A company's invoice carries the workflow's own payment conditions (the client's words: bank details and the invoice
+  // number as the reference). An invoice paid on confirmation says so.
+  const conditions = term != null ? null : balanceOn ? words.balanceByCard(longDay(balanceOn, locale)) : isFeeRow(row) ? words.paymentConditions : words.payOnConfirmation;
+  if (term !== row.termDays) await save(row.id, { termDays: term });
   return moneybird<MoneybirdSalesInvoice>("POST", "sales_invoices.json", {
     sales_invoice: {
       contact_id: contactId,
@@ -404,7 +428,7 @@ async function createDraft(r: Booking, partner: Partner | null, row: Row, cents:
       first_due_interval: firstDue,
       language: locale,
       ...(workflowId ? { workflow_id: workflowId } : {}),
-      payment_conditions: balanceOn ? words.balanceByCard(longDay(balanceOn, locale)) : words.paymentConditions,
+      ...(conditions ? { payment_conditions: conditions } : {}),
       details_attributes: lines.map((line) => ({
         description: line.description,
         price: moneyFromCents(line.cents),
@@ -421,8 +445,10 @@ async function createDraft(r: Booking, partner: Partner | null, row: Row, cents:
  * a greeting, the booking, and the due date Moneybird itself shows, so the two never disagree.
  */
 function invoiceEmail(r: Booking, partner: Partner | null, row: Row, inv: MoneybirdSalesInvoice, cents: number): string {
-  const locale = spokenLocale(r.locale);
+  const locale = INVOICE_LOCALE;
   const mail = INVOICE_MAIL[locale];
+  const term = invoiceTerm(r, partner);
+  const link = mollieConfigured() && !isFeeRow(row) ? payLink(r) : null;
   // A draft may not carry its due date yet: the same term the draft was made with gives the same day
   const due = /^\d{4}-\d{2}-\d{2}$/.test(inv.due_date ?? "") ? inv.due_date! : daysFromToday(firstDueDays(r, partner, row));
   const who = partner?.name || r.name;
@@ -435,7 +461,32 @@ function invoiceEmail(r: Booking, partner: Partner | null, row: Row, inv: Moneyb
     `${mail.reference}: ${r.reference}`,
     `${mail.outstanding}: ${formatCurrency(cents / 100)}`,
     `${mail.dueDate}: ${longDay(due, locale)}`,
+    ...(link ? ["", `${mail.payOnline}: ${link}`] : []),
+    ...(term != null && inv.invoice_id ? [mail.payByBank(inv.invoice_id)] : []),
   ].join("\n");
+}
+
+/** The customer's own page for the booking, where it is paid online: the partner's portal, or the guest's link. */
+function payLink(r: Booking): string | null {
+  try {
+    const href = r.corporateContactId
+      ? `${process.env.SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", spokenLocale(r.locale))}?ref=${encodeURIComponent(r.reference)}`
+      : guestUrl(r, spokenLocale(r.locale));
+    return /^https?:\/\//.test(href) ? href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A draft that waited (Moneybird was down, billing details were missing) is dated the day it is sent, so the days to its
+ * due date are worked out again for that day: the rest of the fare stays due the window after the trip.
+ */
+async function freshDue(inv: MoneybirdSalesInvoice, r: Booking, partner: Partner | null, row: Row): Promise<MoneybirdSalesInvoice> {
+  const have = Number(inv.first_due_interval);
+  const want = firstDueDays(r, partner, row);
+  if (inv.first_due_interval == null || !Number.isFinite(have) || have === want) return inv;
+  return moneybird<MoneybirdSalesInvoice>("PATCH", `sales_invoices/${inv.id}.json`, { sales_invoice: { first_due_interval: want } });
 }
 
 export async function send(inv: MoneybirdSalesInvoice, delivery: Delivery, email: string, message?: string): Promise<MoneybirdSalesInvoice> {
@@ -498,6 +549,7 @@ async function issue(row: Row, r: Booking, partner: Partner | null): Promise<Syn
       await release(row.id, { state: "void", creditedAt: new Date(), lastError: null });
       return { status: "done" };
     }
+    inv = await freshDue(inv, r, partner, row);
     let sent = await send(inv, (row.delivery as Delivery) ?? "Email", recipient(r, partner), invoiceEmail(r, partner, row, inv, cents));
     if (!externalInvoiceUrl(sent)) {
       const fresh = await getInvoice(String(sent.id)).catch(() => null);
@@ -729,8 +781,7 @@ export async function creditBooking(requestId: string, feeCents: number, adminId
           group.cents += gross;
           groups.set(key, group);
         }
-        const [booking] = await db.select({ locale: schema.quoteRequests.locale }).from(schema.quoteRequests).where(eq(schema.quoteRequests.id, requestId)).limit(1);
-        const creditLocale = spokenLocale(booking?.locale);
+        const creditLocale = INVOICE_LOCALE;
         const words = INVOICE_WORDS[creditLocale];
         const label = `${words.credit(live.number ?? live.reference)} (${words.cancellationFee}: ${formatCurrency(keep / 100)})`;
         cr = await moneybird<MoneybirdSalesInvoice>("PATCH", `sales_invoices/${cr.id}.json`, {
@@ -749,8 +800,7 @@ export async function creditBooking(requestId: string, feeCents: number, adminId
           },
         });
       } else if (!invoiceSent(cr)) {
-        const [booking] = await db.select({ locale: schema.quoteRequests.locale }).from(schema.quoteRequests).where(eq(schema.quoteRequests.id, requestId)).limit(1);
-        const creditLocale = spokenLocale(booking?.locale);
+        const creditLocale = INVOICE_LOCALE;
         cr = await moneybird<MoneybirdSalesInvoice>("PATCH", `sales_invoices/${cr.id}.json`, {
           sales_invoice: { language: creditLocale },
         });

@@ -343,6 +343,18 @@ export const moneybirdInvoices = pgTable(
     /** 1 for the booking's first invoice, 2 after it was credited and the booking confirmed again, … */
     attempt: integer("attempt").notNull().default(1),
     kind: text("kind", { enum: ["invoice", "credit"] }).notNull(),
+    /**
+     * A company on a payment window gets two invoices per booking (the client, 30 Dec 2026): "booking_fee" (the €12.50
+     * fee, due the window after the invoice date) and "rest" (the rest of the fare, due the window after the trip).
+     * Every other invoice is "full". A credit carries the part of the invoice it credits.
+     */
+    part: text("part", { enum: ["full", "booking_fee", "rest"] }).notNull().default("full"),
+    /** The payment window (days) the invoice was made with. A later change of the account's window does not touch it. */
+    termDays: integer("term_days"),
+    /** The due date Moneybird shows, read back from it (and after the team changes it for this one invoice). */
+    dueOn: date("due_on", { mode: "string" }),
+    dueEditedAt: timestamp("due_edited_at", { withTimezone: true }),
+    dueEditedBy: uuid("due_edited_by").references((): AnyPgColumn => adminUsers.id, { onDelete: "set null" }),
     creditOf: uuid("credit_of").references((): AnyPgColumn => moneybirdInvoices.id),
     moneybirdId: text("moneybird_id"),
     /** The invoice number, once Moneybird has sent it. */
@@ -372,13 +384,15 @@ export const moneybirdInvoices = pgTable(
   },
   (t) => [
     index("moneybird_invoices_request_idx").on(t.requestId, t.createdAt),
-    // One live invoice per booking: a second confirm, or two people at once, cannot make another
-    uniqueIndex("moneybird_invoices_live_key").on(t.requestId).where(sql`${t.kind} = 'invoice' AND ${t.creditedAt} IS NULL`),
+    // One live booking-fee invoice and one live main invoice (full or rest) per booking: a second confirm, or two people
+    // at once, cannot make another
+    uniqueIndex("moneybird_invoices_live_key").on(t.requestId, sql`((${t.part} = 'booking_fee'))`).where(sql`${t.kind} = 'invoice' AND ${t.creditedAt} IS NULL`),
     // One credit per invoice
     uniqueIndex("moneybird_invoices_credit_key").on(t.creditOf).where(sql`${t.kind} = 'credit'`),
     uniqueIndex("moneybird_invoices_moneybird_key").on(t.moneybirdId),
     index("moneybird_invoices_state_idx").on(t.state),
     check("moneybird_invoices_kind", sql`${t.kind} in ('invoice', 'credit')`),
+    check("moneybird_invoices_part", sql`${t.part} in ('full', 'booking_fee', 'rest')`),
     check("moneybird_invoices_credit_link", sql`(${t.kind} = 'credit') = (${t.creditOf} IS NOT NULL)`),
   ],
 );

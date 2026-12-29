@@ -4,7 +4,7 @@ import { and, eq, gte, isNull, lt, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { STOCKED_EXTRA_KEYS } from "@/lib/pricing/extras";
 import { moneybirdConfigured } from "@/lib/moneybird/config";
-import { invoiceWorkflows } from "@/lib/moneybird/client";
+import { workflowList } from "@/lib/moneybird/client";
 import { COMPLIANCE_LABELS, driverCompliance } from "@/lib/drivers/compliance";
 import { complianceColumns, ownVehiclesByDriver } from "@/lib/drivers/dispatch";
 import { amsterdamToday } from "@/lib/drivers/time";
@@ -95,8 +95,8 @@ export async function operationsTodos(): Promise<TodoItem[]> {
   // every invoice, English bookings included, goes out with Dutch words ("Factuur", "Bekijk factuur").
   if (moneybirdConfigured()) {
     // Never hold the dashboard up for Moneybird: no answer within 2 seconds, no to-do this time
-    const workflows = await Promise.race([invoiceWorkflows().catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), 2000))]);
-    if (workflows && !workflows.en) {
+    const workflows = await Promise.race([workflowList().catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), 2000))]);
+    if (workflows && !workflows.some((w) => w.active !== false && (w.type == null || w.type === "InvoiceWorkflow") && w.language === "en")) {
       items.push({
         href: "/admin/financials",
         title: "Moneybird has no English invoice workflow",

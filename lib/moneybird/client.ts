@@ -1,5 +1,6 @@
 import "server-only";
 import { moneybirdConfig, moneybirdInvoiceLink, type MoneybirdConfig } from "./config";
+import { pickWorkflow, type WorkflowKind } from "./terms";
 
 /**
  * A thin client for the parts of Moneybird's API v2 the invoices use. Ids are kept as strings (they are larger than a
@@ -37,6 +38,9 @@ export type MoneybirdSalesInvoice = {
   sent_at?: string | null;
   /** YYYY-MM-DD, from the invoice date and its payment term */
   due_date?: string | null;
+  /** YYYY-MM-DD; a draft has none until it is sent */
+  invoice_date?: string | null;
+  first_due_interval?: number | string | null;
   details?: { id: string; total_price_excl_tax_with_discount?: string; tax_rate_id?: string }[];
 };
 
@@ -298,25 +302,37 @@ export type MoneybirdWorkflow = {
   default?: boolean;
 };
 
-let workflowsPromise: Promise<{ en?: string; nl?: string } | null> | null = null;
+let workflowsPromise: Promise<MoneybirdWorkflow[] | null> | null = null;
 let workflowsAt = 0;
 /** Re-read now and then, so a workflow added in Moneybird is used without a restart, and a failed read is retried later */
 const WORKFLOWS_TTL_MS = 10 * 60_000;
 
-/** Active sales invoice workflows by language ("en" / "nl"), if configured in Moneybird. */
-export function invoiceWorkflows(): Promise<{ en?: string; nl?: string } | null> {
+/** Every workflow Moneybird has (invoice and estimate ones alike), or null when it could not be asked. */
+export function workflowList(): Promise<MoneybirdWorkflow[] | null> {
   if (workflowsPromise && Date.now() - workflowsAt < WORKFLOWS_TTL_MS) return workflowsPromise;
   workflowsAt = Date.now();
   workflowsPromise = moneybird<MoneybirdWorkflow[]>("GET", "workflows.json")
-    .then((list) => {
-      if (!Array.isArray(list)) return null;
-      const active = list.filter((w) => w.active !== false);
-      const en = active.find((w) => w.language === "en" || /english|engels/i.test(w.name))?.id;
-      const nl = active.find((w) => w.language === "nl" || w.language === "nl-be" || /nederlands|dutch/i.test(w.name))?.id;
-      return { en: en ? String(en) : undefined, nl: nl ? String(nl) : undefined };
-    })
+    .then((list) => (Array.isArray(list) ? list : null))
     .catch(() => null);
   return workflowsPromise;
+}
+
+/**
+ * The Moneybird workflow an invoice is sent with (lib/moneybird/terms.ts `pickWorkflow`): a company's 3-day or 7-day
+ * invoice workflow, or the receipt workflow for a booking paid in full on confirmation. The server may name each by id
+ * (MONEYBIRD_WORKFLOW_CORPORATE_3, MONEYBIRD_WORKFLOW_CORPORATE_7, MONEYBIRD_WORKFLOW_PUBLIC); otherwise it is found by
+ * its name, and failing that the default invoice workflow is used. Undefined leaves the choice to Moneybird.
+ */
+export async function invoiceWorkflowFor(kind: WorkflowKind): Promise<string | undefined> {
+  const env = {
+    corporate3: process.env.MONEYBIRD_WORKFLOW_CORPORATE_3,
+    corporate7: process.env.MONEYBIRD_WORKFLOW_CORPORATE_7,
+    public: process.env.MONEYBIRD_WORKFLOW_PUBLIC,
+  };
+  const list = await workflowList();
+  const id = pickWorkflow(list, kind, env);
+  if (list && !id) console.warn(`[moneybird] no invoice workflow found for ${kind}: Moneybird's own default is used`);
+  return id;
 }
 
 export const centsFromMoney = (value: string | number | null | undefined): number => Math.round(Number(value ?? 0) * 100);
