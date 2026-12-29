@@ -3,7 +3,7 @@ import en from "../../lib/i18n/dictionaries/en.json";
 import { guestKey } from "../../lib/quotes/guest-link";
 import { newEmail, seedContact, sql } from "./corporate-helpers";
 import { fillAdminLogin } from "./helpers";
-import { calls, contacts, invoices, startFakeMoneybird } from "./fake-moneybird";
+import { calls, contacts, invoices, startFakeMoneybird, WORKFLOWS } from "./fake-moneybird";
 
 /**
  * Approved bookings become Moneybird invoices (lib/moneybird), checked against a stand-in for Moneybird's API that this
@@ -59,17 +59,19 @@ const REF_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const makeRef = () => `EE-${Array.from({ length: 6 }, () => REF_ALPHABET[Math.floor(Math.random() * REF_ALPHABET.length)]).join("")}`;
 
 let seeded = 0;
-async function seed(opts: { contactId?: string | null; email?: string } = {}) {
+const ymd = (date: Date) => date.toISOString().slice(0, 10);
+const inDays = (days: number, from = new Date()) => ymd(new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate() + days, 12)));
+async function seed(opts: { contactId?: string | null; email?: string; terms?: 3 | 7; pickup?: string } = {}) {
   const db = sql();
   try {
     const reference = makeRef();
     // Each on its own day: the same car at the same time would be refused on approval (the fleet clash check)
-    const pickup = `2031-03-${String(1 + (seeded++ % 28)).padStart(2, "0")}T08:30`;
+    const pickup = opts.pickup ?? `2031-03-${String(1 + (seeded++ % 28)).padStart(2, "0")}T08:30`;
     const email = opts.email ?? newEmail("mb");
     const [row] = await db`
-      insert into quote_requests (reference, status, service, collection, destination, duration_hours, pickup_at, name, email, phone, quoted_amount, price_estimate, vehicle, vehicles, corporate_contact_id, source, locale)
+      insert into quote_requests (reference, status, service, collection, destination, duration_hours, pickup_at, name, email, phone, quoted_amount, price_estimate, vehicle, vehicles, corporate_contact_id, source, locale, invoice_terms_days)
       values (${reference}, 'new', 'hourly', 'Schiphol Airport', null, 2, ${pickup}::text::timestamp, 'Anouk Jansen', ${email}, '+31 6 1234 5678',
-              '457.52', ${db.json(PRICE)}, 'audi', ${db.json([{ key: "audi", count: 1 }])}, ${opts.contactId ?? null}, ${opts.contactId ? "portal" : "website"}, 'en')
+              '457.52', ${db.json(PRICE)}, 'audi', ${db.json([{ key: "audi", count: 1 }])}, ${opts.contactId ?? null}, ${opts.contactId ? "portal" : "website"}, 'en', ${opts.terms ?? null})
       returning id`;
     await db`insert into request_events (request_id, event) values (${row.id}, 'received')`;
     return { id: row.id as string, reference, email };
@@ -78,16 +80,30 @@ async function seed(opts: { contactId?: string | null; email?: string } = {}) {
   }
 }
 
-type Row = { kind: string; number: string | null; state: string; last_error: string | null; total_cents: number | null; unpaid_cents: number | null; fee_cents: number | null; delivery: string | null; moneybird_id: string | null };
+type Row = { id: string; kind: string; part: string; reference: string; term_days: number | null; due_on: string | null; number: string | null; state: string; last_error: string | null; total_cents: number | null; unpaid_cents: number | null; fee_cents: number | null; delivery: string | null; moneybird_id: string | null };
 async function rows(requestId: string): Promise<Row[]> {
   const db = sql();
   try {
-    return (await db`select kind, number, state, last_error, total_cents, unpaid_cents, fee_cents, delivery, moneybird_id from moneybird_invoices where request_id = ${requestId} order by created_at`) as unknown as Row[];
+    return (await db`select id, kind, part, reference, term_days, due_on::text as due_on, number, state, last_error, total_cents, unpaid_cents, fee_cents, delivery, moneybird_id from moneybird_invoices where request_id = ${requestId} order by created_at`) as unknown as Row[];
   } finally {
     await db.end();
   }
 }
-const invoiceRow = async (id: string) => (await rows(id)).find((r) => r.kind === "invoice");
+// The booking's main invoice; a company on a payment window also has one for the booking fee alone
+const invoiceRow = async (id: string) => (await rows(id)).find((r) => r.kind === "invoice" && r.part !== "booking_fee");
+const feeRow = async (id: string) => (await rows(id)).find((r) => r.kind === "invoice" && r.part === "booking_fee");
+/** A company with its billing address and a payment window of so many days. */
+async function seedCompany(days: 3 | 7) {
+  const email = `mb-partner-${Date.now()}-${days}@e2e.ecramexecs.test`;
+  const contactId = await seedContact(email, undefined, "Anouk Jansen", "Orion Holdings B.V.");
+  const db = sql();
+  try {
+    await db`update corporate_contacts set billing_street = 'Herengracht 1', billing_postcode = '1015 BA', billing_city = 'Amsterdam', payment_terms_days = ${days} where id = ${contactId}`;
+  } finally {
+    await db.end();
+  }
+  return { contactId, email: email.replace("mb-partner-", "mb-") };
+}
 
 async function clean() {
   const db = sql();
@@ -201,7 +217,112 @@ test("a partner booking waits for the billing address, then is invoiced to the c
   const company = contacts.get(inv.contact_id)!;
   expect(company).toMatchObject({ company_name: "Orion Holdings B.V.", address1: "Herengracht 1", zipcode: "1015 BA", city: "Amsterdam", tax_number: "NL001234567B01", send_invoices_to_email: partnerEmail });
   expect(String(company.customer_id)).toMatch(/^P-/);
-  expect(inv.first_due_interval).toBe(30);
+  // This company has no payment window (pay at booking): one invoice, due on its own date
+  expect(inv.first_due_interval).toBe(0);
+});
+
+// The client, 30 Dec 2026: a company on 3 or 7 days gets the €12.50 booking fee and the rest of the fare on two invoices.
+test("a company on 7 days gets a booking fee invoice due in 7 days and the rest due 7 days after the trip", async ({ browser }) => {
+  const admin = await signIn(browser);
+  const company = await seedCompany(7);
+  const pickupDay = inDays(60);
+  const booking = await seed({ ...company, terms: 7, pickup: `${pickupDay}T08:30` });
+  expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
+
+  await expect.poll(async () => (await feeRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  const fee = (await feeRow(booking.id))!;
+  const rest = (await invoiceRow(booking.id))!;
+  expect(fee).toMatchObject({ reference: `${booking.reference}-BF`, total_cents: 1513, term_days: 7, state: "open" });
+  expect(rest).toMatchObject({ part: "rest", reference: booking.reference, total_cents: 45752 - 1513, term_days: 7, state: "open" });
+
+  const feeInv = invoices.get(fee.moneybird_id!)!;
+  const restInv = invoices.get(rest.moneybird_id!)!;
+  // The fee: one line of €12.50 excl. VAT at 21%, on the 7-day workflow, due 7 days after the invoice date
+  expect(feeInv.prices_are_incl_tax).toBe(false);
+  expect(feeInv.details.map((d) => [d.price, d.tax_rate_id])).toEqual([["12.50", "900000000000000021"]]);
+  expect(feeInv.workflow_id).toBe(WORKFLOWS[1].id);
+  expect(feeInv.first_due_interval).toBe(7);
+  expect(fee.due_on).toBe(feeInv.due_date);
+  // The rest: every line but the fee, due 7 days after the trip
+  expect(restInv.details.some((d) => d.price === "12.50" && /fee/i.test(d.description))).toBe(false);
+  expect(restInv.workflow_id).toBe(WORKFLOWS[1].id);
+  expect(rest.due_on).toBe(inDays(7, new Date(`${pickupDay}T12:00:00Z`)));
+  // A company's invoice carries the workflow's own payment conditions, not ours
+  expect(restInv.payment_conditions ?? null).toBeNull();
+
+  // The card shows both, each with its due date
+  await admin.goto(`/admin/requests/${booking.id}`);
+  await expect(admin.getByText(t.bookingFeeInvoice, { exact: true })).toBeVisible();
+  await expect(admin.getByText(t.restInvoice, { exact: true })).toBeVisible();
+});
+
+test("more than six months ahead only the booking fee is invoiced; the sweep sends the rest once the trip is six months away", async ({ browser }) => {
+  const admin = await signIn(browser);
+  const company = await seedCompany(3);
+  const booking = await seed({ ...company, terms: 3, pickup: `${inDays(250)}T08:30` });
+  expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
+  await expect.poll(async () => (await feeRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  const fee = (await feeRow(booking.id))!;
+  expect(fee).toMatchObject({ total_cents: 1513, term_days: 3 });
+  expect(invoices.get(fee.moneybird_id!)!.first_due_interval).toBe(3);
+  expect(invoices.get(fee.moneybird_id!)!.workflow_id).toBe(WORKFLOWS[0].id);
+
+  // The sweep leaves the rest alone while the trip is more than six months away
+  await admin.request.post("/api/cron/moneybird", { headers: { Authorization: `Bearer ${CRON}` } });
+  await admin.waitForTimeout(1500);
+  expect(await invoiceRow(booking.id)).toBeUndefined();
+  await admin.goto(`/admin/requests/${booking.id}`);
+  await expect(admin.getByText(t.restLater)).toBeVisible();
+
+  // The trip comes within six months: the next sweep invoices the rest
+  const db = sql();
+  try {
+    await db`update quote_requests set pickup_at = ${`${inDays(150)}T08:30`}::text::timestamp where id = ${booking.id}`;
+  } finally {
+    await db.end();
+  }
+  await admin.request.post("/api/cron/moneybird", { headers: { Authorization: `Bearer ${CRON}` } });
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  expect(await invoiceRow(booking.id)).toMatchObject({ part: "rest", total_cents: 45752 - 1513, term_days: 3 });
+});
+
+test("the team changes one invoice's due date; the account's window stays", async ({ browser }) => {
+  const admin = await signIn(browser);
+  const company = await seedCompany(3);
+  const booking = await seed({ ...company, terms: 3, pickup: `${inDays(250)}T08:30` });
+  expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
+  await expect.poll(async () => (await feeRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  const fee = (await feeRow(booking.id))!;
+
+  await admin.goto(`/admin/requests/${booking.id}`);
+  const due = inDays(10);
+  await admin.getByLabel(t.dueLabel).fill(due);
+  await admin.getByRole("button", { name: t.dueSave }).click();
+  await expect(admin.getByText(t.dueSaved)).toBeVisible();
+  expect(invoices.get(fee.moneybird_id!)!.due_date).toBe(due);
+  expect((await feeRow(booking.id))!).toMatchObject({ due_on: due, term_days: 3 });
+  const db = sql();
+  try {
+    const [contact] = await db`select payment_terms_days from corporate_contacts where id = ${company.contactId}`;
+    expect(contact.payment_terms_days).toBe(3);
+  } finally {
+    await db.end();
+  }
+});
+
+test("a website booking is due on its invoice date, on the receipt workflow", async ({ browser }) => {
+  const admin = await signIn(browser);
+  const booking = await seed();
+  expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  const row = (await invoiceRow(booking.id))!;
+  const inv = invoices.get(row.moneybird_id!)!;
+  expect(row).toMatchObject({ part: "full", term_days: null, total_cents: 45752 });
+  expect(inv.first_due_interval).toBe(0);
+  expect(inv.due_date).toBe(inv.invoice_date);
+  expect(inv.workflow_id).toBe(WORKFLOWS[2].id);
+  expect(await feeRow(booking.id)).toBeUndefined();
 });
 
 test("cancelling waits for the team's choice, then credits all but the cancellation fee", async ({ browser }) => {

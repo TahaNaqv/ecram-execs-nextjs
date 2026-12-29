@@ -59,30 +59,38 @@ test.describe("payment plan", () => {
     expect(planFor(null, "2026-11-15")).toBeNull();
   });
 
-  test("the balance is due 30 days before the ride, the notice 5 days before that", () => {
-    expect(balanceDueOn("B", "2027-03-01T08:00")).toBe("2027-01-30");
-    expect(noticeOn("B", "2027-03-01T08:00")).toBe("2027-01-25");
-    expect(balanceDueOn("A", "2027-03-01 08:00:00")).toBe("2027-01-30");
-    expect(balanceDueOn("C", "2027-03-01T08:00")).toBeNull();
-    expect(balanceDueOn(null, "2027-03-01T08:00")).toBeNull();
+  // The client, 30 Dec 2026: a booking is paid in full once it is confirmed, however far ahead. Only a booking that
+  // agreed to the earlier way (`legacy`) still has the rest charged 30 days before the ride.
+  test("no later charge any more; on the earlier way the balance is due 30 days before the ride, the notice 5 days before that", () => {
+    expect(balanceDueOn("B", "2027-03-01T08:00")).toBeNull();
+    expect(noticeOn("B", "2027-03-01T08:00")).toBeNull();
+    expect(balanceDueOn("A", "2027-03-01 08:00:00")).toBeNull();
+    expect(balanceDueOn("B", "2027-03-01T08:00", true)).toBe("2027-01-30");
+    expect(noticeOn("B", "2027-03-01T08:00", true)).toBe("2027-01-25");
+    expect(balanceDueOn("A", "2027-03-01 08:00:00", true)).toBe("2027-01-30");
+    expect(balanceDueOn("C", "2027-03-01T08:00", true)).toBeNull();
+    expect(balanceDueOn(null, "2027-03-01T08:00", true)).toBeNull();
   });
 
-  test("the fee at booking is €12.50; plan C pays everything; never more than the total", () => {
+  test("everything is paid on confirmation; on the earlier way the fee came first; never more than the total", () => {
     const price = { fee: 1250, feeVat: 263 };
     expect(feeWithVatCents(price)).toBe(1513);
     expect(feeWithVatCents(null)).toBe(1513);
-    expect(upfrontCents("A", 45752, price)).toBe(1250);
-    expect(upfrontCents("B", 45752, price)).toBe(1250);
+    expect(upfrontCents("A", 45752, price)).toBe(45752);
+    expect(upfrontCents("B", 45752, price)).toBe(45752);
     expect(upfrontCents("C", 45752, price)).toBe(45752);
-    expect(upfrontCents("B", 1000, price)).toBe(1000);
+    expect(upfrontCents("A", 45752, price, true)).toBe(1250);
+    expect(upfrontCents("B", 45752, price, true)).toBe(1250);
+    expect(upfrontCents("C", 45752, price, true)).toBe(45752);
+    expect(upfrontCents("B", 1000, price, true)).toBe(1000);
   });
 
-  test("the receipt takes nothing today unless the booking confirms itself", () => {
+  test("the receipt takes nothing today unless the booking confirms itself, and then it takes everything", () => {
     const price = { fee: 1250, feeVat: 263 };
     const far = checkoutSettlement(`${addDays("2026-11-15", 180)}T08:00`, "2026-11-15", 45752, price);
-    expect(far).toMatchObject({ dueTodayKind: "fee", dueTodayCents: 1250, remainingCents: 45752 - 1250, remainingOn: addDays(addDays("2026-11-15", 180), -30) });
+    expect(far).toMatchObject({ dueTodayKind: "full", dueTodayCents: 45752, remainingCents: 0, remainingOn: null });
     const mid = checkoutSettlement(`${addDays("2026-11-15", 60)}T08:00`, "2026-11-15", 45752, price);
-    expect(mid).toMatchObject({ dueTodayKind: "pending", dueTodayCents: 0, remainingCents: 45752 - 1250 });
+    expect(mid).toMatchObject({ dueTodayKind: "pending", dueTodayCents: 0, remainingCents: 45752, remainingOn: null });
     const soon = checkoutSettlement(`${addDays("2026-11-15", 5)}T08:00`, "2026-11-15", 45752, price);
     expect(soon).toMatchObject({ dueTodayKind: "pending", dueTodayCents: 0, remainingCents: 45752, remainingOn: null });
   });

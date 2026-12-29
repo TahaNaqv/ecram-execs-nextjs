@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
  * A stand-in for the parts of Moneybird's API v2 the site uses (lib/moneybird), kept in memory. Started by the Moneybird
  * and payments specs on their own port; the site under test is pointed at it with MONEYBIRD_API_URL. Administration 123,
  * token "test". Controls: POST /__fail?n=N answers the next N calls with a 503; POST /__pay/<id> marks an invoice paid.
+ * Like Moneybird, an invoice's due date is not written: it is its invoice date plus `first_due_interval` days.
  */
 export type Detail = { id: string; description: string; price: string; amount: string; tax_rate_id: string; ledger_account_id: string };
 export type Invoice = {
@@ -14,6 +15,10 @@ export type Invoice = {
   invoice_id: string | null;
   prices_are_incl_tax: boolean;
   first_due_interval: number;
+  /** The day it was sent (a draft: the day it was made), and that day plus `first_due_interval` */
+  invoice_date: string;
+  due_date: string;
+  workflow_id?: string;
   payment_conditions?: string;
   details: Detail[];
   total_price_incl_tax: string;
@@ -51,6 +56,17 @@ export const centsOfDetails = (details: Detail[], pricesAreInclTax = true) =>
     const sign = net < 0 ? -1 : 1;
     return sum + net + sign * Math.round((Math.abs(net) * taxBasisPoints(d.tax_rate_id)) / 10_000);
   }, 0);
+const today = () => new Date().toISOString().slice(0, 10);
+const redate = (inv: Invoice) => {
+  inv.due_date = new Date(Date.parse(`${inv.invoice_date}T12:00:00Z`) + (Number(inv.first_due_interval) || 0) * 86_400_000).toISOString().slice(0, 10);
+};
+/** The client's workflows (30 Dec 2026): companies on 3 or 7 days, and everyone who pays on confirmation. An estimate workflow is never picked. */
+export const WORKFLOWS = [
+  { id: "9001", type: "InvoiceWorkflow", name: "Corporate - 3 days", default: false, active: true, language: "en" },
+  { id: "9002", type: "InvoiceWorkflow", name: "Corporate - 7 days", default: false, active: true, language: "en" },
+  { id: "9003", type: "InvoiceWorkflow", name: "Public - payment on receipt", default: true, active: true, language: "en" },
+  { id: "9004", type: "EstimateWorkflow", name: "Estimates - 3 days", default: true, active: true, language: "en" },
+];
 const recount = (inv: Invoice) => {
   const total = centsOfDetails(inv.details, inv.prices_are_incl_tax);
   inv.total_price_incl_tax = money(total);
@@ -80,6 +96,7 @@ export async function startFakeMoneybird(port: number): Promise<() => Promise<vo
       return send(503, { error: "Service unavailable" });
     }
     let m: RegExpMatchArray | null;
+    if (req.method === "GET" && path === "workflows.json") return send(200, WORKFLOWS);
     if (req.method === "GET" && path === "tax_rates.json")
       return send(200, [
         { id: "900000000000000009", percentage: "9.0", tax_rate_type: "sales_invoice", active: true, country: null },
@@ -114,7 +131,10 @@ export async function startFakeMoneybird(port: number): Promise<() => Promise<vo
         state: "draft",
         invoice_id: null,
         prices_are_incl_tax: s.prices_are_incl_tax,
-        first_due_interval: s.first_due_interval,
+        first_due_interval: s.first_due_interval ?? 0,
+        invoice_date: today(),
+        due_date: today(),
+        workflow_id: s.workflow_id,
         payment_conditions: s.payment_conditions,
         details: s.details_attributes.map((d: Omit<Detail, "id">) => ({ ...d, id: String(nextId++) })),
         total_price_incl_tax: "0",
@@ -125,6 +145,7 @@ export async function startFakeMoneybird(port: number): Promise<() => Promise<vo
         original_sales_invoice_id: null,
       };
       recount(inv);
+      redate(inv);
       invoices.set(inv.id, inv);
       return send(201, inv);
     }
@@ -138,7 +159,10 @@ export async function startFakeMoneybird(port: number): Promise<() => Promise<vo
           if (d._destroy) inv.details = inv.details.filter((x) => x.id !== d.id);
           else inv.details.push({ ...d, id: String(nextId++) });
         }
+        // The days until it is due can be changed, on a sent invoice too; the due date follows
+        if (body.sales_invoice.first_due_interval != null) inv.first_due_interval = Number(body.sales_invoice.first_due_interval);
         recount(inv);
+        redate(inv);
         return send(200, inv);
       }
     }
@@ -154,7 +178,9 @@ export async function startFakeMoneybird(port: number): Promise<() => Promise<vo
         payment_url: `http://127.0.0.1:${port}/pay/${inv.id}`,
         delivery: sending.delivery_method,
         email_address: sending.email_address,
+        invoice_date: today(),
       });
+      redate(inv);
       return send(200, inv);
     }
     if (req.method === "PATCH" && (m = path.match(/^sales_invoices\/(\d+)\/duplicate_creditinvoice\.json$/))) {
