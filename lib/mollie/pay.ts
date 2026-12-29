@@ -72,16 +72,17 @@ export async function paidNet(requestId: string, mode: "test" | "live", opts: { 
 
 const mb = schema.moneybirdInvoices;
 
-/** Settled euros on the live Moneybird invoice (total − unpaid), or 0 when none. */
+/**
+ * Settled euros on the booking's live Moneybird invoices (total − unpaid), or 0 when none: the main invoice, plus the
+ * booking fee's own for a company on a payment window.
+ */
 export async function moneybirdPaidCents(requestId: string): Promise<number> {
   const [row] = await db
     .select({
-      cents: sql<number>`greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)`.mapWith(Number),
+      cents: sql<number>`coalesce(sum(greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)), 0)`.mapWith(Number),
     })
     .from(mb)
-    .where(and(eq(mb.requestId, requestId), eq(mb.kind, "invoice"), isNull(mb.creditedAt)))
-    .orderBy(desc(mb.createdAt))
-    .limit(1);
+    .where(and(eq(mb.requestId, requestId), eq(mb.kind, "invoice"), isNull(mb.creditedAt)));
   return row?.cents ?? 0;
 }
 

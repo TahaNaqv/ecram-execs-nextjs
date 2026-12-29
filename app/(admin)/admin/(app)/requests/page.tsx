@@ -201,7 +201,8 @@ async function moneybirdLinks(ids: string[]): Promise<Map<string, string>> {
       })
       .from(mb)
       .where(and(inArray(mb.requestId, ids), eq(mb.kind, "invoice"), sql`(${mb.number} is not null or ${mb.moneybirdId} is not null)`))
-      .orderBy(desc(mb.createdAt));
+      // The main invoice before the booking fee's own (a company on a payment window has both)
+      .orderBy(sql`(${mb.part} = 'booking_fee')`, desc(mb.createdAt));
     for (const row of found) {
       if (!row.requestId || row.creditedAt || links.has(row.requestId)) continue;
       const href = getInvoiceUrl(row);
@@ -244,10 +245,11 @@ async function paymentSets(rows: QuoteRequest[]) {
       .from(mb)
       .where(and(inArray(mb.requestId, ids), eq(mb.kind, "invoice"), sql`${mb.creditedAt} is null`))
       .orderBy(desc(mb.createdAt));
+    // Summed: a company on a payment window has two live invoices (the booking fee, and the rest of the fare)
     for (const row of bird) {
-      if (!row.id || withInvoice.has(row.id)) continue;
+      if (!row.id) continue;
       withInvoice.add(row.id);
-      birdCents.set(row.id, Number(row.cents));
+      birdCents.set(row.id, (birdCents.get(row.id) ?? 0) + Number(row.cents));
     }
   }
   // Same rule as bookingReceivedCents / the detail page: the larger of Moneybird settled and Mollie net.

@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { buildBookingReceipt } from "@/lib/admin/financial-receipt";
 import { can } from "@/lib/admin/access";
@@ -70,7 +70,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/admin/financ
             .select({ moneybirdId: mb.moneybirdId, number: mb.number })
             .from(mb)
             .where(and(eq(mb.requestId, row.id), eq(mb.kind, "invoice"), isNull(mb.creditedAt)))
-            .orderBy(desc(mb.createdAt))
+            .orderBy(sql`(${mb.part} = 'booking_fee')`, desc(mb.createdAt))
             .limit(1);
 
     if (mbRow?.moneybirdId) {

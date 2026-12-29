@@ -87,11 +87,9 @@ async function commissionByMonth(from: string, introducerIds?: string[]) {
   ), 0)`.mapWith(Number);
 
   const moneybirdPaidSql = sql<number>`coalesce((
-    select greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)
+    select sum(greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0))
     from ${mb}
     where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null
-    order by ${mb.createdAt} desc
-    limit 1
   ), 0)`.mapWith(Number);
 
   const rows = await db

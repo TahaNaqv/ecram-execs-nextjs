@@ -95,14 +95,12 @@ function mollieRefundedSql() {
   ), 0)`;
 }
 
-/** Moneybird settled amount on the live invoice, if any. */
+/** Moneybird settled amount on the live invoices, if any (a company on a payment window has two: the booking fee, and the rest). */
 function moneybirdPaidSql() {
   return sql`coalesce((
-    select greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)
+    select sum(greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0))
     from ${mb}
     where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null
-    order by ${mb.createdAt} desc
-    limit 1
   ), 0)`;
 }
 
@@ -378,7 +376,8 @@ async function attachMoneybird(rows: LedgerRow[]): Promise<Map<string, Moneybird
     })
     .from(mb)
     .where(and(inArray(mb.requestId, rows.map((row) => row.id)), eq(mb.kind, "invoice"), sql`(${mb.number} is not null or ${mb.moneybirdId} is not null)`))
-    .orderBy(desc(mb.createdAt))
+    // The main invoice before the booking fee's own (a company on a payment window has both)
+    .orderBy(sql`(${mb.part} = 'booking_fee')`, desc(mb.createdAt))
     .catch(() => []);
   for (const inv of found) {
     if (!inv.requestId || (!inv.number && !inv.moneybirdId)) continue;

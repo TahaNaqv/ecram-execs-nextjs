@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import nodemailer, { type Transporter } from "nodemailer";
 import { db, schema } from "@/lib/db";
 import type { DriverApplication, QuoteRequest } from "@/lib/db/schema";
@@ -671,7 +671,8 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number, payme
     })
     .from(schema.moneybirdInvoices)
     .where(and(eq(schema.moneybirdInvoices.requestId, q.id), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)))
-    .orderBy(desc(schema.moneybirdInvoices.createdAt))
+    // The main invoice before the booking fee's own (a company on a payment window has both)
+    .orderBy(sql`(${schema.moneybirdInvoices.part} = 'booking_fee')`, desc(schema.moneybirdInvoices.createdAt))
     .limit(1)
     .catch(() => [] as { url: string | null; paymentUrl: string | null; moneybirdId: string | null }[]);
   const receipt = getInvoiceUrl(invoice) || link;
