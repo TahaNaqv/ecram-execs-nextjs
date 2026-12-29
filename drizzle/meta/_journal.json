@@ -365,6 +365,13 @@
       "when": 1797150000000,
       "tag": "0050b_payment_windows_3_7",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797160000000,
+      "tag": "0050c_invoice_parts",
+      "breakpoints": true
     }
   ]
 }

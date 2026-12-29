@@ -57,13 +57,13 @@ export async function refundAction(_prev: PaymentActionState, formData: FormData
   return { error: result.error === "mollie" && result.detail ? `${t.refundMollie} (${result.detail})` : (messages[result.error] ?? t.failed) };
 }
 
-/** Corporate invoice terms for the balance: 7, 14 or 30 days, or the saved card when the value is empty. */
+/** Corporate invoice terms: 3 or 7 days, or pay at booking when the value is empty. */
 export async function setInvoiceTerms(_prev: PaymentActionState, formData: FormData): Promise<PaymentActionState> {
   await requireAdmin();
   const t = (await adminDictionary()).admin.review;
   const id = z.uuid().safeParse(formData.get("requestId"));
   const raw = String(formData.get("terms") ?? "");
-  const terms = raw === "7" || raw === "14" || raw === "30" ? Number(raw) : null;
+  const terms = raw === "3" || raw === "7" ? Number(raw) : null;
   if (!id.success || (raw !== "" && terms === null)) return { error: t.failed };
   await db.update(schema.quoteRequests).set({ invoiceTermsDays: terms, updatedAt: new Date() }).where(eq(schema.quoteRequests.id, id.data));
   refresh();
