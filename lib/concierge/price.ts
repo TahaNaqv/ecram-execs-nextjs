@@ -70,6 +70,43 @@ export async function quoteDraft(draft: Draft, booking: Dictionary["booking"], n
   }
 }
 
+/**
+ * One-way fares for the cars on offer, once the route and pick-up time are known.
+ * Amounts are already formatted. A fare that is not exact is prefixed with "From".
+ */
+export async function oneWayCarFares(draft: Draft, keys: readonly string[], locale: Locale, fromWord: string): Promise<Record<string, string>> {
+  if (draft.mode === "hourly" || !draft.from || !draft.to || !draft.at || keys.length === 0) return {};
+  const fares = await Promise.all(
+    keys.map(async (key) => {
+      try {
+        const price = await priceForRequest(
+          {
+            service: draft.fromKind === "airport" || draft.toKind === "airport" ? "airport_transfer" : "point_to_point",
+            collection: draft.from,
+            destination: draft.to,
+            destinations: (draft.stops ?? []).map((stop) => stop.place),
+            destinationWaits: (draft.stops ?? []).map((stop) => stop.wait),
+            pickupAt: draft.at,
+            durationHours: null,
+            passengers: draft.passengers ?? 1,
+            luggage: draft.bags ?? 0,
+            vehicle: key,
+            vehicles: [{ key, count: 1 }],
+          },
+          "public",
+        );
+        if (!price || !Number.isFinite(price.total) || price.total <= 0) return null;
+        const amount = formatCents(price.total, locale);
+        return [key, price.exact ? amount : `${fromWord} ${amount}`] as const;
+      } catch (error) {
+        console.error("[concierge] could not price a car", key, error);
+        return null;
+      }
+    }),
+  );
+  return Object.fromEntries(fares.filter((item): item is readonly [string, string] => Boolean(item)));
+}
+
 function present(price: Price, booking: Dictionary["booking"], names: ExtraNames, locale: Locale, pickupAt?: string): ChatQuote {
   // The same lines, in the same order, as the receipt a booking made on the website can be downloaded as
   const items = receiptLineItems(price, booking, (price.extras ?? []).map((line) => extraName(names, line))) ?? [];

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import type { PlaceHit } from "@/lib/places/types";
 
 export type ConciergeLocationPickerState = {
   field: "from" | "to" | "stop";
@@ -13,40 +14,76 @@ export type LocationSuggestion = {
   label: string;
   subtitle: string;
   kind: "airport" | "station" | "hotel" | "address";
+  placeKind?: PlaceHit["kind"];
+  source?: PlaceHit["source"];
+  lat?: number;
+  lng?: number;
 };
 
 const QUICK_LOCATIONS: LocationSuggestion[] = [
   {
-    id: "ams",
+    id: "curated-schiphol",
     label: "Amsterdam Airport Schiphol",
     subtitle: "Airport · Schiphol",
     kind: "airport",
+    placeKind: "airport",
+    source: "list",
   },
   {
-    id: "rtm",
+    id: "curated-rotterdam",
     label: "Rotterdam The Hague Airport",
     subtitle: "Airport · Rotterdam",
     kind: "airport",
+    placeKind: "airport",
+    source: "list",
   },
   {
-    id: "asd-cs",
+    id: "curated-amsterdam-centraal",
     label: "Amsterdam Centraal",
     subtitle: "Station · Amsterdam",
     kind: "station",
+    placeKind: "station",
+    source: "list",
   },
   {
-    id: "ein",
+    id: "curated-eindhoven",
     label: "Eindhoven Airport",
     subtitle: "Airport · Eindhoven",
     kind: "airport",
+    placeKind: "airport",
+    source: "list",
   },
   {
-    id: "utr-cs",
+    id: "curated-utrecht-centraal",
     label: "Utrecht Centraal",
     subtitle: "Station · Utrecht",
     kind: "station",
+    placeKind: "station",
+    source: "list",
   },
 ];
+
+function suggestionOf(hit: PlaceHit): LocationSuggestion | null {
+  const id = hit.id?.trim();
+  const label = hit.source === "google" && hit.detail ? `${hit.name}, ${hit.detail}` : hit.name;
+  if (!id || !label.trim()) return null;
+  const kind =
+    hit.kind === "airport" || hit.kind === "aviation"
+      ? "airport"
+      : hit.kind === "station"
+        ? "station"
+        : hit.kind === "hotel"
+          ? "hotel"
+          : "address";
+  return {
+    id,
+    label,
+    subtitle: hit.detail || hit.kind,
+    kind,
+    placeKind: hit.kind,
+    source: hit.source,
+  };
+}
 
 function KindIcon({ kind }: { kind: LocationSuggestion["kind"] }) {
   if (kind === "airport") {
@@ -78,23 +115,40 @@ type Props = {
   onSelect: (value: string, suggestion?: LocationSuggestion) => void;
   /** Called when the suggestion list appears or grows, so the chat can scroll it into view. */
   onExpand?: () => void;
+  /** Shown when the last choice was rejected, so the visitor picks again from the list. */
+  error?: string;
+  chooseFromList?: string;
+  poweredByGoogle?: string;
 };
 
-export function ConciergeLocationPicker({ picker, locale = "en", onSelect, onExpand }: Props) {
+export function ConciergeLocationPicker({
+  picker,
+  locale = "en",
+  onSelect,
+  onExpand,
+  error,
+  chooseFromList,
+  poweredByGoogle,
+}: Props) {
   const inputId = useId();
   const [value, setValue] = useState(picker.query ?? "");
   const [results, setResults] = useState<LocationSuggestion[]>([]);
   const [loading, setLoading] = useState(false);
+  const [google, setGoogle] = useState(false);
+  const [hint, setHint] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const session = useRef<string | null>(null);
   const pickerKey = `${picker.field}\u0000${picker.query ?? ""}`;
   const [seenPicker, setSeenPicker] = useState(pickerKey);
   if (pickerKey !== seenPicker) {
     setSeenPicker(pickerKey);
     setValue(picker.query ?? "");
+    setHint("");
   }
   if (value.trim().length < 2 && (results.length > 0 || loading)) {
     setResults([]);
     setLoading(false);
+    setGoogle(false);
   }
 
   useEffect(() => {
@@ -109,19 +163,24 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect, onExp
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
-        const res = await fetch(
-          `/api/places?q=${encodeURIComponent(q)}&locale=${encodeURIComponent(locale)}`,
-          { signal: controller.signal },
-        );
+        session.current ??= crypto.randomUUID();
+        const qs = new URLSearchParams({ q, session: session.current, lang: locale });
+        const res = await fetch(`/api/places?${qs}`, { signal: controller.signal });
         if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data?.suggestions) && data.suggestions.length > 0) {
-            setResults(data.suggestions.slice(0, 5));
+          const data = (await res.json()) as { items?: PlaceHit[]; google?: boolean };
+          const items = (data.items ?? []).flatMap((hit) => {
+            const suggestion = suggestionOf(hit);
+            return suggestion ? [suggestion] : [];
+          });
+          if (items.length > 0) {
+            setResults(items.slice(0, 6));
+            setGoogle(Boolean(data.google));
+            setHint("");
             return;
           }
         }
       } catch {
-        // Fallback to local filtering on error/abort
+        // Stay on our own list when the search is cancelled or the service is down.
       } finally {
         setLoading(false);
       }
@@ -133,26 +192,16 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect, onExp
           item.subtitle.toLowerCase().includes(lower) ||
           item.kind.toLowerCase().includes(lower),
       );
-
-      setResults(
-        filtered.length > 0
-          ? filtered
-          : [
-              {
-                id: `custom-${lower}`,
-                label: q,
-                subtitle: locale === "nl" ? "Adres of locatie" : "Address or location",
-                kind: "address",
-              },
-            ],
-      );
+      setResults(filtered);
+      setGoogle(false);
+      setHint(filtered.length === 0 ? (chooseFromList ?? (locale === "nl" ? "Kies een locatie uit de lijst." : "Please choose a location from the list.")) : "");
     }, 150);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [value, locale]);
+  }, [value, locale, chooseFromList]);
 
   useEffect(() => {
     if (loading || results.length > 0) onExpand?.();
@@ -171,15 +220,32 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect, onExp
           ? "STOP"
           : "FROM";
 
-  const submitCustom = (e: React.FormEvent) => {
+  const choose = (item: LocationSuggestion) => {
+    if (item.source === "google" && item.id && session.current) {
+      void fetch("/api/places/details", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: item.id, session: session.current }),
+      }).catch(() => {});
+    }
+    session.current = null;
+    onSelect(item.label, item);
+  };
+
+  const submitListed = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = value.trim();
-    if (trimmed) onSelect(trimmed);
+    const typed = value.trim().toLowerCase();
+    const exact = results.find((item) => item.label.toLowerCase() === typed);
+    if (exact) {
+      choose(exact);
+      return;
+    }
+    setHint(chooseFromList ?? (locale === "nl" ? "Kies een locatie uit de lijst." : "Please choose a location from the list."));
   };
 
   return (
     <div className="my-2 space-y-2">
-      <form onSubmit={submitCustom} className="rounded-2xl border border-slate-700/80 bg-[#06122e] px-4 py-3">
+      <form onSubmit={submitListed} className="rounded-2xl border border-slate-700/80 bg-[#06122e] px-4 py-3">
         <label htmlFor={inputId} className="block text-[11px] font-semibold tracking-wider text-slate-300 uppercase">
           {fieldLabel}
         </label>
@@ -191,14 +257,15 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect, onExp
             value={value}
             onChange={(e) => setValue(e.target.value)}
             placeholder="Address, airport, hotel"
+            autoComplete="off"
             className="w-full border-0 bg-transparent text-base font-normal text-white placeholder:text-slate-400 focus:outline-none"
           />
-          {value.trim() && (
-            <button type="submit" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1 text-xs text-white hover:bg-slate-700">
-              {locale === "nl" ? "Gebruik" : "Use"}
-            </button>
-          )}
         </div>
+        {(error || hint) && (
+          <p className="mt-2 mb-0 text-xs text-amber-200" role="alert">
+            {error || hint}
+          </p>
+        )}
       </form>
 
       {(loading || results.length > 0) && (
@@ -212,7 +279,7 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect, onExp
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelect(item.label, item)}
+              onClick={() => choose(item)}
               className="flex w-full items-center gap-3.5 rounded-xl border-0 bg-transparent px-3.5 py-3 text-left transition hover:bg-[#0f1e42] focus:bg-[#0f1e42] focus:outline-none"
             >
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-700/60 bg-[#101e3d] text-slate-200">
@@ -225,6 +292,9 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect, onExp
             </button>
           ))
         )}
+        {google && poweredByGoogle ? (
+          <div className="px-3.5 py-2 text-[11px] text-slate-400">{poweredByGoogle}</div>
+        ) : null}
       </div>
       )}
     </div>

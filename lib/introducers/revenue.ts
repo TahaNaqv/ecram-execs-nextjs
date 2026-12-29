@@ -32,6 +32,16 @@ type PaidBooking = {
 
 const paidInFull = sql`upper(coalesce(${schema.quoteRequests.paymentStatus}, '')) = 'PAID'`;
 
+/** A booking listed on a consolidated corporate invoice that has already been settled. */
+const settledOnConsolidatedInvoice = sql`exists (
+  select 1
+  from ${schema.corporatePeriodInvoices} cpi
+  cross join lateral jsonb_array_elements(coalesce(cpi.settlement->'bookings', '[]'::jsonb)) line
+  where cpi.corporate_account_id = quote_requests.corporate_contact_id
+    and (cpi.state = 'paid' or cpi.paid_at is not null)
+    and line->>'requestId' = quote_requests.id::text
+)`;
+
 function dayOf(value: unknown, fallback: Date) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return amsterdamToday(value);
   if (typeof value === "string") {
@@ -93,6 +103,26 @@ export async function syncCompanyBookings(introducerId?: string) {
     const prev = first.get(row.corporateAccountId);
     if (!prev || row.day < prev) first.set(row.corporateAccountId, row.day);
   }
+  const completed = await db
+    .select({
+      corporateAccountId: schema.quoteRequests.corporateContactId,
+      pickupAt: schema.quoteRequests.pickupAt,
+      createdAt: schema.quoteRequests.createdAt,
+    })
+    .from(schema.quoteRequests)
+    .where(
+      and(
+        inArray(schema.quoteRequests.corporateContactId, accountIds),
+        eq(schema.quoteRequests.status, "completed"),
+        isNull(schema.quoteRequests.declinedAt),
+      ),
+    );
+  for (const row of completed) {
+    if (!row.corporateAccountId) continue;
+    const day = dayOf(row.pickupAt, row.createdAt);
+    const prev = first.get(row.corporateAccountId);
+    if (!prev || day < prev) first.set(row.corporateAccountId, day);
+  }
   for (const link of links) {
     const raw = first.get(link.corporateAccountId) ?? null;
     const day = raw && raw < link.dateOfIntroduction ? link.dateOfIntroduction : raw;
@@ -111,22 +141,38 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
   if (accountIds.length === 0) return [];
   const q = schema.quoteRequests;
   const pay = schema.payments;
-  const mb = schema.moneybirdInvoices;
+  // Qualify both sides: an unqualified "id" inside these subqueries resolves to the inner table, so paid amounts came back as 0.
   const molliePaid = sql<number>`coalesce((
-    select sum(${pay.amountCents} - ${pay.refundedCents} - ${pay.chargedBackCents})
-    from ${pay}
-    where ${pay.requestId} = ${q.id} and ${pay.status} = 'paid'
+    select sum(payments.amount_cents - payments.refunded_cents - payments.charged_back_cents)
+    from payments
+    where payments.request_id = quote_requests.id and payments.status = 'paid'
   ), 0)`.mapWith(Number);
   const moneybirdPaid = sql<number>`coalesce((
-    select case when coalesce(${mb.unpaidCents}, 0) = 0 then coalesce(${mb.totalCents}, 0) else 0 end
-    from ${mb}
-    where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null
-    order by ${mb.createdAt} desc
+    select case
+      when moneybird_invoices.state = 'paid' or moneybird_invoices.paid_at is not null or coalesce(moneybird_invoices.unpaid_cents, 0) = 0 then coalesce(moneybird_invoices.total_cents, 0)
+      else greatest(coalesce(moneybird_invoices.total_cents, 0) - coalesce(moneybird_invoices.unpaid_cents, 0), 0)
+    end
+    from moneybird_invoices
+    where moneybird_invoices.request_id = quote_requests.id and moneybird_invoices.kind = 'invoice' and moneybird_invoices.credited_at is null
+    order by moneybird_invoices.created_at desc
     limit 1
   ), 0)`.mapWith(Number);
+  const consolidatedPaid = sql<number>`coalesce((
+    select max((line->>'unpaidCents')::int)
+    from corporate_period_invoices cpi
+    cross join lateral jsonb_array_elements(coalesce(cpi.settlement->'bookings', '[]'::jsonb)) line
+    where cpi.corporate_account_id = quote_requests.corporate_contact_id
+      and (cpi.state = 'paid' or cpi.paid_at is not null)
+      and line->>'requestId' = quote_requests.id::text
+  ), 0)`.mapWith(Number);
   const paidOn = sql<string | null>`coalesce(
-    (select max(${pay.paidAt}) from ${pay} where ${pay.requestId} = ${q.id} and ${pay.status} = 'paid'),
-    (select ${mb.paidAt} from ${mb} where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null order by ${mb.createdAt} desc limit 1)
+    (select max(payments.paid_at) from payments where payments.request_id = quote_requests.id and payments.status = 'paid'),
+    (select moneybird_invoices.paid_at from moneybird_invoices where moneybird_invoices.request_id = quote_requests.id and moneybird_invoices.kind = 'invoice' and moneybird_invoices.credited_at is null order by moneybird_invoices.created_at desc limit 1),
+    (select max(cpi.paid_at) from corporate_period_invoices cpi
+      cross join lateral jsonb_array_elements(coalesce(cpi.settlement->'bookings', '[]'::jsonb)) line
+      where cpi.corporate_account_id = quote_requests.corporate_contact_id
+        and (cpi.state = 'paid' or cpi.paid_at is not null)
+        and line->>'requestId' = quote_requests.id::text)
   )`;
 
   const rows = await db
@@ -140,10 +186,11 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
       createdAt: q.createdAt,
       molliePaid,
       moneybirdPaid,
+      consolidatedPaid,
       paidOn,
     })
     .from(q)
-    .where(and(inArray(q.corporateContactId, accountIds), paidInFull, isNull(q.declinedAt), sql`${q.status} <> 'cancelled'`));
+    .where(and(inArray(q.corporateContactId, accountIds), sql`(${paidInFull} or ${settledOnConsolidatedInvoice})`, isNull(q.declinedAt), sql`${q.status} <> 'cancelled'`));
 
   const paidRows = rows.length
     ? await db
@@ -162,7 +209,7 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
   for (const row of rows) {
     if (!row.corporateAccountId) continue;
     const paidAt = paidAtByRequest.get(row.id) ?? (row.paidOn ? new Date(row.paidOn) : null);
-    const received = Math.max(row.molliePaid, row.moneybirdPaid);
+    const received = Math.max(row.molliePaid, row.moneybirdPaid, row.consolidatedPaid);
     if (received <= 0) continue;
     const grossCents = received;
     const gross = grossCents / 100;
@@ -171,10 +218,12 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
     if (netCents <= 0) continue;
     const paidDay = paidAt && !Number.isNaN(paidAt.getTime()) ? dayOf(paidAt, row.createdAt) : null;
     const pickupDay = dayOf(row.pickupAt, row.createdAt);
+    // Commission follows the Amsterdam day the money arrived, even when the ride itself is in a later month.
+    const day = paidDay ?? (received > 0 ? dayOf(row.createdAt, row.createdAt) : pickupDay);
     out.push({
       id: row.id,
       corporateAccountId: row.corporateAccountId,
-      day: paidDay ?? pickupDay,
+      day,
       netCents,
       completed: row.status === "completed" || row.status === "paid",
       paidAt: paidAt && !Number.isNaN(paidAt.getTime()) ? paidAt : null,

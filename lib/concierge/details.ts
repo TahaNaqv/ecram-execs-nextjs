@@ -290,6 +290,7 @@ export {
   hasExplicitEditCue,
   pendingChangeField,
   readChangeIntent,
+  readLocationEdit,
   type ChangeField,
   type ChangeIntentOptions,
 } from "./change-intent";

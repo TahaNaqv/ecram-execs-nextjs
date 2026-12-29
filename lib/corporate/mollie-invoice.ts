@@ -7,8 +7,10 @@ import { isLoopbackOrigin, mollieConfig, mollieLiveSite, safeCheckoutUrl } from 
 import { recordPayment } from "@/lib/moneybird/payments";
 import { syncBookingPaymentStatus } from "@/lib/mollie/pay";
 import { notifyTeamSupersededConsolidatedPayment } from "@/lib/email";
-import { consolidatedInvoiceFor, payableLinesForPeriod, unpaidCreditLinesInPeriod, type SettlementBooking } from "./portal-invoices";
+import { consolidatedInvoiceFor, payableLinesForPeriod, type SettlementBooking } from "./portal-invoices";
 import { isBillingPeriod } from "./period-invoice";
+import { bookingTotalEuros } from "@/lib/pricing/rates";
+import { syncCompanyBookings } from "@/lib/introducers/revenue";
 import type { CorporatePaymentTerms } from "./portal-session";
 
 const OPEN = new Set(["open", "pending", "authorized"]);
@@ -100,8 +102,150 @@ async function ensurePeriodRow(
 async function bookingsToSettle(row: PeriodRow, accountId: string, period: string): Promise<SettlementBooking[]> {
   const stored = row.settlement?.bookings?.filter((line) => line.requestId && line.unpaidCents > 0) ?? [];
   if (stored.length > 0) return stored;
-  if (row.state === "paid" || row.paidAt) return unpaidCreditLinesInPeriod(accountId, period, row.paidAt);
   return payableLinesForPeriod(accountId, null, period);
+}
+
+type BookingPayState = {
+  id: string;
+  status: string;
+  paymentStatus: string | null;
+  declinedAt: Date | null;
+  quotedAmount: string | null;
+  priceEstimate: { total?: unknown } | null;
+  paidCents: number;
+  refundedCents: number;
+};
+
+async function bookingPayState(requestId: string): Promise<BookingPayState | null> {
+  const [booking] = await db
+    .select({
+      id: schema.quoteRequests.id,
+      status: schema.quoteRequests.status,
+      paymentStatus: schema.quoteRequests.paymentStatus,
+      declinedAt: schema.quoteRequests.declinedAt,
+      quotedAmount: schema.quoteRequests.quotedAmount,
+      priceEstimate: schema.quoteRequests.priceEstimate,
+    })
+    .from(schema.quoteRequests)
+    .where(eq(schema.quoteRequests.id, requestId))
+    .limit(1);
+  if (!booking) return null;
+  const pays = await db
+    .select({
+      status: schema.payments.status,
+      amountCents: schema.payments.amountCents,
+      refundedCents: schema.payments.refundedCents,
+      chargedBackCents: schema.payments.chargedBackCents,
+    })
+    .from(schema.payments)
+    .where(eq(schema.payments.requestId, requestId));
+  let paidCents = 0;
+  let refundedCents = 0;
+  for (const pay of pays) {
+    if (pay.status !== "paid") continue;
+    refundedCents += pay.refundedCents + pay.chargedBackCents;
+    paidCents += Math.max(0, pay.amountCents - pay.refundedCents - pay.chargedBackCents);
+  }
+  return { ...booking, paidCents, refundedCents };
+}
+
+function bookingTotalCents(booking: BookingPayState) {
+  const euros = bookingTotalEuros(booking);
+  return euros ? Math.round(Number(euros) * 100) : 0;
+}
+
+function fullyRefunded(booking: BookingPayState) {
+  return booking.refundedCents > 0 && booking.paidCents <= 0;
+}
+
+/** Amount still open on a booking, ignoring whether the consolidated invoice is already labelled paid. */
+async function stillDue(lines: SettlementBooking[]): Promise<SettlementBooking[]> {
+  const due: SettlementBooking[] = [];
+  for (const line of lines) {
+    const booking = await bookingPayState(line.requestId);
+    if (!booking || booking.declinedAt || booking.status === "cancelled" || fullyRefunded(booking)) continue;
+    const total = bookingTotalCents(booking);
+    const remaining = total > 0 ? Math.max(0, total - booking.paidCents) : line.unpaidCents;
+    const unpaidCents = Math.min(line.unpaidCents, remaining > 0 ? remaining : 0);
+    if (unpaidCents > 0) due.push({ ...line, unpaidCents });
+  }
+  return due;
+}
+
+async function writeSettledBooking(
+  tx: Pick<typeof db, "insert" | "select" | "update">,
+  line: SettlementBooking,
+  paidAt: Date,
+  settledId: string,
+  settledMode: "test" | "live",
+) {
+  const booking = await bookingPayState(line.requestId);
+  if (!booking || booking.declinedAt || booking.status === "cancelled" || fullyRefunded(booking)) return;
+  const mollieId = allocationId(settledId, line.requestId);
+  if (line.unpaidCents > 0) {
+    await tx
+      .insert(schema.payments)
+      .values({
+        requestId: line.requestId,
+        reference: line.reference,
+        mollieId,
+        mode: settledMode,
+        purpose: "pay",
+        status: "paid",
+        amountCents: line.unpaidCents,
+        paidAt,
+      })
+      .onConflictDoNothing();
+    await tx
+      .update(schema.payments)
+      .set({ status: "paid", paidAt, updatedAt: new Date() })
+      .where(and(eq(schema.payments.mollieId, mollieId), sql`${schema.payments.refundedCents} + ${schema.payments.chargedBackCents} < ${schema.payments.amountCents}`));
+  }
+  await tx
+    .update(schema.quoteRequests)
+    .set({
+      paymentStatus: "PAID",
+      ...(booking.status === "confirmed" ? { status: "paid" as const } : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.quoteRequests.id, line.requestId));
+  await tx
+    .update(schema.moneybirdInvoices)
+    .set({ state: "paid", unpaidCents: 0, paidAt, updatedAt: new Date() })
+    .where(
+      and(
+        eq(schema.moneybirdInvoices.requestId, line.requestId),
+        eq(schema.moneybirdInvoices.kind, "invoice"),
+        isNull(schema.moneybirdInvoices.creditedAt),
+      ),
+    );
+}
+
+async function refreshIntroducerClock(accountId: string) {
+  const [contact] = await db
+    .select({ introducerId: schema.corporateContacts.introducerId })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, accountId))
+    .limit(1);
+  if (contact?.introducerId) await syncCompanyBookings(contact.introducerId).catch(() => undefined);
+}
+
+/** Re-apply booking paidAt and paid amounts for an invoice that is already marked paid. Refunded bookings stay untouched. */
+async function repairSettledBookings(row: PeriodRow, paidAt: Date, settledId: string, mode: "test" | "live") {
+  const snapshot = row.settlement?.bookings?.filter((line) => line.requestId && line.unpaidCents > 0) ?? [];
+  if (snapshot.length === 0 || !settledId) return;
+  const lines = await stillDue(snapshot);
+  const already = snapshot.filter((line) => !lines.some((due) => due.requestId === line.requestId));
+  await db.transaction(async (tx) => {
+    for (const line of [...lines, ...already]) {
+      const booking = await bookingPayState(line.requestId);
+      if (!booking || fullyRefunded(booking) || booking.declinedAt || booking.status === "cancelled") continue;
+      const due = lines.find((item) => item.requestId === line.requestId);
+      await writeSettledBooking(tx, due ?? { ...line, unpaidCents: 0 }, paidAt, settledId, mode);
+    }
+  });
+  await recordSettledInvoices(lines, paidAt, settledId);
+  await refreshIntroducerClock(row.corporateAccountId);
 }
 
 async function recordSettledInvoices(lines: SettlementBooking[], paidAt: Date, paymentId: string) {
@@ -117,7 +261,16 @@ async function recordSettledInvoices(lines: SettlementBooking[], paidAt: Date, p
         .set({ moneybirdRegisteredAt: new Date(), updatedAt: new Date() })
         .where(and(eq(schema.payments.mollieId, mollieId), isNull(schema.payments.moneybirdRegisteredAt)));
     }
-    await syncBookingPaymentStatus(line.requestId).catch(() => undefined);
+    const status = await syncBookingPaymentStatus(line.requestId).catch(() => null);
+    if (status !== "PAID") {
+      const booking = await bookingPayState(line.requestId);
+      if (booking && !fullyRefunded(booking) && !booking.declinedAt && booking.status !== "cancelled" && booking.paidCents > 0) {
+        await db
+          .update(schema.quoteRequests)
+          .set({ paymentStatus: "PAID", updatedAt: new Date() })
+          .where(eq(schema.quoteRequests.id, line.requestId));
+      }
+    }
   }
 }
 
@@ -131,20 +284,20 @@ export async function markConsolidatedPaid(
 ) {
   const current = await periodRow(accountId, period);
   if (!current) return;
-  if (current.state === "paid" || current.paidAt) return;
   const settledId = paymentId || current.molliePaymentId;
   if (!settledId) return;
+  const settledMode = mode ?? mollieConfig()?.mode ?? "live";
+  if (current.state === "paid" || current.paidAt) {
+    await repairSettledBookings(current, current.paidAt ?? paidAt, settledId, settledMode);
+    return;
+  }
   const snapshot = await bookingsToSettle(current, accountId, period);
-  const live = await payableLinesForPeriod(accountId, null, period);
-  const liveById = new Map(live.map((line) => [line.requestId, line.unpaidCents]));
+  const lines = await stillDue(snapshot);
   let surplusCents = 0;
-  const lines = snapshot
-    .map((line) => {
-      const unpaid = liveById.get(line.requestId) ?? 0;
-      if (unpaid < line.unpaidCents) surplusCents += line.unpaidCents - unpaid;
-      return { ...line, unpaidCents: Math.min(line.unpaidCents, unpaid) };
-    })
-    .filter((line) => line.unpaidCents > 0);
+  for (const line of snapshot) {
+    const due = lines.find((item) => item.requestId === line.requestId)?.unpaidCents ?? 0;
+    if (due < line.unpaidCents) surplusCents += line.unpaidCents - due;
+  }
   if (surplusCents > 0) {
     await db
       .update(schema.corporatePeriodInvoices)
@@ -158,8 +311,6 @@ export async function markConsolidatedPaid(
       status: `surplus ${surplusCents}`,
     }).catch((err) => console.error("[corporate] settlement surplus alert failed", err instanceof Error ? err.message : err));
   }
-  const settledMode = mode ?? mollieConfig()?.mode ?? "live";
-
   await db.transaction(async (tx) => {
     const [row] = await tx
       .select()
@@ -183,47 +334,12 @@ export async function markConsolidatedPaid(
       .where(eq(schema.corporatePeriodInvoices.id, row.id));
 
     for (const line of lines) {
-      const mollieId = allocationId(settledId, line.requestId);
-      await tx
-        .insert(schema.payments)
-        .values({
-          requestId: line.requestId,
-          reference: line.reference,
-          mollieId,
-          mode: settledMode,
-          purpose: "pay",
-          status: "paid",
-          amountCents: line.unpaidCents,
-          paidAt,
-        })
-        .onConflictDoNothing();
-      const [booking] = await tx
-        .select({ status: schema.quoteRequests.status })
-        .from(schema.quoteRequests)
-        .where(eq(schema.quoteRequests.id, line.requestId))
-        .limit(1);
-      await tx
-        .update(schema.quoteRequests)
-        .set({
-          paymentStatus: "PAID",
-          ...(booking?.status === "confirmed" ? { status: "paid" as const } : {}),
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.quoteRequests.id, line.requestId));
-      await tx
-        .update(schema.moneybirdInvoices)
-        .set({ state: "paid", unpaidCents: 0, paidAt, updatedAt: new Date() })
-        .where(
-          and(
-            eq(schema.moneybirdInvoices.requestId, line.requestId),
-            eq(schema.moneybirdInvoices.kind, "invoice"),
-            isNull(schema.moneybirdInvoices.creditedAt),
-          ),
-        );
+      await writeSettledBooking(tx, line, paidAt, settledId, settledMode);
     }
   });
 
   await recordSettledInvoices(lines, paidAt, settledId);
+  await refreshIntroducerClock(accountId);
 }
 
 async function readPayment(id: string) {
@@ -262,7 +378,12 @@ export async function refreshConsolidatedPayment(accountId: string, period: stri
   const row = await periodRow(accountId, period);
   if (!row) return row;
   if (!row.molliePaymentId || !/^tr_\w{4,40}$/.test(row.molliePaymentId)) return row;
-  if (row.state === "paid" || row.paidAt) return row;
+  if (row.state === "paid" || row.paidAt) {
+    if (row.molliePaymentId) {
+      await markConsolidatedPaid(accountId, period, row.paidAt ?? new Date(), row.paymentUrl, row.molliePaymentId);
+    }
+    return periodRow(accountId, period);
+  }
   if (row.totalCents == null || row.totalCents <= 0) return row;
   try {
     const payment = await readPayment(row.molliePaymentId);

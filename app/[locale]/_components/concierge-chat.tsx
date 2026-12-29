@@ -23,6 +23,7 @@ import {
   type LocationSuggestion,
 } from "./location-picker";
 import { ConciergeGuestsCard, type GuestsPickerValue } from "./concierge-guests";
+import { sameConciergePlace } from "@/lib/concierge/places";
 import type { BookingCopy } from "./booking/copy";
 import type { Locale } from "@/lib/i18n/config";
 
@@ -46,6 +47,8 @@ type Message = {
   picker?: "at";
   /** Location picker for from / to / stop under this message */
   locationPicker?: ConciergeLocationPickerState;
+  /** Ask whether the visitor wants to change pick-up or drop-off. */
+  locationChoices?: boolean;
   /** Fleet key highlighted as the fit for this party and luggage. */
   recommendedKey?: string;
   /** Fleet keys highlighted as the fit for this party and luggage. */
@@ -146,6 +149,10 @@ type Copy = {
   pickerPickup: string;
   pickerUse: string;
   pickerMessagePickup: string;
+  sameDropoff?: string;
+  changePickup?: string;
+  changeDropoff?: string;
+  pickLocationFromList?: string;
   faqLabel: string;
   inputLabel: string;
   inputPlaceholder: string;
@@ -208,6 +215,7 @@ export type CardCopy = {
   carRate: string;
   /** "{price} / hour · {day}" when a booking crosses into another rate-card day */
   carRateDay: string;
+  poweredByGoogle?: string;
   rateWeekday: string;
   rateSaturday: string;
   rateSunday: string;
@@ -395,6 +403,7 @@ export function ConciergeChat({
   }
   /** Null until the live fleet has been read. The car picker stays hidden until then. */
   const [bookableKeys, setBookableKeys] = useState<string[] | null>(null);
+  const [locationError, setLocationError] = useState("");
   const paused = useRef(false);
   const log = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -608,6 +617,13 @@ export function ConciergeChat({
         }
       }
 
+      if (typeof data.reply === "string" && copy.sameDropoff && data.reply.includes(copy.sameDropoff)) {
+        setLocationError(copy.sameDropoff);
+        if (!pickerState) pickerState = { field: "to" };
+      } else if (!pickerState || pickerState.field !== "to") {
+        setLocationError("");
+      }
+
       setMessages((prev) => [
         ...prev,
         {
@@ -618,13 +634,14 @@ export function ConciergeChat({
           fleet: Array.isArray(data.fleet)
             ? data.fleet.flatMap((item: unknown) => {
                 if (!item || typeof item !== "object") return [];
-                const card = item as { key?: unknown; name?: unknown; image?: unknown; seats?: unknown };
+                const card = item as { key?: unknown; name?: unknown; image?: unknown; seats?: unknown; fare?: unknown };
                 if (typeof card.key !== "string" || typeof card.name !== "string") return [];
                 return [{
                   key: card.key,
                   name: card.name,
                   image: typeof card.image === "string" ? card.image : undefined,
                   seats: typeof card.seats === "number" ? card.seats : null,
+                  fare: typeof card.fare === "string" ? card.fare : undefined,
                 }];
               })
             : undefined,
@@ -634,6 +651,7 @@ export function ConciergeChat({
           extrasInteractive: showExtras ? Boolean(carouselInteractive) : false,
           picker: data.picker === "at" && !updatedDraft.at ? "at" : undefined,
           locationPicker: pickerState,
+          locationChoices: data.locationChoices === true,
           recommendedKeys: (() => {
             const fromCar =
               data.recommendedCar && typeof data.recommendedCar === "object" && Array.isArray((data.recommendedCar as { recommendedVehicleIds?: unknown }).recommendedVehicleIds)
@@ -692,6 +710,7 @@ export function ConciergeChat({
     setReady(null);
     setQuote(null);
     setRevising(false);
+    setLocationError("");
     field.current?.focus();
   }
 
@@ -748,23 +767,48 @@ export function ConciergeChat({
     const cleanLabel = selectedLabel.trim();
     if (!cleanLabel) return;
 
+    if (!suggestion?.id) return;
+
     const kind =
-      suggestion?.kind === "airport" ||
-      suggestion?.kind === "station" ||
-      suggestion?.kind === "hotel"
-        ? suggestion.kind
-        : "place";
+      suggestion.placeKind === "airport" ||
+      suggestion.placeKind === "aviation" ||
+      suggestion.placeKind === "station" ||
+      suggestion.placeKind === "hotel" ||
+      suggestion.placeKind === "place"
+        ? suggestion.placeKind
+        : suggestion.kind === "airport" || suggestion.kind === "station" || suggestion.kind === "hotel"
+          ? suggestion.kind
+          : "place";
+
+    if (
+      pickerState.field === "to" &&
+      draft.mode !== "hourly" &&
+      sameConciergePlace(
+        { text: typeof draft.from === "string" ? draft.from : "", id: typeof draft.fromId === "string" ? draft.fromId : null, lat: typeof draft.fromLat === "number" ? draft.fromLat : null, lng: typeof draft.fromLng === "number" ? draft.fromLng : null },
+        { text: cleanLabel, id: suggestion.id, lat: suggestion.lat ?? null, lng: suggestion.lng ?? null },
+      )
+    ) {
+      setLocationError(copy.sameDropoff || "Your drop-off location cannot be the same as your pick-up location. Please select a different destination from the selector.");
+      return;
+    }
+    setLocationError("");
 
     const next: Record<string, unknown> = { ...draft };
     if (pickerState.field === "to") {
       next.to = cleanLabel;
       next.toKind = kind;
+      next.toId = suggestion.id;
+      if (typeof suggestion.lat === "number") next.toLat = suggestion.lat;
+      if (typeof suggestion.lng === "number") next.toLng = suggestion.lng;
     } else if (pickerState.field === "stop") {
       const prevStops = Array.isArray(draft.stops) ? draft.stops : [];
       next.stops = [...prevStops, { place: cleanLabel, wait: 0 }];
     } else {
       next.from = cleanLabel;
       next.fromKind = kind;
+      next.fromId = suggestion.id;
+      if (typeof suggestion.lat === "number") next.fromLat = suggestion.lat;
+      if (typeof suggestion.lng === "number") next.fromLng = suggestion.lng;
     }
 
     setDraft(next);
@@ -988,6 +1032,7 @@ export function ConciergeChat({
                     locale={locale as Locale}
                     at={typeof draft.at === "string" ? draft.at : undefined}
                     hours={typeof draft.hours === "number" ? draft.hours : undefined}
+                    kindOfRide={draft.mode === "hourly" ? "hourly" : "oneway"}
                     recommendedKey={m.recommendedKey}
                     recommendedKeys={m.recommendedKeys}
                     recommendedLabel={locale === "nl" ? "Aanbevolen" : "Recommended"}
@@ -1057,6 +1102,9 @@ export function ConciergeChat({
                   <ConciergeLocationPicker
                     picker={m.locationPicker}
                     locale={locale}
+                    error={locationError}
+                    chooseFromList={copy.pickLocationFromList}
+                    poweredByGoogle={cardCopy.poweredByGoogle}
                     onSelect={(selectedLabel, suggestion) =>
                       chooseLocation(m.locationPicker!, selectedLabel, suggestion)
                     }
@@ -1074,6 +1122,25 @@ export function ConciergeChat({
                     closeProtectionRates={m.closeProtectionRates}
                     onChange={(tier) => chooseCloseProtection(tier, m.closeProtectionRates)}
                   />
+                </div>
+              )}
+
+              {m.locationChoices && i === messages.length - 1 && !waiting && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => sendMessage(copy.changePickup || "Pick-up (FROM)")}
+                    className="px-3.5 py-1.5 rounded-full border border-ink-400 bg-ink-800 text-ink-100 hover:text-ink-950 hover:border-white hover:bg-white text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    {copy.changePickup || "Pick-up (FROM)"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendMessage(copy.changeDropoff || "Drop-off (TO)")}
+                    className="px-3.5 py-1.5 rounded-full border border-ink-400 bg-ink-800 text-ink-100 hover:text-ink-950 hover:border-white hover:bg-white text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    {copy.changeDropoff || "Drop-off (TO)"}
+                  </button>
                 </div>
               )}
 

@@ -638,7 +638,13 @@
     "pickerLead": "Boekingen moeten minstens {hours} uur van tevoren worden geplaatst (Nederlandse tijd).",
     "pickerLeadOne": "Boekingen moeten minstens 1 uur van tevoren worden geplaatst (Nederlandse tijd).",
     "pickerLeadNone": "Boekingen mogen vanaf nu worden geplaatst (Nederlandse tijd).",
-    "pickerMessagePickup": "Ophalen: {when}."
+    "pickerMessagePickup": "Ophalen: {when}.",
+    "sameDropoff": "Uw afzetlocatie kan niet hetzelfde zijn als uw ophaallocatie. Kies een andere bestemming in de selector.",
+    "changeLocationAsk": "Wilt u het ophaalpunt (FROM) of het afzetpunt (TO) wijzigen?",
+    "changePickup": "Ophalen (FROM)",
+    "changeDropoff": "Afzetten (TO)",
+    "pickLocationFromList": "Kies een locatie uit de lijst.",
+    "carFareFrom": "Vanaf {price}"
   },
   "finalCta": {
     "eyebrow": "AFGESTEMD OP UW RIT",

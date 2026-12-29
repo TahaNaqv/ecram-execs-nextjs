@@ -39,6 +39,13 @@ export type Draft = {
   to?: string;
   fromKind?: PlaceKind;
   toKind?: PlaceKind;
+  /** Place id from the verified location selector, when the visitor picked one. */
+  fromId?: string;
+  toId?: string;
+  fromLat?: number;
+  fromLng?: number;
+  toLat?: number;
+  toLng?: number;
   stops?: { place: string; wait: number }[];
   hours?: number;
   at?: string;
@@ -67,6 +74,10 @@ export type Draft = {
 export type DraftKey = keyof Draft;
 
 const WALL_CLOCK = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const coord = (v: unknown, min: number, max: number) => {
+  const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+  return typeof n === "number" && Number.isFinite(n) && n >= min && n <= max ? n : undefined;
+};
 const text = (max: number) => (v: unknown) => {
   const clean = typeof v === "string" ? plain(v).trim().replace(/[ \t]+/g, " ").slice(0, max) : "";
   return clean || undefined;
@@ -88,6 +99,12 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
   to: text(200),
   fromKind: oneOf(PLACE_KINDS),
   toKind: oneOf(PLACE_KINDS),
+  fromId: text(300),
+  toId: text(300),
+  fromLat: (v) => coord(v, -90, 90),
+  fromLng: (v) => coord(v, -180, 180),
+  toLat: (v) => coord(v, -90, 90),
+  toLng: (v) => coord(v, -180, 180),
   stops: (v) => {
     if (!Array.isArray(v)) return undefined;
     return v
@@ -247,8 +264,8 @@ const FIELD_OF: Record<string, DraftKey> = {
 export function tripOf(draft: Draft, canTowByKey?: Record<string, boolean>): Trip {
   const trip = emptyTrip();
   trip.mode = draft.mode ?? "oneway";
-  trip.from = { text: draft.from ?? "", id: null, kind: draft.fromKind ?? null };
-  trip.to = { text: trip.mode === "oneway" ? (draft.to ?? "") : "", id: null, kind: draft.toKind ?? null };
+  trip.from = { text: draft.from ?? "", id: draft.fromId ?? null, kind: draft.fromKind ?? null };
+  trip.to = { text: trip.mode === "oneway" ? (draft.to ?? "") : "", id: trip.mode === "oneway" ? (draft.toId ?? null) : null, kind: draft.toKind ?? null };
   trip.stops = trip.mode === "oneway" ? (draft.stops ?? []) : [];
   trip.hours = trip.mode === "hourly" ? (draft.hours ?? "") : "";
   trip.at = draft.at ?? "";

@@ -30,8 +30,8 @@ export const BOOKING_TOOL = {
         description:
           '"oneway" when they say one way, one-way, one way ride, or transfer (from A to B, optionally with stops). "hourly" when they say hourly, by the hour, or chauffeur by the hour. Record it as soon as they say so, and do not ask again.',
       },
-      from: text("Pick-up place: an address, airport, hotel or station"),
-      to: text("Destination (one way only)"),
+      from: text("Do not record a pick-up from free text or a typo. The visitor must choose it in the location selector."),
+      to: text("Do not record a destination from free text or a typo. The visitor must choose it in the location selector."),
       fromKind: {
         type: ["string", "null"],
         enum: [...PLACE_KINDS, null],

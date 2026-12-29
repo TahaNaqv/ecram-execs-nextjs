@@ -634,7 +634,13 @@
     "pickerLead": "Bookings must be placed at least {hours} hours ahead (Netherlands time).",
     "pickerLeadOne": "Bookings must be placed at least 1 hour ahead (Netherlands time).",
     "pickerLeadNone": "Bookings may be placed for any time from now (Netherlands time).",
-    "pickerMessagePickup": "Pick-up: {when}."
+    "pickerMessagePickup": "Pick-up: {when}.",
+    "sameDropoff": "Your drop-off location cannot be the same as your pick-up location. Please select a different destination from the selector.",
+    "changeLocationAsk": "Would you like to change the pick-up location (FROM) or the drop-off location (TO)?",
+    "changePickup": "Pick-up (FROM)",
+    "changeDropoff": "Drop-off (TO)",
+    "pickLocationFromList": "Please choose a location from the list.",
+    "carFareFrom": "From {price}"
   },
   "finalCta": {
     "eyebrow": "TAILORED TO YOUR JOURNEY",

@@ -31,7 +31,7 @@ export type CarsCopy = {
   close: string;
 };
 
-export type CarOffer = { key: string; name: string; image?: string; seats?: number | null };
+export type CarOffer = { key: string; name: string; image?: string; seats?: number | null; fare?: string };
 
 type ShownCar = {
   key: string;
@@ -69,7 +69,7 @@ const Chevron = ({ direction }: { direction: "left" | "right" }) => (
  * each car its seats, a button to choose it and one for its photos and answers (the dialog the booking flow uses). The last
  * slide is "no preference". Choosing is the visitor's own act; the chat turns it into their message and into the booking draft.
  */
-export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose, onCount, onConfirm, confirmLabel, fewerLabel, moreLabel, copy, fleetDict, locale, at, hours, recommendedKey, recommendedKeys, recommendedLabel }: {
+export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose, onCount, onConfirm, confirmLabel, fewerLabel, moreLabel, copy, fleetDict, locale, at, hours, kindOfRide, recommendedKey, recommendedKeys, recommendedLabel }: {
   /** The cars on offer (the server leaves out the ones the team has switched off) */
   keys: string[];
   /** Live fleet cards from Admin Fleet, including cars that are not in the printed list. */
@@ -91,6 +91,8 @@ export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose
   at?: string;
   /** Booked hours. A transfer uses the two-hour minimum until its drive is timed. */
   hours?: number;
+  /** One-way cards show the route fare. Hourly cards show the hourly rate. */
+  kindOfRide?: "oneway" | "hourly";
   /** Fleet key of the car that fits this party and luggage. */
   recommendedKey?: string;
   /** Fleet keys of the cars that fit this party and luggage. */
@@ -132,6 +134,10 @@ export function CarCarousel({ keys, offers = [], selected, counts = {}, onChoose
   const split = days.length > 1;
   const dayName = (day: DayKind) => (day === "sunday" ? copy.sunday : day === "saturday" ? copy.saturday : copy.weekday);
   const rateText = (key: string) => {
+    if (kindOfRide !== "hourly") {
+      const offer = offers.find((item) => item.key === key || item.key === (normalizeVehicleKey(key) ?? key));
+      return offer?.fare?.trim() || null;
+    }
     if (!copy.rate) return null;
     const parts = days.flatMap((day) => {
       const rate = displayHourly(key, "public", day);

@@ -89,3 +89,38 @@ export function readChangeIntent(message: string, options: ChangeIntentOptions |
   if (!wantsChange) return null;
   return named;
 }
+
+const LOCATION_ASK =
+  /would you like to change the pick-?up location \(from\) or the drop-?off location \(to\)|wilt u het ophaalpunt \(from\) of het afzetpunt \(to\) wijzigen/i
+
+const SELECTOR_OR_LOCATION =
+  /\b(?:(?:give|show|open|send)\s+(?:me\s+)?(?:the\s+)?(?:location\s+)?selector|location\s+selector|change\s+(?:the\s+)?(?:location|place|address)|(?:another|different|other)\s+(?:location|place|address)|wijzig\s+(?:de\s+)?(?:locatie|plaats)|andere\s+(?:locatie|plaats)|selector)\b/i;
+
+const PICKUP_CHOICE =
+  /^(?:pick-?up(?:\s*\(from\))?|from|ophalen(?:\s*\(from\))?|ophaalpunt)\s*[.?!]?\s*$/i;
+
+const DROPOFF_CHOICE =
+  /^(?:drop-?off(?:\s*\(to\))?|to|destination|afzetten(?:\s*\(to\))?|afzetpunt|bestemming)\s*[.?!]?\s*$/i;
+
+/**
+ * A request to change a location through the verified selector.
+ * "ask" means the visitor did not say whether they mean pick-up or drop-off.
+ */
+export function readLocationEdit(message: string, lastAssistant = ""): "from" | "to" | "ask" | null {
+  const text = message.trim();
+  if (!text) return null;
+
+  if (LOCATION_ASK.test(lastAssistant)) {
+    if (PICKUP_CHOICE.test(text)) return "from";
+    if (DROPOFF_CHOICE.test(text)) return "to";
+  }
+
+  const namedPickup = /\b(?:pick[\s-]?ups?|collections?|ophalen|ophalpunt|pick[\s-]?up point)\b/i.test(text);
+  const namedDropoff = /\b(?:drop[\s-]?offs?|destinations?|afzetten|afzetpunt|bestemming)\b/i.test(text);
+  const wantsSelector = SELECTOR_OR_LOCATION.test(text) || (hasExplicitEditCue(text) && /\b(?:location|place|address|locatie|plaats|adres)\b/i.test(text));
+
+  if (namedPickup && (wantsSelector || hasExplicitEditCue(text) || LOCATION_ASK.test(lastAssistant))) return "from";
+  if (namedDropoff && (wantsSelector || hasExplicitEditCue(text) || LOCATION_ASK.test(lastAssistant))) return "to";
+  if (wantsSelector) return "ask";
+  return null;
+}

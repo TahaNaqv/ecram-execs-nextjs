@@ -1857,6 +1857,7 @@ import {
   readWallClock,
   type ChangeField,
 } from "@/lib/concierge/details";
+import { readLocationEdit } from "@/lib/concierge/change-intent";
 import {
   BOOKING_TOOL,
   SHOW_CARS_TOOL,
@@ -1894,7 +1895,8 @@ import {
   formatCents,
 } from "@/lib/pricing/rates";
 import { CHAT_EXTRA_KEYS, EXTRAS, extraName, TRAILER_KEY, trailerHourlyRates, type ExtraNames } from "@/lib/pricing/extras";
-import { quoteDraft, type ChatQuote } from "@/lib/concierge/price";
+import { oneWayCarFares, quoteDraft, type ChatQuote } from "@/lib/concierge/price";
+import { samePickupAndDropoff } from "@/lib/concierge/places";
 import {
   asksAboutPrice,
   bookingRulesReply,
@@ -1960,17 +1962,13 @@ function absorbExplicitLocations(draft: Draft, message: string, minHours?: numbe
   const mode = mergeServiceMode(draft, trimmed);
   if (mode) next.mode = mode;
 
-  const pickupMatch =
-    trimmed.match(/^(?:pick\s*up\s+from|ophalen\s+vanaf)\s+(.+)$/i) ??
-    trimmed.match(/^from\s+(.+)$/i);
+  const pickupMatch = trimmed.match(/^(?:pick\s*up\s+from|ophalen\s+vanaf)\s+(.+)$/i);
   if (pickupMatch?.[1]?.trim()) {
     next.from = pickupMatch[1].trim();
     if (!next.mode) next.mode = "oneway";
   }
 
-  const dropoffMatch =
-    trimmed.match(/^(?:drop[\s-]*off\s+(?:at|to)|afzetten\s+(?:bij|naar))\s+(.+)$/i) ??
-    trimmed.match(/^to\s+(.+)$/i);
+  const dropoffMatch = trimmed.match(/^(?:drop[\s-]*off\s+(?:at|to)|afzetten\s+(?:bij|naar))\s+(.+)$/i);
   if (dropoffMatch?.[1]?.trim()) {
     next.to = dropoffMatch[1].trim();
     if (!next.mode) next.mode = "oneway";
@@ -2396,6 +2394,35 @@ function flowAck(
 const SIDE_QUESTION =
   /\?\s*$|^\s*(?:what|how|why|when|where|which|who|can|could|do|does|is|are|will|would|wat|hoe|waarom|wanneer|waar|welke|kan|kunt|zijn)\b/i;
 const PICKER_MESSAGE = /^\s*(?:pick\s*up\s+from|drop[\s-]*off\s+(?:at|to)|pick-up:|ophalen\s+vanaf|afzetten\s+(?:bij|naar))/i;
+const SERVICE_ONLY =
+  /^(?:(?:a\s+)?(?:one[\s-]?way|oneway)(?:\s+(?:transfer|ride|trip))?|hourly|by the hour|chauffeur by the hour|transfer|enkele reis|per uur)$/i;
+const LOCATION_PATCH_KEYS = ["from", "to", "fromKind", "toKind", "fromId", "toId", "fromLat", "fromLng", "toLat", "toLng"] as const;
+
+function withoutLocationWrites(patch: unknown): unknown {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;
+  const next = { ...(patch as Record<string, unknown>) };
+  for (const key of LOCATION_PATCH_KEYS) delete next[key];
+  return next;
+}
+
+function clearDropoff(draft: Draft): Draft {
+  const next = { ...draft };
+  delete next.to;
+  delete next.toId;
+  delete next.toKind;
+  delete next.toLat;
+  delete next.toLng;
+  return next;
+}
+
+function placeQuery(message: string): string | undefined {
+  const cleaned = message
+    .replace(/\b(?:i want to go to|i would like to go to|please take me to|drop(?: me)?(?: off)?(?: at| to)?|pick(?: me)? up(?: from| at)?|ik wil naar|breng me naar|ophalen (?:vanaf|bij)|afzetten (?:bij|naar))\b/gi, " ")
+    .replace(/[?!.,]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length >= 2 && cleaned.length <= 80 ? cleaned : undefined;
+}
 
 /** The pickers send the choice as a message: confirm it when the draft really holds it (the browser may already have stored it). */
 function ackFromMessage(message: string, locale: string, first: string, draft: Draft): string {
@@ -3121,6 +3148,8 @@ export async function POST(req: Request) {
       );
     }
     const keptServiceMode = incoming.mode;
+    const duplicateDropoff = samePickupAndDropoff(incoming);
+    if (duplicateDropoff) incoming = clearDropoff(incoming);
 
     const wantsToBook =
       journeyDraft(incoming) ||
@@ -3128,7 +3157,7 @@ export async function POST(req: Request) {
       /\b(book|booking|boek|boeking|reserve|reservation|reserveer|reservering|i would like to book|ik wil (graag )?boeken)\b/i.test(message);
 
     let contactPreface: string | null = null;
-    const finish = (
+    const finish = async (
       payload: { reply: string; handoff: boolean } & Record<string, unknown>,
       meta: ConciergeMessageMeta = {},
       draftNow: Draft = incoming,
@@ -3189,6 +3218,11 @@ export async function POST(req: Request) {
       }
       if (offeredCars.length > 0 && payload.fleet == null) {
         const offered = new Set(offeredCars);
+        const pricedDraft = (payload.draft && typeof payload.draft === "object" ? payload.draft : draftNow) as Draft;
+        const fares =
+          pricedDraft.mode === "hourly"
+            ? {}
+            : await oneWayCarFares(pricedDraft, offeredCars, locale, locale === "nl" ? "Vanaf" : "From");
         payload.fleet = liveOffers
           .filter((offer) => offered.has(offer.key) || offered.has(normalizeVehicleKey(offer.key) ?? offer.key))
           .map((offer) => ({
@@ -3196,6 +3230,7 @@ export async function POST(req: Request) {
             name: offer.name,
             image: offer.images?.[0],
             seats: offer.seats ?? null,
+            ...(fares[offer.key] ? { fare: fares[offer.key] } : {}),
           }));
       }
       return NextResponse.json(payload);
@@ -3264,6 +3299,10 @@ export async function POST(req: Request) {
             : {}),
           ...(assessed.ready && pricedQuote ? { quote: pricedQuote } : {}),
           ...(!assessed.ready && assessed.missing.includes("extras") ? bookingExtrasPayload(dict.addOns, locale, extrasFor(draft)) : {}),
+          ...(!assessed.ready && !draft.from ? { locationPicker: { field: "from" as const } } : {}),
+          ...(!assessed.ready && draft.from && draft.mode !== "hourly" && (!draft.to || assessed.errors.to || assessed.missing.includes("to"))
+            ? { locationPicker: { field: "to" as const } }
+            : {}),
         },
       };
     };
@@ -3349,6 +3388,87 @@ export async function POST(req: Request) {
           incoming,
         );
       }
+    }
+
+    if (duplicateDropoff) {
+      return finish(
+        {
+          reply: section.sameDropoff,
+          handoff: false,
+          draft: incoming,
+          locationPicker: { field: "to" },
+        },
+        {},
+        incoming,
+      );
+    }
+
+    const locationEdit = hasLeadContact(incoming) ? readLocationEdit(message, previousAssistant) : null;
+    if (locationEdit === "ask" && journeyDraft(incoming) && (incoming.from || incoming.to)) {
+      return finish(
+        {
+          reply: section.changeLocationAsk,
+          handoff: false,
+          draft: incoming,
+          locationChoices: true,
+        },
+        {},
+        incoming,
+      );
+    }
+    if ((locationEdit === "from" || locationEdit === "to") && journeyDraft(incoming)) {
+      const field = locationEdit === "to" && incoming.mode === "hourly" ? "from" : locationEdit;
+      return finish(
+        {
+          reply:
+            field === "to"
+              ? locale === "nl"
+                ? "Kies hieronder het nieuwe afzetpunt."
+                : "Please choose the new drop-off point below."
+              : locale === "nl"
+                ? "Kies hieronder het nieuwe ophaalpunt."
+                : "Please choose the new pick-up point below.",
+          handoff: false,
+          draft: incoming,
+          locationPicker: { field },
+        },
+        {},
+        incoming,
+      );
+    }
+
+    const onLocationStep =
+      hasLeadContact(incoming) &&
+      journeyDraft(incoming) &&
+      Boolean(incoming.mode) &&
+      (!incoming.from || (incoming.mode !== "hourly" && !incoming.to));
+    if (
+      onLocationStep &&
+      !PICKER_MESSAGE.test(message) &&
+      !SERVICE_ONLY.test(message.trim()) &&
+      !SIDE_QUESTION.test(message) &&
+      !readWallClock(message) &&
+      !confirmationPhrase(message)
+    ) {
+      const field = incoming.from ? "to" : "from";
+      const query = placeQuery(message);
+      return finish(
+        {
+          reply:
+            field === "to"
+              ? locale === "nl"
+                ? "Kies het afzetpunt uit de lijst hieronder."
+                : "Please choose the drop-off from the selector below."
+              : locale === "nl"
+                ? "Kies het ophaalpunt uit de lijst hieronder."
+                : "Please choose the pick-up from the selector below.",
+          handoff: false,
+          draft: incoming,
+          locationPicker: { field, ...(query ? { query } : {}) },
+        },
+        {},
+        incoming,
+      );
     }
 
     // Conversational edits only: explicit "change/update my …" (or a follow-up after "What is the new …?").
@@ -3441,11 +3561,12 @@ export async function POST(req: Request) {
               ? `Ik heb uw ${labelOf(field)} bijgewerkt naar ${value}.`
               : `I have updated your ${labelOf(field)} to ${value}.`;
           let next = "";
+          let nextTurn: FlowTurn | null = null;
           if (held?.ready) {
             next = held.reply;
           } else if (journeyDraft(draftNow)) {
             try {
-              const turn = flowTurn(draftNow, {
+              nextTurn = flowTurn(draftNow, {
                 locale,
                 minHours,
                 lastAssistant: "",
@@ -3453,7 +3574,7 @@ export async function POST(req: Request) {
                 addOnLine: addOnPriceLine(dict.addOns, locale, extrasFor(draftNow)),
                 hasCars: carsForDraft(draftNow, unavailable, { liveKeys }).length > 0,
               });
-              if (turn?.text) next = turn.text;
+              if (nextTurn?.text) next = nextTurn.text;
             } catch {
               // confirmation alone is still useful
             }
@@ -3465,6 +3586,10 @@ export async function POST(req: Request) {
               handoff: false,
               draft: draftNow,
               ...(held?.card ?? {}),
+              ...(nextTurn?.picker ? { picker: nextTurn.picker } : {}),
+              ...(nextTurn?.locationPicker ? { locationPicker: nextTurn.locationPicker } : {}),
+              ...(nextTurn?.guests ? { guestsPicker: nextTurn.guests } : {}),
+              ...(nextTurn?.cars ? { cars: carsForDraft(draftNow, unavailable, { liveKeys }) } : {}),
             },
             { ready: held?.ready ?? false },
             draftNow,
@@ -3583,6 +3708,12 @@ export async function POST(req: Request) {
         }
 
         if (updated) return confirmUpdate(incoming, changeField);
+
+        if ((changeField === "from" || changeField === "to") && PICKER_MESSAGE.test(message)) {
+          if (changeField === "from" && incoming.from) return confirmUpdate(incoming, "from");
+          if (changeField === "to" && incoming.to) return confirmUpdate(incoming, "to");
+          return askAgain(changeField, true);
+        }
 
         if (changeField === "from" || changeField === "to" || changeField === "at") {
           return askAgain(changeField);
@@ -3781,7 +3912,7 @@ BOOKING FLOW (mirrors the booking flow steps: journey -> car -> extras -> detail
 - If no vehicle is available, say so and direct the visitor to the reservations team. Never name a car, never say you recommend one, and never say "let us choose the best fit".
 - STRICT NAME RULE: Only record "name" using update_booking if the user provides a real human full name (minimum 2 words, e.g. "John Smith"). NEVER record single words, pronouns, chat filler, or laughter (e.g. "hahahh", "lol", "im here", "book", "her", "me", "yes").
 - Return journeys are not supported; if asked for a return journey, explain that each ride is booked separately.
-- Call show_location_picker when the visitor is choosing or clarifying a location (use field="from" for pick-up and field="to" for drop-off). Call show_date_picker when asking for pick-up date/time. Call show_cars once guests and luggage are saved and no vehicle is chosen yet.
+- Call show_location_picker when the visitor is choosing or clarifying a location (use field="from" for pick-up and field="to" for drop-off). Never record a pick-up or drop-off from free text, common language, or a typo. If they ask to change a location without saying FROM or TO, ask which one. A one-way drop-off must not be the same place as the pick-up. Call show_date_picker when asking for pick-up date/time. Call show_cars once guests and luggage are saved and no vehicle is chosen yet.
 
 LIVE PUBLIC HOURLY RATES:
 ${liveRateCardText}
@@ -3962,6 +4093,7 @@ ${faqKnowledgeBase}
         if (locationPicker?.field === "from" && draft.from) locationPicker = undefined;
         if (locationPicker?.field === "to" && draft.to) locationPicker = undefined;
       }
+      if (draft.mode !== "hourly" && draft.from && !draft.to) locationPicker = { field: "to" };
       if (guestsPicker || (journeyDraft(draft) && draft.bags == null)) cars = undefined;
     };
 
@@ -4181,8 +4313,13 @@ ${faqKnowledgeBase}
           continue;
         }
 
-        const applied = applyPatch(draft, call.input);
+        const applied = applyPatch(draft, withoutLocationWrites(call.input));
         draft = applied.draft;
+        if (call.input && typeof call.input === "object") {
+          for (const key of LOCATION_PATCH_KEYS) {
+            if (key in (call.input as Record<string, unknown>)) applied.rejected.push(key);
+          }
+        }
 
         if (typeof draft.name === "string" && !cleanCandidateName(draft.name)) {
           delete draft.name;
@@ -4216,6 +4353,19 @@ ${faqKnowledgeBase}
     }
     draft = absorbOccasionAndContact(absorbExplicitLocations(afterParty, message, minHours), message, conversationHistory);
     if (keptServiceMode) draft = { ...draft, mode: keptServiceMode };
+    if (samePickupAndDropoff(draft)) {
+      draft = clearDropoff(draft);
+      return finish(
+        {
+          reply: section.sameDropoff,
+          handoff: false,
+          draft,
+          locationPicker: { field: "to" },
+        },
+        {},
+        draft,
+      );
+    }
 
     const tagged = replyOf(said);
     const rawReply = stop === "max_tokens" ? wholeSentences(tagged.reply) : tagged.reply;

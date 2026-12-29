@@ -18,7 +18,7 @@ export async function Concierge() {
     stepCar: b.stepCar, stepDetails: b.stepDetails, noPreference: b.noPreference, passengerName: b.passengerName, notes: b.notes, reviewExtras: b.reviewExtras,
     stopLabel: b.stopLabel, reviewPickup: b.reviewPickup, reviewDropoff: b.reviewDropoff, reviewStop: b.reviewStop, waitMinutes: b.waitMinutes, asDirected: b.asDirected, guestOne: b.guestOne, guestMany: b.guestMany,
     bagNone: b.bagNone, bagOne: b.bagOne, bagMany: b.bagMany, bagSplit: b.bagSplit, privacyNote: b.privacyNote, privacyLink: b.privacyLink,
-    seatsUpTo: b.seatsUpTo, carDetails: b.carDetails, carRate: b.carRate, carRateDay: b.carRateDay,
+    seatsUpTo: b.seatsUpTo, carDetails: b.carDetails, carRate: b.carRate, carRateDay: b.carRateDay, poweredByGoogle: b.poweredByGoogle,
     rateWeekday: b.rateWeekday, rateSaturday: b.rateSaturday, rateSunday: b.rateSunday,
     extrasPrice: b.extrasPrice, extrasAdd: b.extrasAdd, extrasAdded: b.extrasAdded, extrasFewer: b.extrasFewer, extrasMore: b.extrasMore,
     extrasSelection: b.extrasSelection, extrasContinue: b.extrasContinue, extrasSkip: b.extrasSkip,
