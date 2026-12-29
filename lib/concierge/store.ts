@@ -3,14 +3,14 @@ import { eq, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import type { ConciergeMessageMeta } from "@/lib/db/schema";
 import type { Locale } from "@/lib/i18n/config";
-import { CHAT_BOOKING_STATUSES, RETENTION } from "@/lib/retention";
+import { RETENTION } from "@/lib/retention";
 import { contactFromDraft, nextContactStamp, type ConciergeContact } from "./contact";
 import { needsFollowUp } from "./details";
 import { plain } from "./plain";
 
 /**
  * Keeping the chats. Every exchange between a visitor and the concierge is saved for RETENTION.chatDays days, or
- * RETENTION.chatBookingDays when the chat belongs to a live booking (privacy policy: s2p4 and s5p1), under the anonymous session id the visitor's browser tab made for the chat. Saving never
+ * RETENTION.chatBookingDays when the chat led to a booking request (privacy policy: s2p4 and s5p1), under the anonymous session id the visitor's browser tab made for the chat. Saving never
  * slows a reply or breaks one: it runs after the reply has gone out, and a failure is only logged.
  */
 
@@ -126,7 +126,8 @@ export async function recordTurn(turn: Turn): Promise<void> {
           set: {
             lastMessageAt: sql`now()`,
             messageCount: sql`least(${c.messageCount} + 2, ${MAX_MESSAGES + 2})`,
-            draft,
+            // An empty turn must not wipe the last booking the chat recorded.
+            draft: draft ?? sql`${c.draft}`,
             locale: turn.locale,
             ...(nextName ? { visitorName: nextName } : {}),
             ...(nextEmail ? { visitorEmail: nextEmail } : {}),
@@ -155,7 +156,7 @@ export async function recordTurn(turn: Turn): Promise<void> {
           where c.last_message_at < now() - make_interval(days => ${RETENTION.chatBookingDays})
              or (
                c.last_message_at < now() - make_interval(days => ${RETENTION.chatDays})
-               and not exists (select 1 from quote_requests r where r.id = c.request_id and r.status in (${sql.join(CHAT_BOOKING_STATUSES.map((status) => sql`${status}`), sql`, `)}))
+               and c.request_id is null
              )
           order by c.last_message_at limit ${PURGE_BATCH}
           for update of c skip locked
@@ -173,7 +174,7 @@ export async function recordTurn(turn: Turn): Promise<void> {
 
 /**
  * Joins a chat to the booking request the visitor sent from it. Only a chat that has none yet, so a made-up id cannot take
- * over another's. The request now holds what the visitor gave, so the chat's copy of the draft (name, email, phone) goes.
+ * over another's. The recorded booking draft stays on the chat so the team can still read what was noted.
  */
 export type SavedContact = ConciergeContact & { sessionId: string };
 
@@ -241,6 +242,16 @@ export async function saveConciergeContact(input: {
   };
 }
 
+export async function readConciergeDraft(sessionId: string): Promise<Record<string, unknown> | null> {
+  if (!SESSION_ID.test(sessionId)) return null;
+  const [row] = await db
+    .select({ draft: schema.conciergeConversations.draft })
+    .from(schema.conciergeConversations)
+    .where(eq(schema.conciergeConversations.sessionId, sessionId))
+    .limit(1);
+  return row?.draft ?? null;
+}
+
 export async function readConciergeContact(sessionId: string): Promise<SavedContact | null> {
   const c = schema.conciergeConversations;
   const [row] = await db
@@ -265,7 +276,7 @@ export async function readConciergeContact(sessionId: string): Promise<SavedCont
 export async function linkChatToRequest(session: string, requestId: string): Promise<void> {
   try {
     const c = schema.conciergeConversations;
-    await db.execute(sql`update ${c} set request_id = ${requestId}, draft = null where session_id = ${session} and request_id is null`);
+    await db.execute(sql`update ${c} set request_id = ${requestId} where session_id = ${session} and request_id is null`);
   } catch (error) {
     const { code, message } = pgErrorBits(error);
     console.error("[concierge] could not link the chat to its request", { sessionId: session, code, message });

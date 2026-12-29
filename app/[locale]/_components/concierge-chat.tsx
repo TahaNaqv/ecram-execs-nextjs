@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Summary } from "@/lib/concierge/booking";
 import { bookableVehicles, clearVehicleSelection, conciergeCarStep } from "@/lib/fleet/bookable";
 import { normalizeVehicleKey, type OfferedVehicle } from "@/lib/fleet/vehicles";
@@ -460,11 +460,19 @@ export function ConciergeChat({
     }
   }, [loaded, messages, draft, ready, quote]);
 
+  const scrollChatToEnd = useCallback(() => {
+    const scroll = () => {
+      const el = log.current;
+      if (!el) return;
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    };
+    scroll();
+    window.requestAnimationFrame(() => window.requestAnimationFrame(scroll));
+  }, []);
+
   useEffect(() => {
-    const el = log.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [messages, waiting, ready, quote]);
+    scrollChatToEnd();
+  }, [messages, waiting, ready, quote, scrollChatToEnd]);
 
   function getWhatsAppUrl(allMessages: Message[]) {
     const formatted = allMessages
@@ -1032,7 +1040,7 @@ export function ConciergeChat({
                 </div>
               )}
 
-              {m.guestsPicker && (m.guestsLocked || i === messages.length - 1) && (
+              {m.guestsPicker && !m.guestsLocked && i === messages.length - 1 && (
                 <div className="w-full min-w-0 max-w-full self-stretch">
                   <ConciergeGuestsCard
                     value={m.guestsPicker}
@@ -1052,6 +1060,7 @@ export function ConciergeChat({
                     onSelect={(selectedLabel, suggestion) =>
                       chooseLocation(m.locationPicker!, selectedLabel, suggestion)
                     }
+                    onExpand={scrollChatToEnd}
                   />
                 </div>
               )}
@@ -1076,6 +1085,7 @@ export function ConciergeChat({
                     leadMinutes={leadMinutes}
                     leadNotice={leadNotice}
                     copy={{ label: copy.pickerPickup, use: copy.pickerUse, picker: dateTimeCopy }}
+                    onOpen={scrollChatToEnd}
                   />
                 </div>
               )}

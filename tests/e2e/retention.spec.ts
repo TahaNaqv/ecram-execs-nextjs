@@ -291,7 +291,7 @@ async function chat(db: Db, o: { ago: string; requestId?: string | null }) {
 }
 const chatExists = async (db: Db, id: string) => (await db`select 1 from concierge_conversations where id = ${id}`).length > 0;
 
-test("chats with the concierge are removed 90 days after their last message, a year for those of a live booking; their messages go with them", async () => {
+test("chats with the concierge are removed 90 days after their last message, a year for those that led to a booking request; their messages go with them", async () => {
   const db = sql();
   const ids: string[] = [];
   try {
@@ -311,37 +311,29 @@ test("chats with the concierge are removed 90 days after their last message, a y
     // Not joined to a booking: 90 days
     const old = kept(await chat(db, { ago: `${RETENTION.chatDays + 1} days` }));
     const recent = kept(await chat(db, { ago: `${RETENTION.chatDays - 1} days` }));
-    // Joined to a booking that did not close (still a quote, cancelled, or not even answered): 90 days too
+    // Joined to a booking request: a year, whatever the request status
     const quotedChat = kept(await chat(db, { ago: "91 days", requestId: quoted }));
     const cancelledChat = kept(await chat(db, { ago: "91 days", requestId: cancelled }));
     const freshChat = kept(await chat(db, { ago: "91 days", requestId: fresh }));
-    // Joined to a live booking (confirmed, or driven): a year
     const confirmedChat = kept(await chat(db, { ago: "200 days", requestId: confirmed }));
     const completedChat = kept(await chat(db, { ago: "364 days", requestId: completed }));
     const confirmedOld = kept(await chat(db, { ago: `${RETENTION.chatBookingDays + 1} days`, requestId: confirmed }));
 
     // A dry run lists what is due and removes nothing
     const preview = await runRetention({ sql: db, apply: false, removeFiles: async () => {} });
-    for (const due of [old, quotedChat, cancelledChat, freshChat, confirmedOld]) expect(preview.chats, due).toContain(due);
-    for (const stays of [recent, confirmedChat, completedChat]) expect(preview.chats, stays).not.toContain(stays);
+    for (const due of [old, confirmedOld]) expect(preview.chats, due).toContain(due);
+    for (const stays of [recent, quotedChat, cancelledChat, freshChat, confirmedChat, completedChat]) expect(preview.chats, stays).not.toContain(stays);
     expect(await chatExists(db, old)).toBe(true);
 
     // The real run removes them, with their messages, and leaves the rest and every booking alone
     const done = await runRetention({ sql: db, apply: true, removeFiles: async () => {} });
-    for (const gone of [old, quotedChat, cancelledChat, freshChat, confirmedOld]) {
+    for (const gone of [old, confirmedOld]) {
       expect(done.chats, gone).toContain(gone);
       expect(await chatExists(db, gone), gone).toBe(false);
       expect(await db`select 1 from concierge_messages where conversation_id = ${gone}`).toHaveLength(0);
     }
-    for (const stays of [recent, confirmedChat, completedChat]) expect(await chatExists(db, stays), stays).toBe(true);
+    for (const stays of [recent, quotedChat, cancelledChat, freshChat, confirmedChat, completedChat]) expect(await chatExists(db, stays), stays).toBe(true);
     for (const request of [confirmed, completed, quoted, cancelled, fresh]) expect(await exists(db, "quote_requests", request)).toBe(true);
-
-    // The booking is confirmed only now: its chat, past 90 days but not yet removed, is kept
-    const late = await chat(db, { ago: "100 days", requestId: quoted });
-    await db`update quote_requests set status = 'confirmed' where id = ${quoted}`;
-    expect((await runRetention({ sql: db, apply: true, removeFiles: async () => {} })).chats).not.toContain(late);
-    expect(await chatExists(db, late)).toBe(true);
-    ids.push(late);
   } finally {
     await db`delete from concierge_conversations where id = any(${ids})`;
     await db.end();

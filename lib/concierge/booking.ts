@@ -19,6 +19,7 @@ import { cleanPhoneInput } from "@/lib/phone";
 import { plain } from "./plain";
 import { PLACE_KINDS, type PlaceKind } from "@/lib/places/types";
 import { cleanExtras, extrasLine, type ExtraNames, type ExtraPick } from "@/lib/pricing/extras";
+import { normalizeConciergeDraft } from "@/lib/concierge/draft-choices";
 import {
   closeProtectionPackageTitle,
   closeProtectionRateCents,
@@ -118,7 +119,16 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
     return undefined;
   },
   vehicles: (v) => {
-    const picks = fleetPicks(v);
+    const source = Array.isArray(v) ? v : v == null ? [] : [v];
+    const picks = fleetPicks(
+      source.map((item) => {
+        if (typeof item === "string") return { key: item, count: 1 };
+        if (!item || typeof item !== "object") return item;
+        const record = item as Record<string, unknown>;
+        const count = record.count ?? record.quantity ?? record.qty ?? 1;
+        return { key: record.key ?? record.id, count: typeof count === "string" ? Number(count) : count };
+      }),
+    );
     return picks.length > 0 ? picks : undefined;
   },
   who: oneOf(["me", "other"] as const),
@@ -138,7 +148,19 @@ const CLEAN: { [K in DraftKey]-?: (v: unknown) => Draft[K] | undefined } = {
   extras: (v) => {
     if (!Array.isArray(v)) return undefined;
     if (v.length === 0) return [];
-    const picks = cleanExtras(v);
+    const picks = cleanExtras(
+      v.map((item) => {
+        if (typeof item === "string") return { key: item, count: 1 };
+        if (!item || typeof item !== "object") return item;
+        const record = item as Record<string, unknown>;
+        const count = record.count ?? record.quantity ?? record.qty;
+        return {
+          key: record.key ?? record.id,
+          option: record.option,
+          count: typeof count === "string" ? Number(count) : count,
+        };
+      }),
+    );
     return picks.length > 0 ? picks : undefined;
   },
 };
@@ -146,9 +168,10 @@ const KEYS = Object.keys(CLEAN) as DraftKey[];
 
 export function cleanDraft(raw: unknown): Draft {
   const out: Record<string, unknown> = {};
+  const source = normalizeConciergeDraft(raw);
   if (raw && typeof raw === "object") {
     for (const key of KEYS) {
-      const value = CLEAN[key]((raw as Record<string, unknown>)[key]);
+      const value = CLEAN[key](source[key]);
       if (value !== undefined) out[key] = value;
     }
   }

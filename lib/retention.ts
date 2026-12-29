@@ -27,14 +27,11 @@ export const RETENTION = {
   abandonedSignupDays: 30,
   /** What the website's AI concierge and a visitor said to each other: days after the last message in the chat... */
   chatDays: 90,
-  /** ...except a chat that belongs to a live booking (see CHAT_BOOKING_STATUSES): a year after its last message. */
+  /** ...except a chat that led to a booking request: a year after its last message. */
   chatBookingDays: 365,
   /** The most rows one rule removes in one run: a wrong rule or a bad clock then loses a few hundred rows, not the table. */
   maxPerRule: 200,
 } as const;
-
-/** A booking is live, for the chat it came from, once the team has confirmed it (and after it has been driven). */
-export const CHAT_BOOKING_STATUSES = ["confirmed", "paid", "completed"] as const;
 
 type Db = Sql | TransactionSql;
 export type RemoveFiles = (paths: string[]) => Promise<void>;
@@ -73,14 +70,13 @@ const isUpcoming = (sql: Db) => sql`(r.status in ('new', 'contacted', 'quoted', 
 
 /**
  * Chats with the concierge past their period, as a WHERE fragment over `concierge_conversations c`: 90 days after the last
- * message, or a year when the chat belongs to a booking that is live at this moment (so a chat whose booking is confirmed
- * later is kept, as long as it has not been removed already). lib/concierge/store.ts removes the same chats as new ones start.
+ * message, or a year when the chat led to a booking request. lib/concierge/store.ts removes the same chats as new ones start.
  */
 const chatDue = (sql: Db) => sql`(
   c.last_message_at < now() - make_interval(days => ${RETENTION.chatBookingDays})
   or (
     c.last_message_at < now() - make_interval(days => ${RETENTION.chatDays})
-    and not exists (select 1 from quote_requests r where r.id = c.request_id and r.status in ${sql(CHAT_BOOKING_STATUSES)})
+    and c.request_id is null
   )
 )`;
 
@@ -295,7 +291,7 @@ export async function runRetention({ sql, apply, removeFiles }: { sql: Sql; appl
     if (removed.length > 0) report.signups.push(id);
   }
 
-  // 6. Chats with the website's concierge: 90 days after their last message, a year for those that belong to a live booking (their messages go with them)
+  // 6. Chats with the website's concierge: 90 days after their last message, a year for those that led to a booking request (their messages go with them)
   const chats = await sql<{ id: string }[]>`select c.id from concierge_conversations c where ${chatDue(sql)} order by c.last_message_at limit ${cap + 1}`;
   if (chats.length > cap) report.capped = true;
   for (const { id } of chats.slice(0, cap)) {

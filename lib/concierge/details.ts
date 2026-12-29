@@ -177,6 +177,12 @@ function businessToken(word: string): boolean {
   return occasionDistance(word, "business") === 1 || occasionDistance(word, "zakelijk") === 1;
 }
 
+function privateToken(word: string): boolean {
+  if (PRIVATE_WORD.test(word)) return true;
+  if (word.length < 5 || word.length > 10) return false;
+  return occasionDistance(word, "private") === 1 || occasionDistance(word, "prive") === 1;
+}
+
 /** "business", including misspellings such as "bussiness" and "busines", plus "biz" and "corporate". */
 export function readOccasion(message: string): "business" | "private" | undefined {
   const words = message
@@ -189,7 +195,7 @@ export function readOccasion(message: string): "business" | "private" | undefine
   let privateTrip = false;
   for (const word of words) {
     if (businessToken(word)) business = true;
-    else if (PRIVATE_WORD.test(word)) privateTrip = true;
+    else if (privateToken(word)) privateTrip = true;
   }
   if (business) return "business";
   if (privateTrip) return "private";
@@ -224,7 +230,7 @@ export function readCompanyName(message: string): string | undefined {
   if (readOccasion(withoutNumbers)) {
     const rest = withoutNumbers
       .split(/[^A-Za-zÀ-ÿ]+/)
-      .filter((word) => word && !businessToken(word.toLowerCase()) && !PRIVATE_WORD.test(word.toLowerCase()));
+      .filter((word) => word && !businessToken(word.toLowerCase()) && !privateToken(word.toLowerCase()));
     if (rest.length === 0) return undefined;
   }
   return text;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { DateTimeField, type DateTimeCopy } from "@/components/date-time-field";
 import { amsterdamWall, isBeforeLead, MIN_PICKUP_LEAD_MINUTES } from "@/lib/time/amsterdam";
 
@@ -23,6 +23,7 @@ export function DatePrompt({
   onChoose,
   leadMinutes = MIN_PICKUP_LEAD_MINUTES,
   leadNotice,
+  onOpen,
 }: {
   locale: string;
   copy: DatePromptCopy;
@@ -31,9 +32,14 @@ export function DatePrompt({
   leadMinutes?: number;
   /** Footer sentence, already filled with that notice (Netherlands time). */
   leadNotice?: string;
+  /** Called when the calendar card opens, so the chat can scroll the controls into view. */
+  onOpen?: () => void;
 }) {
   const id = useId();
   const [value, setValue] = useState("");
+  useEffect(() => {
+    onOpen?.();
+  }, [onOpen]);
   const tooSoon = Boolean(value) && isBeforeLead(value, amsterdamWall(), leadMinutes);
   const confirm = (next: string) => {
     if (!next || isBeforeLead(next, amsterdamWall(), leadMinutes)) return;
@@ -52,7 +58,7 @@ export function DatePrompt({
           tone="light"
           size="md"
           variant="chat"
-          className="bg-white text-slate-900 placeholder:text-slate-400"
+          className="border-0 bg-transparent text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400"
           defaultOpen
           leadMinutes={leadMinutes}
           leadError={leadNotice}

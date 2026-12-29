@@ -425,14 +425,14 @@ test("the chat takes a booking from start to finish: the card shows it, Send mak
   await expect(follow).toHaveAttribute("href", new RegExp(`^/en/booking\\?ref=${row.reference}&k=[A-Za-z0-9_-]{32}$`));
   // The model was called once for the booking, and not again to be told it was sent
   expect(model.calls).toHaveLength(2);
-  // The chat is saved and joined to the request that came of it; the request holds the details now, so the chat's own copy is gone
+  // The chat is saved and joined to the request that came of it, and the booking noted in the chat stays
   const check = sql();
   await expect
     .poll(async () => (await check`select 1 from concierge_conversations where request_id = ${row.id}`).length)
     .toBe(1);
   const [chatRow] = await check`select c.draft, c.message_count, (select count(*)::int from concierge_messages m where m.conversation_id = c.id) as saved from concierge_conversations c where c.request_id = ${row.id}`;
   await check.end();
-  expect(chatRow.draft).toBeNull();
+  expect(chatRow.draft).toMatchObject({ from: "Rotterdam The Hague Airport", name: "Jan de Vries" });
   expect(chatRow.saved).toBeGreaterThanOrEqual(2);
   // What the visitor typed is not kept in the tab once the request is sent: a refresh starts a fresh chat
   await page.reload();

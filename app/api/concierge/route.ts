@@ -1884,7 +1884,8 @@ import {
 } from "@/lib/fleet/bookable";
 import { fuzzyBookingIntent } from "@/lib/concierge/intent";
 import { bestMatch } from "@/lib/concierge/match";
-import { recordTurn, SESSION_ID } from "@/lib/concierge/store";
+import { keepBookingChoices, mergeStoredChoices } from "@/lib/concierge/draft-choices";
+import { readConciergeDraft, recordTurn, SESSION_ID } from "@/lib/concierge/store";
 import type { ConciergeMessageMeta } from "@/lib/db/schema";
 import { bagCapacity, normalizeVehicleKey, vehicleByKey } from "@/lib/fleet/vehicles";
 import {
@@ -3061,7 +3062,16 @@ export async function POST(req: Request) {
     const previousAssistant = [...conversationHistory].reverse().find((turn) => turn.role === "assistant")?.content ?? "";
     const wantsWhatsapp = /whatsapp|speak to a human|talk to human|call me|mens spreken|medewerker/i.test(message);
 
-    const startDraft = cleanDraft(body?.draft);
+    let bodyDraft: unknown = body?.draft;
+    if (session) {
+      try {
+        const stored = await readConciergeDraft(session);
+        if (stored) bodyDraft = mergeStoredChoices(stored, body?.draft);
+      } catch {
+        // The browser draft is enough when the saved chat cannot be read.
+      }
+    }
+    const startDraft = cleanDraft(bodyDraft);
     const requestedBad = unbookableVehicleIds(startDraft, liveOffers);
     let withParty: Draft = startDraft;
     try {
@@ -3123,8 +3133,8 @@ export async function POST(req: Request) {
       meta: ConciergeMessageMeta = {},
       draftNow: Draft = incoming,
     ) => {
-      draftNow = stripTrailer(draftNow);
-      payload.draft = stripTrailer((payload.draft && typeof payload.draft === "object" ? payload.draft : draftNow) as Draft);
+      draftNow = stripTrailer(keepBookingChoices(startDraft, draftNow, message));
+      payload.draft = stripTrailer(keepBookingChoices(startDraft, (payload.draft && typeof payload.draft === "object" ? payload.draft : draftNow) as Draft, message));
       if (liveOffers.length === 0) draftNow = clearVehicleSelection(draftNow) as Draft;
       if (contactPreface) {
         payload = { ...payload, reply: `${contactPreface} ${payload.reply}`.replace(/[ \t]+/g, " ").trim() };

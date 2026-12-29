@@ -4,7 +4,8 @@ import { cache } from "react";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import type { ConciergeMessage } from "@/lib/db/schema";
-import { CHAT_BOOKING_STATUSES, RETENTION } from "@/lib/retention";
+import { notedChatDraft, type ChatBookingSnapshot } from "@/lib/admin/chat-draft";
+import { RETENTION } from "@/lib/retention";
 
 /** Chats with the website's concierge, for the team to read. They are kept for RETENTION.chatDays days (lib/concierge/store.ts). */
 export const CHAT_PAGE_SIZE = 10;
@@ -90,6 +91,28 @@ export const chatDetail = cache(async (id: string) => {
       requestId: schema.quoteRequests.id,
       reference: schema.quoteRequests.reference,
       requestStatus: schema.quoteRequests.status,
+      service: schema.quoteRequests.service,
+      collection: schema.quoteRequests.collection,
+      destination: schema.quoteRequests.destination,
+      destinations: schema.quoteRequests.destinations,
+      pickupAt: schema.quoteRequests.pickupAt,
+      durationHours: schema.quoteRequests.durationHours,
+      passengers: schema.quoteRequests.passengers,
+      luggage: schema.quoteRequests.luggage,
+      handLuggage: schema.quoteRequests.handLuggage,
+      flightNumber: schema.quoteRequests.flightNumber,
+      vehicle: schema.quoteRequests.vehicle,
+      vehicleCount: schema.quoteRequests.vehicleCount,
+      vehicles: schema.quoteRequests.vehicles,
+      extras: schema.quoteRequests.extras,
+      requestName: schema.quoteRequests.name,
+      requestEmail: schema.quoteRequests.email,
+      requestPhone: schema.quoteRequests.phone,
+      notes: schema.quoteRequests.notes,
+      passengerName: schema.quoteRequests.passengerName,
+      passengerPhone: schema.quoteRequests.passengerPhone,
+      entity: schema.quoteRequests.entity,
+      entityKvk: schema.quoteRequests.entityKvk,
     })
     .from(schema.conciergeConversations)
     .leftJoin(schema.quoteRequests, eq(schema.quoteRequests.id, schema.conciergeConversations.requestId))
@@ -97,9 +120,41 @@ export const chatDetail = cache(async (id: string) => {
     .limit(1);
   if (!chat) return null;
   const messages: ConciergeMessage[] = await db.select().from(schema.conciergeMessages).where(eq(schema.conciergeMessages.conversationId, id)).orderBy(schema.conciergeMessages.position);
-  // The year applies while the booking is live (RETENTION.chatBookingDays)
-  const live = chat.requestStatus !== null && (CHAT_BOOKING_STATUSES as readonly string[]).includes(chat.requestStatus);
-  return { chat, messages, days: live ? RETENTION.chatBookingDays : RETENTION.chatDays, live };
+  const request: ChatBookingSnapshot | null =
+    chat.requestId && chat.requestName && chat.requestEmail && chat.requestPhone
+      ? {
+          service: chat.service ?? "airport_transfer",
+          collection: chat.collection,
+          destination: chat.destination,
+          destinations: chat.destinations,
+          pickupAt: chat.pickupAt,
+          durationHours: chat.durationHours,
+          passengers: chat.passengers,
+          luggage: chat.luggage,
+          handLuggage: chat.handLuggage,
+          flightNumber: chat.flightNumber,
+          vehicle: chat.vehicle,
+          vehicleCount: chat.vehicleCount ?? 1,
+          vehicles: chat.vehicles,
+          extras: chat.extras,
+          name: chat.requestName,
+          email: chat.requestEmail,
+          phone: chat.requestPhone,
+          notes: chat.notes,
+          passengerName: chat.passengerName,
+          passengerPhone: chat.passengerPhone,
+          entity: chat.entity,
+          entityKvk: chat.entityKvk,
+        }
+      : null;
+  // A sent booking request keeps the chat for a year (RETENTION.chatBookingDays).
+  const live = chat.requestId !== null;
+  return {
+    chat: { ...chat, draft: notedChatDraft(chat.draft, request) },
+    messages,
+    days: live ? RETENTION.chatBookingDays : RETENTION.chatDays,
+    live,
+  };
 });
 
 /** The chat a booking request was sent from, if it was sent from one. */

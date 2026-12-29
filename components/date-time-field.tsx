@@ -502,7 +502,7 @@ export function DateTimeField({
         aria-expanded={allowTyping ? undefined : open}
         aria-controls={!allowTyping && open ? dialogId : undefined}
         className={`${(className || "").replace(/\bp-0\b/, "")} min-w-0 flex-1 leading-normal ${allowTyping ? "" : "cursor-pointer"} text-[16px] ${size === "md" ? "" : "md:text-[13.5px]"} ${
-          chat ? "bg-white text-slate-900 placeholder:text-slate-400" : "bg-transparent"
+          chat ? "border-0 bg-transparent text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400" : "bg-transparent"
         } outline-none`}
         onClick={allowTyping ? undefined : () => (open ? closePicker(false) : openPicker())}
         onKeyDown={(e) => {

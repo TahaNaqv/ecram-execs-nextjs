@@ -174,7 +174,6 @@ async function Row({ row, nowMs, locale, copy }: { row: ChatRow; nowMs: number; 
           <span>{formatRelative(new Date(row.lastMs), nowMs, locale)}</span>
           <span className="font-medium text-zinc-800">{c.visitorName}: {row.visitorName ?? "—"}</span>
           <span className="break-all">{c.visitorEmail}: {row.visitorEmail ?? "—"}</span>
-          {row.followUp ? <span className="rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800 ring-1 ring-inset ring-amber-200">{c.followRequired}</span> : null}
           <span aria-hidden="true">·</span>
           <span>{row.messages === 1 ? c.messageOne : interpolate(c.messageMany, { count: row.messages })}</span>
           <span aria-hidden="true">·</span>

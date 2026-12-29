@@ -72,6 +72,7 @@ const ALLOW_IDENTICAL = new Set([
   "admin.dashboard.svcWhatsappBusiness",
   "admin.enquiries.answeredIn",
   "admin.chats.concierge",
+  "admin.chats.draftEmpty", // "NA" is the empty-value marker in both admin languages
   "admin.applicationDetail.fieldStatus",
   "admin.drivers.partner",
   "admin.drivers.partners",

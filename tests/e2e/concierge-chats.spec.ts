@@ -232,15 +232,13 @@ test("expired chats are cleared, a few at a time, when a new chat starts and not
   await db.end();
 });
 
-test("as a new chat starts, expired chats go, but the chat of a live booking stays for a year", async ({ playwright, baseURL }) => {
+test("as a new chat starts, expired chats go, but the chat of a booking request stays for a year", async ({ playwright, baseURL }) => {
   const db = sql();
-  const live = await seedBooking({ contactId: null, email: `chat-live-${Date.now()}@e2e.ecramexecs.test`, status: "confirmed" });
-  const quoted = await seedBooking({ contactId: null, email: `chat-quoted-${Date.now()}@e2e.ecramexecs.test`, status: "quoted" });
+  const live = await seedBooking({ contactId: null, email: `chat-live-${Date.now()}@e2e.ecramexecs.test`, status: "new" });
   const seed = async (ago: string, requestId: string | null) =>
     (await db`insert into concierge_conversations (session_id, ip_hash, request_id, started_at, last_message_at) values (md5(random()::text), 'purge-booking', ${requestId}, now() - ${ago}::interval, now() - ${ago}::interval) returning id`)[0].id as string;
   const liveKept = await seed("120 days", live.id);
   const liveExpired = await seed("400 days", live.id);
-  const quotedGone = await seed("100 days", quoted.id);
   const loose = await seed("95 days", null);
   const there = async (id: string) => (await db`select 1 from concierge_conversations where id = ${id}`).length === 1;
 
@@ -248,7 +246,6 @@ test("as a new chat starts, expired chats go, but the chat of a live booking sta
   await turn(playwright, baseURL, session, "a new chat", { ip: newAddress() });
   await saved(session);
   await expect.poll(() => there(liveExpired)).toBe(false);
-  expect(await there(quotedGone)).toBe(false);
   expect(await there(loose)).toBe(false);
   expect(await there(liveKept)).toBe(true);
   await db`delete from concierge_conversations where ip_hash = 'purge-booking'`;
@@ -276,7 +273,7 @@ test("the chat says, before anything is typed, that it is saved for 90 days and 
   await page.goto("/en/privacy");
   await expect(page.getByText("We do not store the conversation")).toHaveCount(0);
   await expect(page.getByText("We save the conversation for 90 days")).toBeVisible();
-  await expect(page.getByText("Conversations with the chat concierge are kept for 90 days after the last message, or for one year if they led to a confirmed booking.")).toBeVisible();
+  await expect(page.getByText("Conversations with the chat concierge are kept for 90 days after the last message, or for one year if they led to a booking request.")).toBeVisible();
   await expect(page.getByText("or for one year if the chat led to a booking that we have confirmed")).toBeVisible();
 });
 
@@ -323,12 +320,10 @@ test("the team reads the chats in the admin panel: the list, the transcript as p
   await expect(page.getByText("Schiphol Airport", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: new RegExp(booking.reference) })).toHaveAttribute("href", `/admin/requests/${booking.id}`);
 
-  // How long this chat is kept: 90 days, a year once its booking is confirmed
+  // A chat that led to a booking request is kept for a year, including while the request is still new
   await page.goto(`/admin/chats/${chat.id}`);
-  await expect(page.getByText(en.admin.chats.keptNote.replace("{days}", "90"))).toBeVisible();
-  await db`update quote_requests set status = 'confirmed' where id = ${booking.id}`;
-  await page.reload();
   await expect(page.getByText(en.admin.chats.keptNoteBooking.replace("{days}", "365"))).toBeVisible();
+  await expect(page.getByText("Schiphol Airport", { exact: true })).toBeVisible();
 
   // From the request, the way back to its chat
   await page.goto(`/admin/requests/${booking.id}`);

@@ -76,9 +76,11 @@ type Props = {
   picker: ConciergeLocationPickerState;
   locale?: string;
   onSelect: (value: string, suggestion?: LocationSuggestion) => void;
+  /** Called when the suggestion list appears or grows, so the chat can scroll it into view. */
+  onExpand?: () => void;
 };
 
-export function ConciergeLocationPicker({ picker, locale = "en", onSelect }: Props) {
+export function ConciergeLocationPicker({ picker, locale = "en", onSelect, onExpand }: Props) {
   const inputId = useId();
   const [value, setValue] = useState(picker.query ?? "");
   const [results, setResults] = useState<LocationSuggestion[]>([]);
@@ -151,6 +153,10 @@ export function ConciergeLocationPicker({ picker, locale = "en", onSelect }: Pro
       controller.abort();
     };
   }, [value, locale]);
+
+  useEffect(() => {
+    if (loading || results.length > 0) onExpand?.();
+  }, [loading, results, onExpand]);
 
   const fieldLabel =
     locale === "nl"
