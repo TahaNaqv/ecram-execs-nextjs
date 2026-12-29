@@ -1551,7 +1551,9 @@
       "cpAddedSeparate": "Persoonsbeveiliging toegevoegd: {amount} incl. btw, apart gefactureerd",
       "cpCancelled": "Persoonsbeveiliging geannuleerd: {amount} incl. btw",
       "cpCompanyAssigned": "Beveiligingsbedrijf ingesteld",
-      "cpCompanyRemoved": "Beveiligingsbedrijf verwijderd"
+      "cpCompanyRemoved": "Beveiligingsbedrijf verwijderd",
+      "receiptCorrected": "Gegevens van de ritbon aangepast",
+      "receiptCleared": "Gegevens van de ritbon weer automatisch"
     },
     "corporate": {
       "title": "Zakelijke contacten",
@@ -2308,6 +2310,25 @@
       "mapTrips": "Ritten op de kaart",
       "mapOpen": "Openen",
       "mapShowAll": "Alles tonen"
+    },
+    "rideReceipt": {
+      "title": "Gegevens van de ritbon",
+      "description": "De ritbon (ritbewijs) toont deze vier. Elk wordt automatisch ingevuld; pas aan wat op de dag zelf anders was.",
+      "download": "Ritbon downloaden",
+      "plate": "Kenteken",
+      "distance": "Afstand (km)",
+      "start": "Begin van de rit",
+      "end": "Einde van de rit",
+      "automatic": "Automatisch: {value}",
+      "save": "Opslaan",
+      "saving": "Opslaan…",
+      "clear": "Terug naar automatisch",
+      "saved": "Gegevens van de ritbon opgeslagen!",
+      "cleared": "Gegevens van de ritbon weer automatisch!",
+      "invalid": "Controleer de velden: een kenteken (letters, cijfers en streepjes), een bestaande datum en tijd, en een afstand zoals 57,3.",
+      "endBeforeStart": "Het einde van de rit moet na het begin liggen.",
+      "notFound": "Aanvraag niet gevonden.",
+      "notAllowed": "Alleen medewerkers met toegang tot boekingen kunnen de ritbon aanpassen."
     },
     "moneybird": {
       "title": "Factuur (Moneybird)",
@@ -3439,6 +3460,7 @@
     "cpAccept": "Ja, voeg het toe aan de kaartbetaling",
     "cpAccepted": "Dank u: het wordt met het restbedrag betaald.",
     "cpAcceptFailed": "Dat lukte niet. Herlaad de pagina en probeer het opnieuw, of stuur ons hieronder een bericht.",
-    "viewMollieReceipt": "Betalingsbewijs bekijken"
+    "viewMollieReceipt": "Betalingsbewijs bekijken",
+    "downloadRideReceipt": "Ritbon downloaden"
   }
 }

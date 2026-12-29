@@ -1,7 +1,4 @@
-import { buildReceiptPdf } from "@/app/[locale]/_components/booking/receipt-pdf";
-import { formatPickup, formatTimestamp } from "@/lib/admin/format";
 import { asPrice, grossEuros, vatOf } from "@/lib/admin/financials-vat";
-import type { Locale } from "@/lib/i18n/config";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { isCloseProtectionExtraLine } from "@/lib/pricing/close-protection";
 import { extraName, type ExtraNames } from "@/lib/pricing/extras";
@@ -50,8 +47,6 @@ export type ReceiptBooking = {
 };
 
 export type ReceiptCopy = {
-  status: string;
-  service: string;
   hourly: string;
   net: string;
   vatLow: string;
@@ -60,13 +55,6 @@ export type ReceiptCopy = {
   extras: ExtraNames;
   /** "Stop {number}" — intermediate stops are numbered in travelling order. */
   stopLabel: string;
-  bookingWords?: {
-    guestOne: string;
-    guestMany: string;
-    bagOne: string;
-    bagMany: string;
-    bagSplit: string;
-  };
 };
 
 function routeOf(row: ReceiptBooking, hourly: string, stopLabel: string): { pickup?: string; stops: string[]; dropoff?: string; route: string } {
@@ -87,7 +75,8 @@ function routeOf(row: ReceiptBooking, hourly: string, stopLabel: string): { pick
   };
 }
 
-function vehicleLine(row: ReceiptBooking): string | undefined {
+/** "2 x Audi E-Tron GT, Range Rover EV": the booking's cars by name, or undefined when no particular car is chosen. */
+export function vehicleLine(row: Pick<ReceiptBooking, "vehicle" | "vehicles">): string | undefined {
   const picked = (row.vehicles ?? [])
     .map((car) => {
       const name = vehicleByKey(car.key)?.name;
@@ -118,20 +107,6 @@ function rateCardLines(price: Price, gross: number, words: ReceiptWords, names: 
   } catch {
     return null;
   }
-}
-
-function partyText(row: ReceiptBooking, b?: ReceiptCopy["bookingWords"]): string | undefined {
-  if (!row.passengers && row.luggage == null && row.handLuggage == null) return undefined;
-  const pax = row.passengers ?? 1;
-  const large = row.luggage ?? 0;
-  const small = row.handLuggage ?? 0;
-  const total = large + small;
-  if (!b) {
-    return `${pax} ${pax === 1 ? "guest" : "passengers"}${total > 0 ? ` · ${total} bags` : ""}`;
-  }
-  const guests = pax === 1 ? b.guestOne : interpolate(b.guestMany, { count: pax });
-  const allBags = total === 1 ? b.bagOne : interpolate(b.bagMany, { count: total });
-  return `${guests} · ${allBags} ${interpolate(b.bagSplit, { large, small })}`;
 }
 
 export function bookingReceiptBreakdown(
@@ -196,29 +171,6 @@ export function bookingReceiptBreakdown(
       : formatCurrency(totalWithSeparate);
 
   return { lines, totalCents: Math.round(totalWithSeparate * 100), totalLabel };
-}
-
-/** The same one-page confirmation the booking flow downloads, filled from the stored booking. */
-export function buildBookingReceipt(row: ReceiptBooking, copy: ReceiptCopy, locale: Locale): Uint8Array {
-  const journey = routeOf(row, copy.hourly, copy.stopLabel);
-  const { lines, totalLabel } = bookingReceiptBreakdown(row, copy);
-
-  return buildReceiptPdf({
-    reference: row.reference,
-    status: copy.status,
-    clientName: row.name,
-    clientEmail: row.email,
-    clientPhone: row.phone,
-    route: journey.route || copy.service,
-    when: row.pickupAt ? formatPickup(row.pickupAt, locale) : formatTimestamp(row.createdAt, locale),
-    pickup: journey.pickup,
-    stops: journey.stops,
-    dropoff: journey.dropoff,
-    vehicle: vehicleLine(row),
-    passengers: partyText(row, copy.bookingWords),
-    lines,
-    total: totalLabel,
-  });
 }
 
 export function paymentReceiptBreakdown(
@@ -293,33 +245,6 @@ export function paymentReceiptBreakdown(
   }
 
   return { lines, totalCents: netPaidCents, isFullPayment };
-}
-
-/** Payment-specific PDF receipt whose line items and total strictly match the actual payment record. */
-export function buildPaymentReceipt(
-  row: ReceiptBooking,
-  payment: ReceiptPayment,
-  copy: ReceiptCopy,
-  locale: Locale,
-): Uint8Array {
-  const journey = routeOf(row, copy.hourly, copy.stopLabel);
-  const { lines, totalCents } = paymentReceiptBreakdown(row, payment, copy);
-  return buildReceiptPdf({
-    reference: row.reference,
-    status: copy.status,
-    clientName: row.name,
-    clientEmail: row.email,
-    clientPhone: row.phone,
-    route: journey.route || copy.service,
-    when: row.pickupAt ? formatPickup(row.pickupAt, locale) : formatTimestamp(row.createdAt, locale),
-    pickup: journey.pickup,
-    stops: journey.stops,
-    dropoff: journey.dropoff,
-    vehicle: vehicleLine(row),
-    passengers: partyText(row, copy.bookingWords),
-    lines,
-    total: formatCents(totalCents, locale),
-  });
 }
 
 function asTotal(value: unknown): { total?: unknown } | null {

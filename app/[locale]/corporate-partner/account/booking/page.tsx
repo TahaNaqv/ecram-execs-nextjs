@@ -141,7 +141,6 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
     vehicle: cars ?? "",
     passengers: party,
   };
-  const statusLabel = p.statuses[booking.status as keyof typeof p.statuses] ?? booking.status;
   const routeLine = await savedRouteLine(
     booking,
     {
@@ -166,10 +165,10 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
           copy={d.booking}
           locale={locale}
           reference={booking.reference}
-          status={statusLabel}
           name={booking.name}
           receipt={savedReceipt}
           price={receiptPrice}
+          downloadHref={`/api/portal/booking/receipt?ref=${encodeURIComponent(booking.reference)}`}
         />
       </div>
 

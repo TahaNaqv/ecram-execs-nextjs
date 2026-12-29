@@ -1547,7 +1547,9 @@
       "cpAddedSeparate": "Close protection added: {amount} incl. VAT, invoiced separately",
       "cpCancelled": "Close protection cancelled: {amount} incl. VAT",
       "cpCompanyAssigned": "Close protection company set",
-      "cpCompanyRemoved": "Close protection company removed"
+      "cpCompanyRemoved": "Close protection company removed",
+      "receiptCorrected": "Ride receipt details corrected",
+      "receiptCleared": "Ride receipt details back to automatic"
     },
     "corporate": {
       "title": "Corporate contacts",
@@ -2303,6 +2305,25 @@
       "mapTrips": "Trips on the map",
       "mapOpen": "Open",
       "mapShowAll": "Show all"
+    },
+    "rideReceipt": {
+      "title": "Ride receipt details",
+      "description": "The ride receipt (ritbewijs) prints these four. Each is filled in automatically; correct what was different on the day.",
+      "download": "Download ride receipt",
+      "plate": "Licence plate",
+      "distance": "Distance (km)",
+      "start": "Start of the ride",
+      "end": "End of the ride",
+      "automatic": "Automatic: {value}",
+      "save": "Save",
+      "saving": "Saving…",
+      "clear": "Clear to automatic",
+      "saved": "Ride receipt details saved!",
+      "cleared": "Ride receipt details back to automatic!",
+      "invalid": "Check the fields: a licence plate (letters, digits and dashes), a real date and time, and a distance such as 57,3.",
+      "endBeforeStart": "The end of the ride must be after its start.",
+      "notFound": "Request not found.",
+      "notAllowed": "Only bookings staff can change the ride receipt."
     },
     "moneybird": {
       "title": "Invoice (Moneybird)",
@@ -3434,6 +3455,7 @@
     "cpAccept": "Yes, add it to the card payment",
     "cpAccepted": "Thank you: it is charged with the balance.",
     "cpAcceptFailed": "That did not work. Please reload the page and try again, or reply to us below.",
-    "viewMollieReceipt": "View payment receipt"
+    "viewMollieReceipt": "View payment receipt",
+    "downloadRideReceipt": "Download ride receipt"
   }
 }

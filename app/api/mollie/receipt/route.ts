@@ -6,13 +6,13 @@ import { getAdmin } from "@/lib/auth/session";
 import { emailAccessVerificationCode } from "@/lib/email";
 import {
   bookingReceiptBreakdown,
-  buildBookingReceipt,
-  buildPaymentReceipt,
   paymentReceiptBreakdown,
   type ReceiptBooking,
   type ReceiptCopy,
   type ReceiptPayment,
 } from "@/lib/admin/financial-receipt";
+import { receiptCopy as fareCopy, rideReceiptResponse } from "@/lib/receipt/booking";
+import { receiptCents } from "@/lib/receipt/rules";
 import { formatEuro } from "@/lib/admin/format";
 import type { Locale } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
@@ -249,31 +249,7 @@ export async function GET(request: NextRequest) {
       })),
     };
 
-    const receiptCopy: ReceiptCopy = {
-      status: dict.admin.statuses[booking.status] ?? booking.status,
-      service: dict.services[booking.service] ?? booking.service,
-      hourly: dict.admin.requestDetail.durationValue,
-      net: dict.admin.financials.receiptNet,
-      vatLow: dict.booking.priceVat,
-      vatHigh: dict.booking.priceVatHigh,
-      words: {
-        receiptRides: dict.booking.receiptRides,
-        receiptKm: dict.booking.receiptKm,
-        priceServiceFee: dict.booking.priceServiceFee,
-        priceVat: dict.booking.priceVat,
-        priceVatHigh: dict.booking.priceVatHigh,
-        priceFeeVat: dict.booking.priceFeeVat,
-      },
-      extras: dict.addOns,
-      stopLabel: dict.booking.stopLabel,
-      bookingWords: {
-        guestOne: dict.booking.guestOne,
-        guestMany: dict.booking.guestMany,
-        bagOne: dict.booking.bagOne,
-        bagMany: dict.booking.bagMany,
-        bagSplit: dict.booking.bagSplit,
-      },
-    };
+    const receiptCopy: ReceiptCopy = fareCopy(dict);
 
     const paymentInfo: ReceiptPayment | null = payment
       ? {
@@ -288,18 +264,14 @@ export async function GET(request: NextRequest) {
       : null;
 
     if (wantPdf) {
-      const pdfBytes = paymentInfo
-        ? buildPaymentReceipt(receiptInput, paymentInfo, receiptCopy, receiptLocale)
-        : buildBookingReceipt(receiptInput, receiptCopy, receiptLocale);
-
-      const safeRef = booking.reference.replace(/[^A-Za-z0-9-]/g, "") || "receipt";
-      return new Response(Buffer.from(pdfBytes), {
-        status: 200,
-        headers: {
-          ...NO_CACHE_HEADERS,
-          "Content-Type": "application/pdf",
-          "Content-Disposition": `inline; filename="ecram-execs-receipt-${safeRef}.pdf"`,
-        },
+      // The ride receipt (ritbewijs). For a payment that is not the whole fare (the booking fee alone, a payment since
+      // refunded) its lines and total are that payment's, as on the page above, and the total row says so.
+      if (!paymentInfo) return rideReceiptResponse(booking, { inline: true });
+      const paid = paymentReceiptBreakdown(receiptInput, paymentInfo, receiptCopy);
+      const whole = paid.isFullPayment && !(paymentInfo.refundedCents || paymentInfo.chargedBackCents);
+      return rideReceiptResponse(booking, {
+        inline: true,
+        fare: { lines: paid.lines, total: receiptCents(paid.totalCents), totalLabel: whole ? undefined : "Amount Paid (incl. tax) · Betaald bedrag" },
       });
     }
 

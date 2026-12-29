@@ -51,6 +51,7 @@ import { amsterdamDay, bookingBalanceDueOn, leadNotice } from "@/lib/payments/sc
 import { vatSplit } from "@/lib/payments/charges";
 import { chargesFor } from "@/lib/admin/charges";
 import { PaymentCard } from "./payment-card";
+import { RideReceiptCard } from "./receipt-card";
 import { MAX_PER_CAR } from "@/app/[locale]/_components/booking/trip";
 import { guestUrl } from "@/lib/quotes/guest-link";
 import { localizedPath } from "@/lib/i18n/pathnames";
@@ -528,6 +529,8 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           <MoneybirdCard r={r} />
 
           <PaymentCard r={r} />
+
+          <RideReceiptCard r={r} />
 
           {deleteBlocked ? (
             <p className="m-0 rounded-xl border border-zinc-200/80 bg-white p-5 text-xs text-zinc-500 shadow-card">{paidOnline && !invoiceOpen ? d.admin.payments.deleteBlocked : d.admin.moneybird.deleteBlocked}</p>
