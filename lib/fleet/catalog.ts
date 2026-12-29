@@ -31,8 +31,8 @@ function ratesOf(row: Pick<CatalogRow, "rateWeekday" | "rateSaturday" | "rateSun
   const weekday = row.rateWeekday ?? row.rateSaturday ?? row.rateSunday ?? 0;
   return {
     weekday,
-    saturday: row.rateSaturday ?? weekday,
-    sunday: row.rateSunday ?? weekday,
+    saturday: row.rateSaturday != null && row.rateSaturday > 0 ? row.rateSaturday : weekday,
+    sunday: row.rateSunday != null && row.rateSunday > 0 ? row.rateSunday : weekday,
   };
 }
 
@@ -197,8 +197,8 @@ export async function bookableFleet(): Promise<OfferedVehicle[]> {
         rangeKm: row.evRangeKm ?? printed?.specs?.rangeKm ?? null,
         rates: {
           weekday: row.rateWeekday ?? hourlyRate(known, "public", "weekday", overrides)!,
-          saturday: row.rateSaturday ?? hourlyRate(known, "public", "saturday", overrides)!,
-          sunday: row.rateSunday ?? hourlyRate(known, "public", "sunday", overrides)!,
+          saturday: row.rateSaturday != null && row.rateSaturday > 0 ? row.rateSaturday : (row.rateWeekday != null && row.rateWeekday > 0 ? row.rateWeekday : hourlyRate(known, "public", "saturday", overrides)!),
+          sunday: row.rateSunday != null && row.rateSunday > 0 ? row.rateSunday : (row.rateWeekday != null && row.rateWeekday > 0 ? row.rateWeekday : hourlyRate(known, "public", "sunday", overrides)!),
         },
         corporateRates: {
           weekday: hourlyRate(known, "corporate", "weekday", overrides)!,

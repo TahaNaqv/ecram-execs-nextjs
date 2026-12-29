@@ -7,7 +7,6 @@ import { dictionaryFromForm } from "@/lib/i18n/get-dictionary";
 import { phoneLengthOk } from "@/lib/phone";
 import { billingEmailSchema, corporateVatSchema, dutchKvkSchema } from "@/lib/validation/partner-fields";
 import { billingFromForm, billingSchema, saveBilling, type BillingField } from "./billing";
-import { corporateBillingEmailConflict } from "./email-uniqueness";
 import { corporatePortalAccount, corporatePortalSessionRejected } from "./portal-session";
 
 export type ProfileField = BillingField | "phone" | "companyName" | "kvkNumber" | "billingEmail";
@@ -44,11 +43,7 @@ export async function savePartnerCompanyProfile(_prev: BillingState, formData: F
   if (emailRaw) {
     const email = billingEmailSchema.safeParse(emailRaw);
     if (!email.success) fieldErrors.billingEmail = t.errors.billingEmail;
-    else {
-      const taken = await corporateBillingEmailConflict(email.data, account.accountId);
-      if (taken) fieldErrors.billingEmail = t.errors.billingEmailTaken;
-      else billing = email.data;
-    }
+    else billing = email.data;
   }
   if (Object.keys(fieldErrors).length > 0 || !kvk.success || !vat.success) {
     return { status: "error", message: t.fixFields, fieldErrors, values };
@@ -117,10 +112,6 @@ export async function savePartnerBilling(_prev: BillingState, formData: FormData
     if (emailRaw) {
       const email = billingEmailSchema.safeParse(emailRaw);
       if (!email.success) fieldErrors.billingEmail = t.errors.billingEmail;
-      else {
-        const taken = await corporateBillingEmailConflict(email.data, contact.id);
-        if (taken) fieldErrors.billingEmail = t.errors.billingEmailTaken;
-      }
     }
     if (kvk.success && vat.success && !fieldErrors.companyName && !fieldErrors.billingEmail) {
       companyPatch = {

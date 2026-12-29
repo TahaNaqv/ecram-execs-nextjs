@@ -3,9 +3,10 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import type { CorporatePeriodSettlement } from "@/lib/db/schema";
 import { amountOf, mollie, MollieError, type MolliePayment } from "@/lib/mollie/client";
-import { isLoopbackOrigin, mollieConfig, safeCheckoutUrl } from "@/lib/mollie/config";
+import { isLoopbackOrigin, mollieConfig, mollieLiveSite, safeCheckoutUrl } from "@/lib/mollie/config";
 import { recordPayment } from "@/lib/moneybird/payments";
 import { syncBookingPaymentStatus } from "@/lib/mollie/pay";
+import { notifyTeamSupersededConsolidatedPayment } from "@/lib/email";
 import { consolidatedInvoiceFor, payableLinesForPeriod, unpaidCreditLinesInPeriod, type SettlementBooking } from "./portal-invoices";
 import { isBillingPeriod } from "./period-invoice";
 import type { CorporatePaymentTerms } from "./portal-session";
@@ -17,7 +18,7 @@ export const CORPORATE_CONSOLIDATED_TYPE = "corporate_consolidated_invoice";
 type PeriodRow = typeof schema.corporatePeriodInvoices.$inferSelect;
 
 function expectedMode(config: { mode: "test" | "live" }): "test" | "live" {
-  if (process.env.NODE_ENV === "production" || config.mode === "live") return "live";
+  if (mollieLiveSite() || config.mode === "live") return "live";
   return "test";
 }
 
@@ -62,6 +63,9 @@ async function ensurePeriodRow(
   if (existing) {
     if (existing.state === "paid" || existing.paidAt) return existing;
     const amountChanged = (existing.totalCents ?? 0) !== totalCents || !sameSnapshot(existing.settlement, settlement.bookings);
+    if (amountChanged && existing.molliePaymentId) {
+      await cancelOpenCheckout(existing.molliePaymentId, period);
+    }
     if (amountChanged || existing.number !== invoiceNumber) {
       await db
         .update(schema.corporatePeriodInvoices)
@@ -114,10 +118,6 @@ async function recordSettledInvoices(lines: SettlementBooking[], paidAt: Date, p
         .where(and(eq(schema.payments.mollieId, mollieId), isNull(schema.payments.moneybirdRegisteredAt)));
     }
     await syncBookingPaymentStatus(line.requestId).catch(() => undefined);
-    await db
-      .update(schema.quoteRequests)
-      .set({ paymentStatus: "PAID", updatedAt: new Date() })
-      .where(eq(schema.quoteRequests.id, line.requestId));
   }
 }
 
@@ -131,9 +131,33 @@ export async function markConsolidatedPaid(
 ) {
   const current = await periodRow(accountId, period);
   if (!current) return;
+  if (current.state === "paid" || current.paidAt) return;
   const settledId = paymentId || current.molliePaymentId;
   if (!settledId) return;
-  const lines = await bookingsToSettle(current, accountId, period);
+  const snapshot = await bookingsToSettle(current, accountId, period);
+  const live = await payableLinesForPeriod(accountId, null, period);
+  const liveById = new Map(live.map((line) => [line.requestId, line.unpaidCents]));
+  let surplusCents = 0;
+  const lines = snapshot
+    .map((line) => {
+      const unpaid = liveById.get(line.requestId) ?? 0;
+      if (unpaid < line.unpaidCents) surplusCents += line.unpaidCents - unpaid;
+      return { ...line, unpaidCents: Math.min(line.unpaidCents, unpaid) };
+    })
+    .filter((line) => line.unpaidCents > 0);
+  if (surplusCents > 0) {
+    await db
+      .update(schema.corporatePeriodInvoices)
+      .set({ lastError: `Surplus of ${surplusCents} cents: a booking was paid or cancelled while checkout was open.`, updatedAt: new Date() })
+      .where(eq(schema.corporatePeriodInvoices.id, current.id));
+    await notifyTeamSupersededConsolidatedPayment({
+      accountId,
+      period,
+      paymentId: settledId,
+      currentPaymentId: current.molliePaymentId,
+      status: `surplus ${surplusCents}`,
+    }).catch((err) => console.error("[corporate] settlement surplus alert failed", err instanceof Error ? err.message : err));
+  }
   const settledMode = mode ?? mollieConfig()?.mode ?? "live";
 
   await db.transaction(async (tx) => {
@@ -144,6 +168,7 @@ export async function markConsolidatedPaid(
       .for("update")
       .limit(1);
     if (!row) return;
+    if (row.state === "paid" || row.paidAt) return;
     if (row.molliePaymentId && row.molliePaymentId !== settledId) return;
     await tx
       .update(schema.corporatePeriodInvoices)
@@ -205,6 +230,18 @@ async function readPayment(id: string) {
   return mollie<MolliePayment>("GET", `payments/${encodeURIComponent(id)}`);
 }
 
+/** Cancel a checkout that no longer matches the invoice. Paid or already-cancelled payments are left alone. */
+async function cancelOpenCheckout(paymentId: string, period: string) {
+  try {
+    const stale = await readPayment(paymentId);
+    if (OPEN.has(stale.status) && stale.isCancelable) {
+      await mollie("DELETE", `payments/${encodeURIComponent(paymentId)}`);
+    }
+  } catch (err) {
+    console.error("[corporate] could not cancel a superseded consolidated checkout", period, err instanceof Error ? err.message : err);
+  }
+}
+
 function paymentMatches(payment: MolliePayment, row: PeriodRow) {
   const config = mollieConfig();
   if (!config) return false;
@@ -225,10 +262,7 @@ export async function refreshConsolidatedPayment(accountId: string, period: stri
   const row = await periodRow(accountId, period);
   if (!row) return row;
   if (!row.molliePaymentId || !/^tr_\w{4,40}$/.test(row.molliePaymentId)) return row;
-  if (row.state === "paid" || row.paidAt) {
-    await markConsolidatedPaid(accountId, period, row.paidAt ?? new Date(), row.paymentUrl, row.molliePaymentId, mollieConfig()?.mode ?? "live");
-    return periodRow(accountId, period);
-  }
+  if (row.state === "paid" || row.paidAt) return row;
   if (row.totalCents == null || row.totalCents <= 0) return row;
   try {
     const payment = await readPayment(row.molliePaymentId);
@@ -293,7 +327,19 @@ export async function refreshCorporatePaymentByMollieId(mollieId: string): Promi
   const row = byId ?? (await periodRow(accountId, period));
   if (!row) return false;
   if (row.corporateAccountId !== accountId || row.period !== period) return true;
-  if (row.molliePaymentId && row.molliePaymentId !== payment.id) return true;
+  if (row.molliePaymentId && row.molliePaymentId !== payment.id) {
+    console.error("[corporate] superseded consolidated payment", period, payment.id, payment.status);
+    if (payment.status === "paid" || payment.status === "pending" || payment.status === "authorized") {
+      await notifyTeamSupersededConsolidatedPayment({
+        accountId,
+        period,
+        paymentId: payment.id,
+        currentPaymentId: row.molliePaymentId,
+        status: payment.status,
+      }).catch((err) => console.error("[corporate] superseded payment alert failed", err instanceof Error ? err.message : err));
+    }
+    return true;
+  }
   if (!paymentMatches(payment, row)) return true;
   if (!row.molliePaymentId) {
     await db
@@ -372,7 +418,7 @@ export async function startConsolidatedCheckout(
 
   const config = mollieConfig();
   if (!config) return { error: "Mollie is not connected. Set MOLLIE_API_KEY.", status: 503 };
-  if (process.env.NODE_ENV === "production" && config.mode !== "live") return { error: "Live payments are required.", status: 503 };
+  if (mollieLiveSite() && config.mode !== "live") return { error: "Live payments are required.", status: 503 };
   if (chargeCents <= 0) return { error: "Nothing is left to pay on this invoice.", status: 409 };
 
   const redirectUrl = `${origin}/api/corporate/invoices/${encodeURIComponent(period)}/mollie-return?locale=${locale}`;
@@ -397,7 +443,12 @@ export async function startConsolidatedCheckout(
     return safeCheckoutUrl(payment._links?.checkout?.href, origin);
   };
   try {
-    const baseKey = `${accountId}:${period}:${chargeCents}`;
+    const attempt = (row.attemptCount ?? 0) + 1;
+    await db
+      .update(schema.corporatePeriodInvoices)
+      .set({ attemptCount: attempt, updatedAt: new Date() })
+      .where(eq(schema.corporatePeriodInvoices.id, row.id));
+    const baseKey = `${accountId}:${period}:${chargeCents}:${attempt}`;
     let payment = await mollie<MolliePayment>("POST", "payments", body, baseKey);
     let checkout = usableCheckout(payment);
     if (!checkout) {

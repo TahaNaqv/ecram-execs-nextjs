@@ -6,8 +6,8 @@ import { btn, field } from "../../_components/ui";
 import { BookingsCard, type BookingRow } from "./bookings-card";
 
 const TABS = [
-  { id: "protection", label: "Close protection bookings" },
-  { id: "addons", label: "Bookings with add-ons" },
+  { id: "protection", labelKey: "protectionTab" },
+  { id: "addons", labelKey: "addonsTab" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -30,11 +30,13 @@ export function BookingsTabs({
   addons,
   statusLabels,
   addonTypes,
+  copy,
 }: {
   protection: BookingRow[];
   addons: BookingRow[];
   statusLabels: Record<RequestStatus, string>;
   addonTypes: { key: string; label: string }[];
+  copy: { protectionTab: string; addonsTab: string };
 }) {
   const [tab, setTab] = useState<TabId>("protection");
   const [search, setSearch] = useState("");
@@ -87,7 +89,7 @@ export function BookingsTabs({
               }`}
               onClick={() => setTab(item.id)}
             >
-              {item.label}
+              {copy[item.labelKey]}
             </button>
           );
         })}

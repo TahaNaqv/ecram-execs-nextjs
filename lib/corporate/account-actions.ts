@@ -216,23 +216,56 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
       preferredContact: (CONTACT_METHODS as readonly string[]).includes(signup?.preferredContact ?? "") ? signup!.preferredContact! : null,
       requestedPaymentTermsDays: (PAYMENT_WINDOWS as readonly number[]).includes(Number(signup?.requestedPaymentTermsDays)) ? Number(signup!.requestedPaymentTermsDays) : null,
     };
-    const [linked] = challengeRow.contactId
+    const [linkedContact] = challengeRow.contactId
       ? await db
-          .select({ email: schema.corporateContacts.email, hadPassword: sql<boolean>`(${schema.corporateContacts.passwordHash} is not null)` })
+          .select({
+            email: schema.corporateContacts.email,
+            hadPassword: sql<boolean>`(${schema.corporateContacts.passwordHash} is not null)`,
+            suspendedAt: schema.corporateContacts.suspendedAt,
+            archivedAt: schema.corporateContacts.archivedAt,
+          })
           .from(schema.corporateContacts)
           .where(eq(schema.corporateContacts.id, challengeRow.contactId))
           .limit(1)
       : [];
+    if (linkedContact?.suspendedAt || linkedContact?.archivedAt) return { status: "locked", message: c.codeExpired };
+    const [resetUser] = challengeRow.corporateUserId
+      ? await db
+          .select({
+            id: schema.corporateUsers.id,
+            email: schema.corporateUsers.email,
+            name: schema.corporateUsers.name,
+            accountId: schema.corporateUsers.corporateAccountId,
+            hadPassword: sql<boolean>`(${schema.corporateUsers.passwordHash} is not null)`,
+            status: schema.corporateUsers.status,
+            active: schema.corporateUsers.active,
+            role: schema.corporateUsers.role,
+          })
+          .from(schema.corporateUsers)
+          .where(and(eq(schema.corporateUsers.id, challengeRow.corporateUserId), sql`${schema.corporateUsers.status} <> 'removed'`))
+          .limit(1)
+      : [];
+    if (challengeRow.corporateUserId && (!resetUser || !resetUser.active || resetUser.status === "suspended")) {
+      return { status: "locked", message: c.codeExpired };
+    }
+    const linked = resetUser
+      ? { email: resetUser.email, hadPassword: resetUser.hadPassword }
+      : linkedContact
+        ? { email: linkedContact.email, hadPassword: linkedContact.hadPassword }
+        : null;
     const before = linked ?? (signup?.email ? { email: signup.email, hadPassword: false } : null);
     if (!before) return { status: "locked", message: c.codeExpired };
     if (password.toLowerCase() === before.email) return fail(f.checkHighlighted, { password: c.passwordSameAsEmail });
     if (challengeRow.purpose === "reset") {
       const [blocked] = await db
-        .select({ status: schema.corporateUsers.status, active: schema.corporateUsers.active })
+        .select({ status: schema.corporateUsers.status, active: schema.corporateUsers.active, role: schema.corporateUsers.role })
         .from(schema.corporateUsers)
-        .where(sql`lower(${schema.corporateUsers.email}) = ${before.email.toLowerCase()}`)
+        .where(and(sql`lower(${schema.corporateUsers.email}) = ${before.email.toLowerCase()}`, sql`${schema.corporateUsers.status} <> 'removed'`))
         .limit(1);
-      if (blocked && (blocked.status === "suspended" || blocked.status === "removed" || !blocked.active)) {
+      if (blocked && (blocked.status === "suspended" || !blocked.active)) {
+        return { status: "locked", message: c.codeExpired };
+      }
+      if (!challengeRow.corporateUserId && blocked && blocked.role !== "company_admin") {
         return { status: "locked", message: c.codeExpired };
       }
     }
@@ -246,6 +279,39 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
     if (!challenge) return { status: "locked", message: c.codeExpired };
 
     const passwordHash = await hashPassword(password);
+
+    if (challengeRow.purpose === "reset" && resetUser) {
+      const saved = await db.transaction(async (tx) => {
+        const [used] = await tx
+          .update(schema.corporateChallenges)
+          .set({ consumedAt: new Date() })
+          .where(and(eq(schema.corporateChallenges.id, id), isNull(schema.corporateChallenges.consumedAt)))
+          .returning({ id: schema.corporateChallenges.id });
+        if (!used) return false;
+        const [user] = await tx
+          .update(schema.corporateUsers)
+          .set({
+            passwordHash,
+            passwordSetAt: new Date(),
+            failedLogins: 0,
+            lockedUntil: null,
+            status: "active",
+            active: true,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(schema.corporateUsers.id, resetUser.id), sql`${schema.corporateUsers.status} <> 'removed'`))
+          .returning({ id: schema.corporateUsers.id });
+        return Boolean(user);
+      });
+      if (!saved) return { status: "locked", message: c.codeExpired };
+      await db.delete(schema.corporateUserSessions).where(eq(schema.corporateUserSessions.userId, resetUser.id));
+      await startSession(resetUser.accountId);
+      await createCorporatePortalSession(resetUser.id);
+      jar.delete(CHALLENGE_COOKIE);
+      jar.delete(VERIFIED_COOKIE);
+      stampFlowEpoch(jar);
+      if (before.hadPassword) after(() => sendPasswordChanged({ email: resetUser.email, name: resetUser.name, locale }));
+    } else {
 
     // Single use, and the password lands together with it: either both happen or neither does
     const contact = await db.transaction(async (tx) => {
@@ -374,6 +440,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
         await sendNewsletterConfirmation({ email: contact.email, name: contact.name, locale: signup?.locale ?? "en" });
       });
     }
+    }
   } catch (err) {
     if (err instanceof Error && err.message === "CORPORATE_ALREADY_REGISTERED") {
       return fail("This email is already registered.", { password: "This email is already registered." });
@@ -422,6 +489,7 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
         failedLogins: users.failedLogins,
         locked: sql<boolean>`coalesce(${users.lockedUntil} > now(), false)`,
         archivedAt: schema.corporateContacts.archivedAt,
+        suspendedAt: schema.corporateContacts.suspendedAt,
         contactLocked: sql<boolean>`coalesce(${schema.corporateContacts.lockedUntil} > now(), false)`,
       })
       .from(users)
@@ -436,27 +504,28 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
     }
 
     if (portalUser) {
-      if (!portalUser.active || portalUser.status === "suspended" || portalUser.status === "removed" || portalUser.archivedAt) {
-        await verifyPassword(password, portalUser.passwordHash ?? DUMMY_HASH);
-        return refuse(c.loginSuspended);
-      }
-      if (portalUser.status === "invited" || !portalUser.passwordHash) {
-        await verifyPassword(password, DUMMY_HASH);
-        return refuse(c.loginSetupIncomplete);
-      }
-      if (portalUser.locked || portalUser.contactLocked) {
-        await verifyPassword(password, portalUser.passwordHash);
-        return refuse(c.loginFailed);
-      }
-      if (!(await verifyPassword(password, portalUser.passwordHash))) {
-        const nextLock = portalUser.failedLogins + 1 >= LOGIN_LOCK.max;
+      const passwordOk = await verifyPassword(password, portalUser.passwordHash ?? DUMMY_HASH);
+      if (!passwordOk) {
         await db
           .update(users)
           .set({
-            failedLogins: nextLock ? 0 : portalUser.failedLogins + 1,
-            lockedUntil: nextLock ? new Date(Date.now() + LOGIN_LOCK.minutes * 60 * 1000) : undefined,
+            failedLogins: sql`${users.failedLogins} + 1`,
+            lockedUntil: sql`case when ${users.failedLogins} + 1 >= ${LOGIN_LOCK.max} then now() + (${LOGIN_LOCK.minutes} || ' minutes')::interval else ${users.lockedUntil} end`,
           })
           .where(eq(users.id, portalUser.id));
+        await db
+          .update(users)
+          .set({ failedLogins: 0 })
+          .where(and(eq(users.id, portalUser.id), sql`${users.lockedUntil} > now()`, sql`${users.failedLogins} >= ${LOGIN_LOCK.max}`));
+        return refuse(c.loginFailed);
+      }
+      if (!portalUser.active || portalUser.status === "suspended" || portalUser.status === "removed" || portalUser.archivedAt || portalUser.suspendedAt) {
+        return refuse(c.loginSuspended);
+      }
+      if (portalUser.status === "invited" || !portalUser.passwordHash) {
+        return refuse(c.loginSetupIncomplete);
+      }
+      if (portalUser.locked || portalUser.contactLocked) {
         return refuse(c.loginFailed);
       }
       await db.update(users).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date() }).where(eq(users.id, portalUser.id));
@@ -471,6 +540,7 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
           passwordHash: t.passwordHash,
           locked: sql<boolean>`coalesce(${t.lockedUntil} > now(), false)`,
           archivedAt: t.archivedAt,
+          suspendedAt: t.suspendedAt,
           failedLogins: t.failedLogins,
         })
         .from(t)
@@ -480,25 +550,30 @@ export async function login(_prev: CorporateState, formData: FormData): Promise<
         await verifyPassword(password, DUMMY_HASH);
         return refuse(c.loginFailed);
       }
-      if (contact.archivedAt) {
-        await verifyPassword(password, contact.passwordHash ?? DUMMY_HASH);
-        return refuse(c.loginSuspended);
-      }
-      if (!contact.passwordHash) {
-        await verifyPassword(password, DUMMY_HASH);
-        return refuse(c.loginSetupIncomplete);
-      }
-      if (contact.locked || !(await verifyPassword(password, contact.passwordHash))) {
+      const passwordOk = await verifyPassword(password, contact.passwordHash ?? DUMMY_HASH);
+      if (!passwordOk) {
         if (!contact.locked) {
-          const nextLock = contact.failedLogins + 1 >= LOGIN_LOCK.max;
           await db
             .update(t)
             .set({
-              failedLogins: nextLock ? 0 : contact.failedLogins + 1,
-              lockedUntil: nextLock ? new Date(Date.now() + LOGIN_LOCK.minutes * 60 * 1000) : contact.locked ? undefined : null,
+              failedLogins: sql`${t.failedLogins} + 1`,
+              lockedUntil: sql`case when ${t.failedLogins} + 1 >= ${LOGIN_LOCK.max} then now() + (${LOGIN_LOCK.minutes} || ' minutes')::interval else ${t.lockedUntil} end`,
             })
             .where(eq(t.id, contact.id));
+          await db
+            .update(t)
+            .set({ failedLogins: 0 })
+            .where(and(eq(t.id, contact.id), sql`${t.lockedUntil} > now()`, sql`${t.failedLogins} >= ${LOGIN_LOCK.max}`));
         }
+        return refuse(c.loginFailed);
+      }
+      if (contact.archivedAt || contact.suspendedAt) {
+        return refuse(c.loginSuspended);
+      }
+      if (!contact.passwordHash) {
+        return refuse(c.loginSetupIncomplete);
+      }
+      if (contact.locked) {
         return refuse(c.loginFailed);
       }
       await db.update(t).set({ failedLogins: 0, lockedUntil: null, lastLoginAt: new Date(), lastAccessAt: new Date() }).where(eq(t.id, contact.id));

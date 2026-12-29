@@ -463,6 +463,27 @@
       "when": 1798432000000,
       "tag": "0065_corporate_period_settlement",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1798436000000,
+      "tag": "0066_corporate_suspension_user_reset",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798440000000,
+      "tag": "0067_introducer_commissioned_bookings",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1798444000000,
+      "tag": "0068_corporate_period_attempt_count",
+      "breakpoints": true
     }
   ]
 }

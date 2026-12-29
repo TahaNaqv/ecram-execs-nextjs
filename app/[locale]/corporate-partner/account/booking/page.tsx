@@ -162,7 +162,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
       dueUnknown = true;
     }
   }
-  const showPayNow = mollieConfigured() && !paid && (booking.status === "confirmed" || booking.status === "completed") && (dueUnknown || dueCents > 0);
+  const showPayNow = mollieConfigured() && !creditAccount && !paid && (booking.status === "confirmed" || booking.status === "completed") && (dueUnknown || dueCents > 0);
   const statusLabel = paid ? p.statuses.paid : (p.statuses[booking.status as keyof typeof p.statuses] ?? booking.status);
   const routeLine = await savedRouteLine(
     booking,
@@ -418,29 +418,6 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
             </dl>
           </TripCard>
         </div>
-
-        {showPayNow ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <PayButton
-              who="partner"
-              reference={booking.reference}
-              locale={locale}
-              label={p.payNow}
-              pendingLabel={g.payOpening}
-              failedLabel={g.payFailed}
-              className={`${payNowClass} max-w-[220px]`}
-            />
-            <DownloadableReceiptCard
-              copy={d.booking}
-              locale={locale}
-              reference={booking.reference}
-              status={statusLabel}
-              name={booking.name}
-              receipt={savedReceipt}
-              price={receiptPrice}
-            />
-          </div>
-        ) : null}
 
         {/* The route on Google's map: only here, once the booking is in, never while it is being made */}
         {routeMap && <RouteMap map={routeMap} copy={d.booking} />}

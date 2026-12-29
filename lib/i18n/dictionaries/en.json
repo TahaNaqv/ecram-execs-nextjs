@@ -126,6 +126,8 @@
     "cardExpiresIntro": "The card you paid with for your booking {reference} expires before {date}, when the remaining {amount} is due. Open your booking to pay the remaining balance or update your payment method.",
     "paymentReminderSubject": "Your booking {reference}: remaining balance of {amount}",
     "paymentReminderIntro": "A reminder for booking {reference}: the remaining balance of {amount} is due on {date}. Open your booking to complete payment.",
+    "chargebackSubject": "Your booking {reference}: a payment was charged back",
+    "chargebackIntro": "Your bank charged back {amount} for booking {reference}. The booking is no longer marked as paid. Open your booking to pay again or contact us.",
     "balanceTotalFare": "Total fare",
     "balanceDepositPaid": "Deposit already paid",
     "balanceRemainingDue": "Remaining balance due",
@@ -2149,6 +2151,10 @@
       "kmAllowanceInvalid": "Enter a valid non-negative whole number for kilometre allowance.",
       "kmRateInvalid": "Enter a valid €/km rate greater than €0.00 (e.g. 1.50).",
       "colKmAllowance": "Km / hr & €/km"
+    },
+    "addonsPage": {
+      "protectionTab": "Close protection bookings",
+      "addonsTab": "Bookings with add-ons"
     },
     "financials": {
       "title": "Financials and accounting",

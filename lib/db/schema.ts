@@ -848,6 +848,8 @@ export const corporateContacts = pgTable(
     accountManagerId: uuid("account_manager_id").references(() => adminUsers.id, { onDelete: "set null" }),
     introducerId: uuid("introducer_id").references((): AnyPgColumn => introducers.id, { onDelete: "set null" }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /** Set when the team suspends the company. Only an explicit unsuspend clears it. */
+    suspendedAt: timestamp("suspended_at", { withTimezone: true }),
     consentTextVersion: text("consent_text_version"),
     consentedAt: timestamp("consented_at", { withTimezone: true }),
     source: text("source").notNull().default("website"),
@@ -995,6 +997,8 @@ export const introducerInvoices = pgTable(
     paidAt: timestamp("paid_at", { withTimezone: true }),
     pdfUrl: text("pdf_url"),
     discrepancyNote: text("discrepancy_note"),
+    /** Booking ids already paid commission on this invoice, so later months never count them again. */
+    commissionedBookingIds: jsonb("commissioned_booking_ids").$type<string[]>().notNull().default([]),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -1116,6 +1120,8 @@ export const corporatePeriodInvoices = pgTable(
     paymentUrl: text("payment_url"),
     /** Mollie payment that collects this consolidated invoice. */
     molliePaymentId: text("mollie_payment_id"),
+    /** How many Mollie checkouts have been opened for this invoice, so a cancelled attempt can start a new one. */
+    attemptCount: integer("attempt_count").notNull().default(0),
     /** Bookings and unpaid amounts snapshotted when the Mollie checkout was created. */
     settlement: jsonb("settlement").$type<CorporatePeriodSettlement | null>(),
     lastError: text("last_error"),
@@ -1234,6 +1240,8 @@ export const corporateChallenges = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     contactId: uuid("contact_id").references(() => corporateContacts.id, { onDelete: "cascade" }),
+    /** Set for an authorised booker's own password reset. Null means the company login on corporate_contacts. */
+    corporateUserId: uuid("corporate_user_id").references(() => corporateUsers.id, { onDelete: "set null" }),
     codeHmac: text("code_hmac").notNull(),
     purpose: text("purpose").$type<"signup" | "reset">().notNull().default("signup"),
     /** Sign-up details kept until the email code and password are both done. No partner row exists before that. */

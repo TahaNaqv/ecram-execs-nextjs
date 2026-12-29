@@ -59,15 +59,20 @@ export async function requestReset(_prev: CorporateState, formData: FormData): P
 
     const [portalUser] = await db
       .select({
+        id: schema.corporateUsers.id,
+        role: schema.corporateUsers.role,
         status: schema.corporateUsers.status,
         active: schema.corporateUsers.active,
         accountId: schema.corporateUsers.corporateAccountId,
         email: schema.corporateUsers.email,
+        name: schema.corporateUsers.name,
+        position: schema.corporateUsers.position,
+        passwordSetAt: schema.corporateUsers.passwordSetAt,
       })
       .from(schema.corporateUsers)
-      .where(sql`lower(${schema.corporateUsers.email}) = ${email}`)
+      .where(and(sql`lower(${schema.corporateUsers.email}) = ${email}`, sql`${schema.corporateUsers.status} <> 'removed'`))
       .limit(1);
-    if (portalUser && (portalUser.status === "suspended" || portalUser.status === "removed" || !portalUser.active)) {
+    if (portalUser && (portalUser.status === "suspended" || !portalUser.active)) {
       return { status: "sent", email };
     }
     const [contact] = portalUser
@@ -77,12 +82,30 @@ export async function requestReset(_prev: CorporateState, formData: FormData): P
           .from(schema.corporateContacts)
           .where(and(sql`lower(${schema.corporateContacts.email}) = ${email}`, sql`${schema.corporateContacts.archivedAt} is null`))
           .limit(1);
-    if (!contact || contact.archivedAt) return { status: "sent", email };
+    if (!contact || contact.archivedAt || contact.suspendedAt) return { status: "sent", email };
+    if (portalUser && (portalUser.status === "invited" || portalUser.passwordSetAt == null)) {
+      const { sendCorporateSetupLink } = await import("./invite");
+      await sendCorporateSetupLink(portalUser.id).catch((err) => console.error("[corporate] setup invite resend failed", err));
+      return { status: "sent", email };
+    }
 
+    const managerReset =
+      !portalUser ||
+      (portalUser.role === "company_admin" && portalUser.email.trim().toLowerCase() === contact.email.trim().toLowerCase());
     // A reset changes nothing about the person: no details, no consent. Whatever issueCode answers (too soon, too many,
     // not sent) is NOT shown: an unknown address always gets "sent", so a known one must too, or the difference would
     // tell anyone which addresses have an account. A failed send is logged by the mailer; "send a new code" is there.
-    await issueCode({ ...contact, email: portalUser?.email ?? contact.email }, ipHash, { name: contact.name, position: contact.position, consent: false }, "reset");
+    if (managerReset) {
+      await issueCode({ ...contact, email: portalUser?.email ?? contact.email }, ipHash, { name: contact.name, position: contact.position, consent: false }, "reset");
+    } else if (portalUser) {
+      await issueCode(
+        { ...contact, email: portalUser.email },
+        ipHash,
+        { name: portalUser.name, position: portalUser.position ?? contact.position, consent: false },
+        "reset",
+        portalUser.id,
+      );
+    }
     return { status: "sent", email };
   } catch (err) {
     console.error("[corporate] reset request failed", err);
@@ -109,9 +132,19 @@ export async function resendCode(_prev: CorporateState, formData: FormData): Pro
     const contact = row.contact?.id ? row.contact : null;
 
     const { ipHash } = await visitor();
-    if (!contact) return { status: "locked", message: c.codeExpired };
+    if (!contact || contact.archivedAt || contact.suspendedAt) return { status: "locked", message: c.codeExpired };
+    let resetEmail = contact.email;
+    if (row.previous.corporateUserId) {
+      const [booker] = await db
+        .select({ email: schema.corporateUsers.email, status: schema.corporateUsers.status, active: schema.corporateUsers.active })
+        .from(schema.corporateUsers)
+        .where(and(eq(schema.corporateUsers.id, row.previous.corporateUserId), sql`${schema.corporateUsers.status} <> 'removed'`))
+        .limit(1);
+      if (!booker || !booker.active || booker.status === "suspended") return { status: "locked", message: c.codeExpired };
+      resetEmail = booker.email;
+    }
     const result = await issueCode(
-      contact,
+      { ...contact, email: resetEmail },
       ipHash,
       {
         name: row.previous.pendingName ?? contact.name,
@@ -119,11 +152,12 @@ export async function resendCode(_prev: CorporateState, formData: FormData): Pro
         consent: row.previous.pendingConsent,
       },
       "reset",
+      row.previous.corporateUserId,
     );
     if (result === "rate") return fail(c.rateLimited);
     if (result === "wait") return fail(c.resendWait);
     if (result === "fail") return fail(c.sendFailed);
-    return { status: "sent", email: contact.email, notice: c.codeSentAgain };
+    return { status: "sent", email: resetEmail, notice: c.codeSentAgain };
   } catch (err) {
     console.error("[corporate] resend failed", err);
     return fail(c.serverError);

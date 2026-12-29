@@ -106,7 +106,7 @@ export function CorporateDirectoryHub({
     if (match) {
       setOpenedFromQuery(openPartnerId);
       setSelectedPartner(match);
-      setEditKvk(maskKvk(match.kvk === "—" ? "" : match.kvk, "NL"));
+      setEditKvk(maskKvk(match.kvk === "—" ? "" : match.kvk, match.billing.country || "NL"));
       setFieldErrors({});
       setActiveTabDrawer("edit");
     }
@@ -140,7 +140,7 @@ export function CorporateDirectoryHub({
       setAddError(phoneError);
       return;
     }
-    const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), "NL");
+    const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), addCountry || "NL");
     const vatIssue = corporateVatLiveError(maskCorporateVat(String(formData.get("vatNumber") ?? "")));
     if (kvkIssue || vatIssue) {
       setFieldErrors({ kvk: kvkIssue, vatNumber: vatIssue });
@@ -188,7 +188,7 @@ export function CorporateDirectoryHub({
       pushToast(phoneError, false);
       return;
     }
-    const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), "NL");
+    const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), selectedPartner?.billing.country || "NL");
     const terms = String(formData.get("paymentTermsDays") ?? "").trim().toLowerCase();
     const termsOk = terms === "0" || terms === "immediate" || terms === "3" || terms === "7";
     const billingEmail = String(formData.get("billingEmail") ?? "").trim().toLowerCase();
@@ -279,7 +279,7 @@ export function CorporateDirectoryHub({
                     key={partner.id}
                     onClick={() => {
                       setSelectedPartner(partner);
-                      setEditKvk(maskKvk(partner.kvk === "—" ? "" : partner.kvk, "NL"));
+                      setEditKvk(maskKvk(partner.kvk === "—" ? "" : partner.kvk, partner.billing.country || "NL"));
                       setFieldErrors({});
                       setActiveTabDrawer("edit");
                     }}
@@ -353,7 +353,7 @@ export function CorporateDirectoryHub({
                 <button
                   type="button"
                   onClick={() => {
-                    if (selectedPartner) setEditKvk(maskKvk(selectedPartner.kvk === "—" ? "" : selectedPartner.kvk, "NL"));
+                    if (selectedPartner) setEditKvk(maskKvk(selectedPartner.kvk === "—" ? "" : selectedPartner.kvk, selectedPartner.billing.country || "NL"));
                     setFieldErrors({});
                     setActiveTabDrawer(activeTabDrawer === "edit" ? null : "edit");
                   }}
@@ -466,19 +466,21 @@ export function CorporateDirectoryHub({
                       <input
                         type="text"
                         name="kvk"
-                        maxLength={8}
-                        inputMode="numeric"
-                        title="Enter a KvK number of 8 digits, or a foreign registration number."
+                        maxLength={(selectedPartner?.billing.country || "NL").toUpperCase() === "NL" ? 8 : 32}
+                        inputMode={(selectedPartner?.billing.country || "NL").toUpperCase() === "NL" ? "numeric" : "text"}
+                        placeholder={(selectedPartner?.billing.country || "NL").toUpperCase() === "NL" ? "12345678" : undefined}
+                        title={(selectedPartner?.billing.country || "NL").toUpperCase() === "NL" ? "Enter a KvK number of 8 digits." : "Registration number may contain letters, digits, spaces, and hyphens."}
                         value={editKvk}
                         onChange={(event) => {
-                          const next = maskKvk(event.target.value, "NL");
+                          const country = selectedPartner?.billing.country || "NL";
+                          const next = maskKvk(event.target.value, country);
                           setEditKvk(next);
-                          setFieldErrors((current) => ({ ...current, kvk: kvkLiveError(next, "NL") }));
+                          setFieldErrors((current) => ({ ...current, kvk: kvkLiveError(next, country) }));
                         }}
-                        aria-invalid={Boolean(fieldErrors.kvk || kvkLiveError(editKvk, "NL"))}
-                        className={`h-10 w-full rounded-lg border bg-white px-3 font-mono text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${fieldErrors.kvk || kvkLiveError(editKvk, "NL") ? "border-red-500" : "border-zinc-200"}`}
+                        aria-invalid={Boolean(fieldErrors.kvk || kvkLiveError(editKvk, selectedPartner?.billing.country || "NL"))}
+                        className={`h-10 w-full rounded-lg border bg-white px-3 font-mono text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${fieldErrors.kvk || kvkLiveError(editKvk, selectedPartner?.billing.country || "NL") ? "border-red-500" : "border-zinc-200"}`}
                       />
-                      {fieldErrors.kvk || kvkLiveError(editKvk, "NL") ? <p className="mt-1 text-xs text-red-600">{fieldErrors.kvk || kvkLiveError(editKvk, "NL")}</p> : null}
+                      {fieldErrors.kvk || kvkLiveError(editKvk, selectedPartner?.billing.country || "NL") ? <p className="mt-1 text-xs text-red-600">{fieldErrors.kvk || kvkLiveError(editKvk, selectedPartner?.billing.country || "NL")}</p> : null}
                     </div>
                     <div>
                       <label className="mb-1.5 block font-medium text-zinc-800">{copy.preferredVehicle}</label>
@@ -774,20 +776,20 @@ export function CorporateDirectoryHub({
                   <input
                     name="kvk"
                     type="text"
-                    maxLength={8}
-                    inputMode="numeric"
-                    title="Enter a KvK number of 8 digits, or a foreign registration number."
-                    placeholder={copy.kvkPlaceholder}
+                    maxLength={(addCountry || "NL").toUpperCase() === "NL" ? 8 : 32}
+                    inputMode={(addCountry || "NL").toUpperCase() === "NL" ? "numeric" : "text"}
+                    title={(addCountry || "NL").toUpperCase() === "NL" ? "Enter a KvK number of 8 digits." : "Registration number may contain letters, digits, spaces, and hyphens."}
+                    placeholder={(addCountry || "NL").toUpperCase() === "NL" ? "12345678" : copy.kvkPlaceholder}
                     value={addKvk}
                     onChange={(event) => {
-                      const next = maskKvk(event.target.value, "NL");
+                      const next = maskKvk(event.target.value, addCountry || "NL");
                       setAddKvk(next);
-                      setFieldErrors((current) => ({ ...current, kvk: kvkLiveError(next, "NL") }));
+                      setFieldErrors((current) => ({ ...current, kvk: kvkLiveError(next, addCountry || "NL") }));
                     }}
-                    aria-invalid={Boolean(fieldErrors.kvk || kvkLiveError(addKvk, "NL"))}
-                    className={`w-full bg-white border rounded-xl px-3.5 py-2.5 font-mono text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${fieldErrors.kvk || kvkLiveError(addKvk, "NL") ? "border-red-500" : "border-zinc-200"}`}
+                    aria-invalid={Boolean(fieldErrors.kvk || kvkLiveError(addKvk, addCountry || "NL"))}
+                    className={`w-full bg-white border rounded-xl px-3.5 py-2.5 font-mono text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5 ${fieldErrors.kvk || kvkLiveError(addKvk, addCountry || "NL") ? "border-red-500" : "border-zinc-200"}`}
                   />
-                  {fieldErrors.kvk || kvkLiveError(addKvk, "NL") ? <p className="mt-1 text-xs text-red-600">{fieldErrors.kvk || kvkLiveError(addKvk, "NL")}</p> : null}
+                  {fieldErrors.kvk || kvkLiveError(addKvk, addCountry || "NL") ? <p className="mt-1 text-xs text-red-600">{fieldErrors.kvk || kvkLiveError(addKvk, addCountry || "NL")}</p> : null}
                 </div>
                 <div>
                   <label className="block font-medium text-zinc-700 mb-1">{copy.bookerRoleTitle}</label>

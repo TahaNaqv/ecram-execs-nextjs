@@ -36,6 +36,11 @@ export function webhookOrigin(): string | null {
   return host === "localhost" || host === "127.0.0.1" || host.endsWith(".localhost") ? null : origin;
 }
 
+/** True on the public live sites, where a test Mollie key must not take customer payments. */
+export function mollieLiveSite() {
+  return LIVE_SITE.test(process.env.SITE_URL?.trim() ?? "");
+}
+
 export function mollieConfig(): MollieConfig | null {
   const key = process.env.MOLLIE_API_KEY?.trim();
   if (!key || !/^(test|live)_\w{20,}$/.test(key)) return null;

@@ -1,12 +1,7 @@
 "use client";
 
-const DRAFT_PREFIX = "ee-booking-draft:";
-const EXTRA_KEYS = [
-  "ee-portal-booking-opened",
-  "ee-booking-receipt",
-  "ee-booking-receipt-for",
-  "ee-bookings-sent",
-];
+const DRAFT_PREFIX = "ee-booking-draft:portal:";
+const EXTRA_KEYS = ["ee-portal-booking-opened"];
 
 function clearStore(store: Storage) {
   const keys: string[] = [];

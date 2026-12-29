@@ -378,7 +378,7 @@ export const pdfUploadIssue = (file: { type: string; size: number; name?: string
 
 export function maskKvk(value: string, country = "NL") {
   if (country.trim().toUpperCase() === "NL" || country.trim() === "") return value.replace(/\D/g, "").slice(0, 8);
-  return value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 20);
+  return value.replace(/[^a-zA-Z0-9 -]/g, "").slice(0, 32);
 }
 
 export function maskVat(value: string, status: string) {
@@ -421,11 +421,9 @@ export function maskCountry(value: string) {
 
 export function kvkLiveError(value: string, country = "NL") {
   if (!value) return "";
-  if (/^\d{8}$/.test(value) || REGISTRATION.test(value.toUpperCase())) return "";
-  if (country.trim().toUpperCase() === "NL" || country.trim() === "") {
-    return "Enter a KvK number of 8 digits, or a foreign registration number.";
-  }
-  return "Registration number must be 4–20 letters or digits.";
+  const dutch = country.trim().toUpperCase() === "NL" || country.trim() === "";
+  if (dutch) return /^\d{8}$/.test(value) ? "" : "Enter a KvK number of 8 digits.";
+  return /^[A-Za-z0-9][A-Za-z0-9 -]{1,31}$/.test(value) ? "" : "Registration number may contain letters, digits, spaces, and hyphens.";
 }
 
 export function vatLiveError(value: string, status: string) {

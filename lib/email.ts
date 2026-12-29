@@ -592,7 +592,9 @@ async function bookingBalance(q: QuoteRequest): Promise<BalanceBreakdown> {
     .where(and(eq(schema.moneybirdInvoices.requestId, q.id), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)))
     .orderBy(desc(schema.moneybirdInvoices.createdAt))
     .limit(1);
-  const paidCents = Math.max(molliePaid, invoice?.cents ?? 0);
+  const moneybirdPaid = invoice?.cents ?? 0;
+  const verifiedPaid = molliePaid > 0 && moneybirdPaid > 0 ? Math.min(molliePaid, moneybirdPaid) : Math.max(molliePaid, moneybirdPaid);
+  const paidCents = verifiedPaid;
   return {
     totalCents,
     paidCents,
@@ -664,6 +666,7 @@ export async function emailCardExpires(q: QuoteRequest, dueOn: string) {
 
 /** Admin reminder: deposit paid, remaining balance, due date, and the booking page where the customer can pay. */
 export async function emailPaymentReminder(q: QuoteRequest) {
+  if (!mollieConfigured()) return false;
   const figures = await bookingBalance(q);
   if (figures.remainingCents <= 0) return false;
   const labels = await balanceLabels(q);
@@ -717,6 +720,30 @@ export const notifyTeamCardExpires = (q: QuoteRequest, expiresOn: string, dueOn:
     ["Balance date", dueOn],
   ]);
 
+/** A Mollie payment arrived for a checkout that is no longer the current consolidated invoice payment. */
+export async function notifyTeamSupersededConsolidatedPayment(input: {
+  accountId: string;
+  period: string;
+  paymentId: string;
+  currentPaymentId: string | null;
+  status: string;
+}) {
+  const site = process.env.SITE_URL ?? "";
+  const rows: [string, string | number | null][] = [
+    ["Company", input.accountId],
+    ["Period", input.period],
+    ["Payment", input.paymentId],
+    ["Current payment", input.currentPaymentId],
+    ["Status", input.status],
+  ];
+  await send("corporate", input.period, "team alert (superseded consolidated payment)", {
+    from: mailFrom(),
+    to: mailList(process.env.NOTIFY_EMAIL_TO, "(NOTIFY_EMAIL_TO not set)"),
+    subject: `[Superseded payment] ${input.period} — ${input.paymentId}`,
+    html: teamAlert(`Superseded consolidated payment: <strong>${esc(input.paymentId)}</strong>`, rows, site && `${site}/admin/corporate/${input.accountId}`),
+  });
+}
+
 /** Tells the team the customer's bank took an online payment back (a chargeback): the booking is no longer paid. */
 export async function notifyTeamChargeback(q: QuoteRequest, cents: number) {
   const site = process.env.SITE_URL ?? "";
@@ -732,6 +759,11 @@ export async function notifyTeamChargeback(q: QuoteRequest, cents: number) {
     subject: `[Chargeback] ${q.reference} — ${formatCurrency(cents / 100)} — ${q.name}`,
     html: teamAlert(`Charged back: <strong>${esc(q.reference)}</strong>`, rows, site && `${site}/admin/requests/${q.id}`),
   });
+}
+
+/** Tells the customer a consolidated or card payment was charged back. */
+export async function emailChargebackNotice(q: QuoteRequest, cents: number) {
+  return customerNote(q, "chargeback", "chargebackSubject", "chargebackIntro", { amount: formatCurrency(cents / 100) });
 }
 
 /** Thanks the customer for their online payment, with the amount and a link to their booking. Mollie sends no receipt of its own. */
@@ -1620,6 +1652,16 @@ export async function sendMoneybirdIncomingInvoice(input: { invoiceNumber: strin
     `<p>Self-billing invoice ${esc(input.invoiceNumber)}.</p>`,
     { filename: `${input.invoiceNumber}.pdf`, bytes: input.pdf },
   );
+}
+
+export async function notifyTeamMoneybirdInvoiceFailed(invoiceNumber: string, reason: string) {
+  const site = process.env.SITE_URL ?? "";
+  return send("admin", invoiceNumber, "team alert (moneybird invoice)", {
+    from: mailFrom(),
+    to: mailList(process.env.NOTIFY_EMAIL_TO, "(NOTIFY_EMAIL_TO not set)"),
+    subject: `[Moneybird] ${invoiceNumber} was not emailed`,
+    html: teamAlert(`Moneybird invoice not sent: <strong>${esc(invoiceNumber)}</strong>`, [["Reason", reason]], site && `${site}/admin/introducers/invoices`),
+  });
 }
 
 export async function notifyIntroducerDiscrepancy(input: { invoiceNumber: string; introducerName: string; note: string; adminUrl: string }) {

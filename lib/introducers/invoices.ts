@@ -7,6 +7,7 @@ import {
   sendIntroducerInvoiceApproved,
   sendIntroducerInvoiceReview,
   sendMoneybirdIncomingInvoice,
+  notifyTeamMoneybirdInvoiceFailed,
 } from "@/lib/email";
 import { addBankingDays, monthBounds, previousMonth } from "./banking";
 import { saveIntroducerPdf, readIntroducerPdf } from "./files";
@@ -97,6 +98,7 @@ export async function generateIntroducerInvoices(month = previousMonth(amsterdam
         billingPeriodStart: start,
         billingPeriodEnd: end,
         lineItems: figures.lines,
+        commissionedBookingIds: figures.bookingIds,
         subtotalExVat: figures.subtotalExVat,
         vatRate: rate,
         vatAmount,
@@ -164,7 +166,16 @@ export async function approveIntroducerInvoice(invoiceId: string, introducerId?:
     .returning({ id: schema.introducerInvoices.id });
   if (locked.length === 0) return { error: "This invoice is no longer waiting for review." };
   const key = await saveIntroducerPdf(invoiceId, "invoice", rendered.bytes);
-  const moneybird = await sendMoneybirdIncomingInvoice({ invoiceNumber: invoice.invoiceNumber, pdf: rendered.bytes });
+  let moneybird = false;
+  for (let attempt = 0; attempt < 3 && !moneybird; attempt++) {
+    moneybird = await sendMoneybirdIncomingInvoice({ invoiceNumber: invoice.invoiceNumber, pdf: rendered.bytes });
+  }
+  if (!moneybird) {
+    await notifyTeamMoneybirdInvoiceFailed(
+      invoice.invoiceNumber,
+      process.env.MONEYBIRD_INCOMING_EMAIL?.trim() ? "Moneybird incoming email failed after retries." : "MONEYBIRD_INCOMING_EMAIL is not set.",
+    ).catch((err) => console.error("[introducers] Moneybird failure alert failed", err));
+  }
   if (rendered.introducer.email) {
     await sendIntroducerInvoiceApproved({
       to: rendered.introducer.email,
@@ -246,6 +257,7 @@ export async function resolveIntroducerDiscrepancy(invoiceId: string, action: "r
         status: "pending_review",
         reviewDeadlineAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
         lineItems: figures.lines,
+        commissionedBookingIds: figures.bookingIds,
         subtotalExVat: figures.subtotalExVat,
         vatRate: rate,
         vatAmount,
@@ -253,6 +265,26 @@ export async function resolveIntroducerDiscrepancy(invoiceId: string, action: "r
         discrepancyNote: null,
       })
       .where(eq(schema.introducerInvoices.id, invoiceId));
+    const rendered = await pdfFor(invoiceId, true);
+    const key = await saveIntroducerPdf(invoiceId, "draft", rendered.bytes);
+    await db.update(schema.introducerInvoices).set({ pdfUrl: key }).where(eq(schema.introducerInvoices.id, invoiceId));
+    if (person?.email) {
+      const deadline = new Date(Date.now() + 48 * 60 * 60 * 1000);
+      const sent = await sendIntroducerInvoiceReview({
+        to: person.email,
+        name: person.legalName || person.name,
+        invoiceNumber: invoice.invoiceNumber,
+        deadline: deadline.toISOString(),
+        portalUrl: `${site()}/introducer/invoices/${invoice.id}`,
+        pdf: rendered.bytes,
+      });
+      if (!sent) {
+        await db
+          .update(schema.introducerInvoices)
+          .set({ reviewDeadlineAt: null, discrepancyNote: "Review email failed to send. Auto-approval is paused until the review email is sent." })
+          .where(eq(schema.introducerInvoices.id, invoiceId));
+      }
+    }
     return { ok: true as const };
   }
   await db.update(schema.introducerInvoices).set({ status: "pending_review" }).where(eq(schema.introducerInvoices.id, invoiceId));

@@ -2,7 +2,7 @@ import "server-only";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { amsterdamToday } from "@/lib/drivers/time";
-import { grossEuros, vatOf } from "@/lib/admin/financials-vat";
+import { vatOf } from "@/lib/admin/financials-vat";
 import { commissionBasisPoints, formatRate, nextStepDownDate, tierLabel } from "./tier";
 import type { IntroducerInvoiceLine } from "@/lib/db/schema";
 
@@ -22,6 +22,7 @@ export type CompanyCommission = {
 };
 
 type PaidBooking = {
+  id: string;
   corporateAccountId: string;
   day: string;
   netCents: number;
@@ -29,10 +30,7 @@ type PaidBooking = {
   paidAt: Date | null;
 };
 
-const paidInFull = sql`(
-  upper(coalesce(${schema.quoteRequests.paymentStatus}, '')) = 'PAID'
-  or ${schema.quoteRequests.status} in ('paid', 'completed')
-)`;
+const paidInFull = sql`upper(coalesce(${schema.quoteRequests.paymentStatus}, '')) = 'PAID'`;
 
 function dayOf(value: unknown, fallback: Date) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return amsterdamToday(value);
@@ -165,8 +163,8 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
     if (!row.corporateAccountId) continue;
     const paidAt = paidAtByRequest.get(row.id) ?? (row.paidOn ? new Date(row.paidOn) : null);
     const received = Math.max(row.molliePaid, row.moneybirdPaid);
-    const grossCents = received > 0 ? received : Math.round(grossEuros(row) * 100);
-    if (grossCents <= 0) continue;
+    if (received <= 0) continue;
+    const grossCents = received;
     const gross = grossCents / 100;
     const vat = vatOf(gross, row.priceEstimate);
     const netCents = Math.max(0, Math.round((gross - vat.low - vat.high) * 100));
@@ -174,6 +172,7 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
     const paidDay = paidAt && !Number.isNaN(paidAt.getTime()) ? dayOf(paidAt, row.createdAt) : null;
     const pickupDay = dayOf(row.pickupAt, row.createdAt);
     out.push({
+      id: row.id,
       corporateAccountId: row.corporateAccountId,
       day: paidDay ?? pickupDay,
       netCents,
@@ -184,12 +183,13 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
   return out;
 }
 
-type RefundCredit = { corporateAccountId: string; paidMonth: string; refundMonth: string; refundAt: Date; netCents: number };
+type RefundCredit = { requestId: string; corporateAccountId: string; paidMonth: string; refundMonth: string; refundAt: Date; netCents: number };
 
 async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
   if (accountIds.length === 0) return [];
   const rows = await db
     .select({
+      requestId: schema.quoteRequests.id,
       corporateAccountId: schema.quoteRequests.corporateContactId,
       refunded: schema.payments.refundedCents,
       chargedBack: schema.payments.chargedBackCents,
@@ -209,13 +209,14 @@ async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
     );
   const credits: RefundCredit[] = [];
   for (const row of rows) {
-    if (!row.corporateAccountId || !row.paidAt) continue;
+    if (!row.requestId || !row.corporateAccountId || !row.paidAt) continue;
     const refundedGross = row.refunded + row.chargedBack;
     if (refundedGross <= 0) continue;
     const gross = row.amount / 100;
     const vat = vatOf(gross, row.priceEstimate);
     const vatShare = gross > 0 ? (vat.low + vat.high) / gross : 0;
     credits.push({
+      requestId: row.requestId,
       corporateAccountId: row.corporateAccountId,
       paidMonth: amsterdamToday(row.paidAt).slice(0, 7),
       refundMonth: amsterdamToday(row.updatedAt).slice(0, 7),
@@ -225,6 +226,7 @@ async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
   }
   const creditsFromMoneybird = await db
     .select({
+      requestId: schema.quoteRequests.id,
       corporateAccountId: schema.quoteRequests.corporateContactId,
       totalCents: schema.moneybirdInvoices.totalCents,
       priceEstimate: schema.quoteRequests.priceEstimate,
@@ -236,7 +238,7 @@ async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
     .innerJoin(schema.quoteRequests, eq(schema.quoteRequests.id, schema.moneybirdInvoices.requestId))
     .where(and(inArray(schema.quoteRequests.corporateContactId, accountIds), eq(schema.moneybirdInvoices.kind, "credit")));
   for (const row of creditsFromMoneybird) {
-    if (!row.corporateAccountId) continue;
+    if (!row.requestId || !row.corporateAccountId) continue;
     const refundedGross = Math.abs(row.totalCents ?? 0);
     if (refundedGross <= 0) continue;
     const at = row.paidAt ?? row.sentAt ?? row.createdAt;
@@ -245,6 +247,7 @@ async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
     const vat = vatOf(gross, row.priceEstimate);
     const vatShare = gross > 0 ? (vat.low + vat.high) / gross : 0;
     credits.push({
+      requestId: row.requestId,
       corporateAccountId: row.corporateAccountId,
       paidMonth: amsterdamToday(originalPaid).slice(0, 7),
       refundMonth: amsterdamToday(at).slice(0, 7),
@@ -255,15 +258,21 @@ async function refundCredits(accountIds: string[]): Promise<RefundCredit[]> {
   return credits;
 }
 
-function refundsForMonth(credits: RefundCredit[], month: string, issued: Map<string, Date>) {
-  const map = new Map<string, number>();
+function refundsForMonth(credits: RefundCredit[], month: string, issued: Map<string, Date>, commissioned: Set<string>) {
+  const byBooking = new Map<string, RefundCredit>();
   for (const credit of credits) {
-    if (credit.paidMonth >= month || credit.refundMonth > month || credit.netCents <= 0) continue;
+    if (!commissioned.has(credit.requestId)) continue;
+    if (credit.refundMonth > month || credit.netCents <= 0) continue;
     const alreadyIssued = [...issued.entries()].some(([issuedMonth, closedAt]) => {
-      if (issuedMonth <= credit.paidMonth || issuedMonth >= month) return false;
+      if (issuedMonth >= month) return false;
       return credit.refundMonth <= issuedMonth && credit.refundAt.getTime() <= closedAt.getTime();
     });
     if (alreadyIssued) continue;
+    const prev = byBooking.get(credit.requestId);
+    if (!prev || credit.netCents > prev.netCents) byBooking.set(credit.requestId, credit);
+  }
+  const map = new Map<string, number>();
+  for (const credit of byBooking.values()) {
     map.set(credit.corporateAccountId, (map.get(credit.corporateAccountId) ?? 0) + credit.netCents);
   }
   return map;
@@ -290,20 +299,19 @@ function figuresForMonth(
   month: string,
   onIso: string,
   issued: Map<string, Date> = new Map(),
+  commissioned: Set<string> = new Set(),
 ) {
-  const refunds = refundsForMonth(credits, month, issued);
+  const refunds = refundsForMonth(credits, month, issued, commissioned);
   const lines: IntroducerInvoiceLine[] = [];
   const companies: CompanyCommission[] = [];
+  const bookingIds: string[] = [];
   const inCycle = (booking: PaidBooking) => {
-    const paidMonth = booking.day.slice(0, 7);
-    if (paidMonth === month) return true;
-    if (paidMonth > month) return false;
-    const closedAt = issued.get(paidMonth);
-    if (!closedAt) return true;
-    return Boolean(booking.paidAt && booking.paidAt.getTime() > closedAt.getTime());
+    if (commissioned.has(booking.id)) return false;
+    return booking.day.slice(0, 7) <= month;
   };
   for (const link of links) {
     const mine = bookings.filter((booking) => booking.corporateAccountId === link.corporateAccountId && inCycle(booking));
+    bookingIds.push(...mine.map((booking) => booking.id));
     const netPaidCents = mine.reduce((sum, booking) => sum + booking.netCents, 0);
     const rateOn = `${month}-28` > onIso ? onIso : `${month}-28`;
     const rateBp = commissionBasisPoints(link.firstCompletedBookingDate, rateOn);
@@ -350,7 +358,7 @@ function figuresForMonth(
     }
   }
   const subtotalExVat = lines.reduce((sum, line) => sum + line.commissionCents, 0);
-  return { companies, lines, subtotalExVat };
+  return { companies, lines, subtotalExVat, bookingIds };
 }
 
 function accountYearFrom(firstCompleted: string, onIso: string) {
@@ -365,18 +373,32 @@ async function loadCommissionInputs(introducerId: string) {
     paidBookings(accountIds),
     refundCredits(accountIds),
     db
-      .select({ start: schema.introducerInvoices.billingPeriodStart, createdAt: schema.introducerInvoices.createdAt })
+      .select({
+        start: schema.introducerInvoices.billingPeriodStart,
+        createdAt: schema.introducerInvoices.createdAt,
+        commissionedBookingIds: schema.introducerInvoices.commissionedBookingIds,
+      })
       .from(schema.introducerInvoices)
       .where(eq(schema.introducerInvoices.introducerId, introducerId)),
   ]);
   const issued = new Map(invoices.map((row) => [row.start.slice(0, 7), row.createdAt]));
-  return { links, names, bookings, credits, issued };
+  const commissioned = new Set<string>();
+  for (const invoice of invoices) {
+    const stored = invoice.commissionedBookingIds ?? [];
+    const ids = stored.length > 0
+      ? stored
+      : bookings
+          .filter((booking) => booking.day.slice(0, 7) === invoice.start.slice(0, 7) && booking.paidAt && booking.paidAt.getTime() <= invoice.createdAt.getTime())
+          .map((booking) => booking.id);
+    for (const id of ids) commissioned.add(id);
+  }
+  return { links, names, bookings, credits, issued, commissioned };
 }
 
 /** Paid-in-full revenue and commission for one introducer in one Amsterdam month, plus prior-period refund credits. */
 export async function monthCommission(introducerId: string, month: string, onIso = amsterdamToday()) {
   const input = await loadCommissionInputs(introducerId);
-  const figures = figuresForMonth(input.links, input.names, input.bookings, input.credits, month, onIso, input.issued);
+  const figures = figuresForMonth(input.links, input.names, input.bookings, input.credits, month, onIso, input.issued, input.commissioned);
   return { ...figures, bookings: input.bookings, byCompany: new Map(input.links.map((link) => [link.corporateAccountId, link])) };
 }
 
@@ -384,8 +406,10 @@ export async function monthCommission(introducerId: string, month: string, onIso
 export async function commissionMonths(introducerId: string, months: string[], onIso = amsterdamToday()) {
   const input = await loadCommissionInputs(introducerId);
   const out = new Map<string, { netCents: number; commissionCents: number }>();
-  for (const month of months) {
-    const figures = figuresForMonth(input.links, input.names, input.bookings, input.credits, month, onIso, input.issued);
+  const commissioned = new Set(input.commissioned);
+  for (const month of [...months].sort()) {
+    const figures = figuresForMonth(input.links, input.names, input.bookings, input.credits, month, onIso, input.issued, commissioned);
+    for (const id of figures.bookingIds) commissioned.add(id);
     out.set(month, {
       netCents: figures.lines.filter((line) => line.kind === "commission").reduce((sum, line) => sum + line.netPaidCents, 0),
       commissionCents: figures.subtotalExVat,

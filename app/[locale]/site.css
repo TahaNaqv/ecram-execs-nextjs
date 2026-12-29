@@ -284,7 +284,7 @@ select optgroup {
   stroke: #0f172a;
 }
 
-[role="dialog"]:not(.guests-landing-modal) button:disabled {
+[role="dialog"].datetime-dialog button:disabled {
   color: #94a3b8 !important;
   -webkit-text-fill-color: #94a3b8 !important;
   opacity: 0.35 !important;
@@ -292,8 +292,8 @@ select optgroup {
   pointer-events: none !important;
 }
 
-[role="dialog"]:not(.guests-landing-modal) button[aria-pressed="true"],
-[role="dialog"]:not(.guests-landing-modal) button[aria-pressed="true"]:hover,
+[role="dialog"].datetime-dialog button[aria-pressed="true"],
+[role="dialog"].datetime-dialog button[aria-pressed="true"]:hover,
 [role="dialog"]:not(.guests-landing-modal) button[aria-selected="true"],
 [role="dialog"]:not(.guests-landing-modal) button[aria-selected="true"]:hover,
 [role="dialog"]:not(.guests-landing-modal) .picker-solid,

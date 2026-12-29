@@ -71,6 +71,7 @@ export async function issueCode(
   ipHash: string,
   pending: Pending,
   purpose: "signup" | "reset",
+  corporateUserId?: string | null,
 ): Promise<IssueResult> {
   const isDev = process.env.NODE_ENV !== "production";
 
@@ -98,6 +99,7 @@ export async function issueCode(
   await db.insert(schema.corporateChallenges).values({
     id,
     contactId: contact.id,
+    corporateUserId: corporateUserId ?? null,
     codeHmac: codeHmac(id, code),
     purpose,
     pendingName: pending.name,

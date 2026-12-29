@@ -204,6 +204,18 @@ function rankBookableOffers<T extends { key: string; seats?: number | null; bags
   return [...candidates].sort((a, b) => seats(a) - seats(b) || bags(b) - bags(a));
 }
 
+/** A single available car that seats the whole party and holds the luggage. Null when only a convoy will do. */
+export function fittingBookableVehicle<T extends BookableOffer>(
+  offers: readonly T[],
+  need: { pax: number; bags: number },
+  unavailable: ReadonlySet<string> = new Set(),
+): T | null {
+  const fitting = bookableVehicles(offers, unavailable).filter(
+    (offer) => (offer.seats ?? 0) >= need.pax && (offer.bags ?? 0) >= need.bags,
+  );
+  return rankBookableOffers(fitting, need)[0] ?? null;
+}
+
 /**
  * Recommend from the live fleet. Coming soon, unavailable, archived, and trailers are left out.
  * Returns up to two cars. An empty bookable list returns null.

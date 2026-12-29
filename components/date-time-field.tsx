@@ -251,7 +251,21 @@ export function DateTimeField({
     if (!timeChosen && !day) setTime(clockNow);
     const start = day ?? now;
     setView({ y: start.y, m: start.m });
-    setActive(start);
+    const wall = iso(now, clockNow);
+    const lead = Number.isFinite(leadMinutes) && leadMinutes >= 0 ? leadMinutes : MIN_PICKUP_LEAD_MINUTES;
+    let focusDay = start;
+    if (isBeforeLead(`${dayKey(focusDay)}T23:59`, wall, lead)) {
+      for (let offset = 0; offset < 62; offset++) {
+        const probe = new Date(Date.UTC(now.y, now.m - 1, now.d + offset));
+        const cell = { y: probe.getUTCFullYear(), m: probe.getUTCMonth() + 1, d: probe.getUTCDate() };
+        if (!isBeforeLead(`${dayKey(cell)}T23:59`, wall, lead)) {
+          focusDay = cell;
+          break;
+        }
+      }
+    }
+    setActive(focusDay);
+    setView({ y: focusDay.y, m: focusDay.m });
     focusGrid.current = focus;
     openedByItself.current = !focus;
     setOpen(true);
@@ -421,9 +435,14 @@ export function DateTimeField({
   const minuteBlocked = (min: number) => slotBlocked(measureDay, { h: time.h, min }, nowWall, effectiveLead);
   const periodBlocked = (mark: "AM" | "PM") => Array.from({ length: 12 }, (_, i) => i + 1).every((h12) => hourBlocked(h12, mark));
   const chooseTime = (next: Time) => {
-    if (measureDay && slotBlocked(measureDay, next, nowWall, effectiveLead)) return;
+    let chosen = next;
+    if (measureDay && slotBlocked(measureDay, chosen, nowWall, effectiveLead)) {
+      const snapped = firstValidTime(measureDay, nowWall, effectiveLead);
+      if (!snapped || snapped.h !== chosen.h) return;
+      chosen = snapped;
+    }
     setTimeChosen(true);
-    commit(day, next);
+    commit(day, chosen);
   };
 
   const admin = appearance === "admin";
@@ -529,7 +548,7 @@ export function DateTimeField({
           role="dialog"
           aria-label={copy.dialog}
           style={{ top: fit.top, left: fit.left, width: fit.width, maxHeight: fit.maxH }}
-          className={`fixed z-[80] box-border overflow-x-hidden overflow-y-auto rounded-xl border border-solid px-3 py-3 text-left text-[13px] normal-case shadow-lg tracking-normal [scrollbar-width:thin] ${
+          className={`datetime-dialog fixed z-[80] box-border overflow-x-hidden overflow-y-auto rounded-xl border border-solid px-3 py-3 text-left text-[13px] normal-case shadow-lg tracking-normal [scrollbar-width:thin] ${
             admin
               ? "border-zinc-200 bg-white text-zinc-950 shadow-pop [color-scheme:light] [scrollbar-color:#d4d4d8_transparent]"
               : "border-[#3f5192] bg-[#081b62] text-[#f4f4f5] [color-scheme:dark] [scrollbar-color:#3f5192_transparent]"

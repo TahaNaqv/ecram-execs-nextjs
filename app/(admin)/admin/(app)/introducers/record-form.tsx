@@ -153,7 +153,7 @@ export function IntroducerRecordForm({
     formData.set("vatNumber", vatLocked ? "" : vatNumber);
     if (!company) formData.set("companyName", "");
     const currency = "EUR";
-    const parsed = introducerProfileSchema(today).safeParse({
+    const parsed = introducerProfileSchema(today, !id).safeParse({
       introducerType: type,
       legalName,
       titlePosition,

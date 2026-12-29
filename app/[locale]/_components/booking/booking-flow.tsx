@@ -14,7 +14,7 @@ import {
   type FleetVehicle,
   type OfferedVehicle,
 } from "@/lib/fleet/vehicles";
-import { recommendBookableVehicles } from "@/lib/fleet/bookable";
+import { fittingBookableVehicle, recommendBookableVehicles } from "@/lib/fleet/bookable";
 import { interpolate } from "@/lib/i18n/interpolate";
 import type { Locale } from "@/lib/i18n/config";
 import { formatReceiptLineLabel, receiptLineItems, type ReceiptLine } from "@/lib/pricing/receipt-lines";
@@ -598,10 +598,10 @@ export function BookingFlow({
           onAdvise={() =>
             setTrip((current) => {
               if (current.vehicle === "advise" && current.cars.length === 0) return keepTrip({ ...current, cars: [], vehicle: "" });
-              const pick = recommendBookableVehicles(vehicles, { pax: current.pax, bags: current.bags });
+              const pick = fittingBookableVehicle(vehicles, { pax: current.pax, bags: current.bags });
               return pick
                 ? keepTrip({ ...current, vehicle: pick.key, cars: [{ key: pick.key, count: 1 }] })
-                : keepTrip({ ...current, cars: [], vehicle: "advise" });
+                : keepTrip({ ...current, vehicle: "advise" });
             })
           }
           onBack={showJourney}

@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { emailBalanceFailed, emailPaymentReceived, notifyTeamBalanceFailed, notifyTeamChargeback, notifyTeamPaid } from "@/lib/email";
+import { emailBalanceFailed, emailChargebackNotice, emailPaymentReceived, notifyTeamBalanceFailed, notifyTeamChargeback, notifyTeamPaid } from "@/lib/email";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { invoiceOpenCents, recordingOn, recordPayment, recordRefund } from "@/lib/moneybird/payments";
 import { creditBooking } from "@/lib/moneybird/sync";
@@ -104,6 +104,14 @@ export async function bookingReceivedCents(requestId: string, mode?: "test" | "l
   return Math.max(mbPaid, molliePaid);
 }
 
+/** Amount both records agree was received. A single source is used when the other has not recorded the payment yet. */
+export async function verifiedPaidCents(requestId: string, mode?: "test" | "live"): Promise<number> {
+  const resolved = mode ?? mollieConfig()?.mode ?? "live";
+  const [mbPaid, molliePaid] = await Promise.all([moneybirdPaidCents(requestId), paidNet(requestId, resolved)]);
+  if (mbPaid > 0 && molliePaid > 0) return Math.min(mbPaid, molliePaid);
+  return Math.max(mbPaid, molliePaid);
+}
+
 /**
  * What the customer still has to pay for the booking, in cents (0 when nothing is due or it cannot be paid now). Throws
  * when Moneybird cannot be asked: the booking's full amount is never offered instead (it may be part-paid by transfer).
@@ -199,7 +207,17 @@ export async function refreshPayment(id: string): Promise<{ status: string } | n
         m = undefined;
         return { status: statusOut };
       }
-      await save(row.id, { status: "paid", method: m.method ?? row.method, paidAt: row.paidAt ?? (m.paidAt ? new Date(m.paidAt) : new Date()), lastError: null });
+      const charged = centsOf(m.amountChargedBack);
+      const total = centsOf(m.amount);
+      const share = total > 0 ? Math.round((row.amountCents * charged) / total) : 0;
+      chargedBackDelta = share - row.chargedBackCents;
+      await save(row.id, {
+        status: "paid",
+        method: m.method ?? row.method,
+        paidAt: row.paidAt ?? (m.paidAt ? new Date(m.paidAt) : new Date()),
+        chargedBackCents: share,
+        lastError: null,
+      });
       statusOut = "paid";
     } else {
       nowPaid = m.status === "paid" && row.status !== "paid";
@@ -228,7 +246,10 @@ export async function refreshPayment(id: string): Promise<{ status: string } | n
         params: { amount: (chargedBackDelta / 100).toFixed(2) },
       });
       const r = await booking(row.requestId);
-      if (r) await notifyTeamChargeback(r, chargedBackDelta).catch((err) => console.error("[mollie] chargeback alert failed:", describe(err)));
+      if (r) {
+        await notifyTeamChargeback(r, chargedBackDelta).catch((err) => console.error("[mollie] chargeback alert failed:", describe(err)));
+        await emailChargebackNotice(r, chargedBackDelta).catch((err) => console.error("[mollie] chargeback notice failed:", describe(err)));
+      }
     }
 
     if (nowPaid && row.requestId) {
@@ -381,6 +402,7 @@ export async function dueNow(requestId: string): Promise<Due> {
   if (!config) return NOTHING;
   const r = await booking(requestId);
   if (!r || r.declinedAt || r.status === "cancelled") return NOTHING;
+  if (creditTerms(r.invoiceTermsDays)) return NOTHING;
   if (!r.paymentPlan) return payable(r.status) ? { cents: await amountDue(requestId), purpose: "pay", first: false } : NOTHING;
   const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
   const paid = await paidNet(requestId, config.mode);

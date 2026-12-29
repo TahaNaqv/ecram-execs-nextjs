@@ -6,7 +6,7 @@ import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { mollieConfig } from "@/lib/mollie/config";
 import { recordingOn } from "@/lib/moneybird/recording";
-import { bookingReceivedCents, paymentsFor, refundable } from "@/lib/mollie/pay";
+import { paymentsFor, refundable, verifiedPaidCents } from "@/lib/mollie/pay";
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { creditTerms } from "@/lib/payments/schedule";
 import { AlertIcon, EuroIcon } from "../../../_components/icons";
@@ -37,9 +37,10 @@ export async function PaymentCard({ r }: { r: QuoteRequest }) {
   const t = admin.payments;
   const config = mollieConfig();
   const totalCents = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
-  const paidCents = await bookingReceivedCents(r.id, config?.mode);
+  const paidCents = await verifiedPaidCents(r.id, config?.mode);
   const remainingCents = Math.max(0, totalCents - paidCents);
   const showReminder =
+    Boolean(config) &&
     remainingCents > 0 &&
     !creditTerms(r.invoiceTermsDays) &&
     r.status !== "cancelled" &&

@@ -83,6 +83,7 @@ export const getCorporatePortalUser = cache(async (): Promise<CorporatePortalUse
         active: schema.corporateUsers.active,
         lockedUntil: schema.corporateUsers.lockedUntil,
         archivedAt: schema.corporateContacts.archivedAt,
+        suspendedAt: schema.corporateContacts.suspendedAt,
         contactLockedUntil: schema.corporateContacts.lockedUntil,
         companyName: schema.corporateContacts.companyName,
         kvkNumber: schema.corporateContacts.kvkNumber,
@@ -100,7 +101,7 @@ export const getCorporatePortalUser = cache(async (): Promise<CorporatePortalUse
       .innerJoin(schema.corporateContacts, eq(schema.corporateContacts.id, schema.corporateUsers.corporateAccountId))
       .where(and(eq(schema.corporateUserSessions.id, hashInviteToken(token)), gt(schema.corporateUserSessions.expiresAt, sql`now()`)))
       .limit(1);
-    if (!row || !row.active || row.status !== "active" || row.archivedAt) return null;
+    if (!row || !row.active || row.status !== "active" || row.archivedAt || row.suspendedAt) return null;
     const terms = corporatePaymentTerms(row.paymentTermsDays);
     return {
       id: row.id,

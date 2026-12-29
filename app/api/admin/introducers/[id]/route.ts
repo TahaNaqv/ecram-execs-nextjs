@@ -18,7 +18,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!existing) return apiError("This introducer could not be found.", {}, 404);
   const secrets = auth.admin.role === "owner" || auth.admin.role === "manager";
   const text = (key: string, fallback = "") => (formData.has(key) ? String(formData.get(key) ?? "") : fallback);
-  const parsed = introducerProfileSchema(amsterdamToday()).safeParse({
+  const parsed = introducerProfileSchema(amsterdamToday(), false).safeParse({
     introducerType: text("introducerType", existing.introducerType ?? ""),
     legalName: text("legalName", existing.legalName ?? existing.name),
     titlePosition: text("titlePosition", existing.titlePosition ?? ""),

@@ -13,6 +13,9 @@ function authorised(req: NextRequest): boolean {
 /** Month-end self-billing drafts. Does not send anything to Moneybird. */
 export async function POST(req: NextRequest) {
   if (!authorised(req)) return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+  if (process.env.INTRODUCER_SELF_BILLING_CRON !== "1") {
+    return NextResponse.json({ ok: true, disabled: true, reason: "Introducer self-billing crons stay disabled until commission is verified and the first invoices are approved." });
+  }
   try {
     const result = await generateIntroducerInvoices();
     return NextResponse.json({ ok: true, ...result });

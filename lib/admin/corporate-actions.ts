@@ -1,17 +1,17 @@
 "use server";
 
-import { db } from "@/lib/db";
+import { db, schema } from "@/lib/db";
 import { corporateContacts, quoteRequests, requestEvents } from "@/lib/db/schema";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { requireAdmin } from "@/lib/auth/session";
+import { requireArea } from "@/lib/auth/session";
 import { sendCorporateSetupLink } from "@/lib/corporate/invite";
 import { corporateUsers } from "@/lib/db/schema";
 import { sendAccountDeleted } from "@/lib/email";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { splitDialPhone } from "@/lib/phone";
 import { assertCorporateEmailAvailable, CorporateEmailTakenError, normalizeCorporateEmail } from "@/lib/corporate/email-uniqueness";
-import { billingEmailSchema, corporateVatSchema, dutchKvkSchema, E164, paymentTermsDaysFrom, paymentTermsSchema, toE164 } from "@/lib/validation/partner-fields";
+import { billingEmailSchema, corporateVatSchema, E164, kvkLiveError, paymentTermsDaysFrom, paymentTermsSchema, toE164 } from "@/lib/validation/partner-fields";
 
 const phoneError = "Enter the phone in international format, starting with + and the country code.";
 
@@ -24,7 +24,7 @@ function nationalPhone(phone: string): { code: string; national: string } | null
 }
 
 export async function addCorporatePartner(formData: FormData) {
-  await requireAdmin();
+  await requireArea("/admin/corporate");
 
   const companyName = (formData.get("companyName") as string)?.trim();
   const kvkNumber = (formData.get("kvk") as string)?.trim() || null;
@@ -55,8 +55,9 @@ export async function addCorporatePartner(formData: FormData) {
     return { ok: false, error: "Street, postcode and city are required for billing." };
   }
   if (!/^[A-Z]{2}$/.test(billingCountry)) return { ok: false, error: "Country must be a two-letter code, such as NL." };
-  const kvk = dutchKvkSchema.safeParse(kvkNumber ?? "");
-  if (!kvk.success) return { ok: false, error: "Enter a KvK number of 8 digits, or a foreign registration number.", fields: { kvk: "Enter a KvK number of 8 digits, or a foreign registration number." } };
+  const kvkIssue = kvkNumber ? kvkLiveError(kvkNumber, billingCountry) : "";
+  if (kvkIssue) return { ok: false, error: kvkIssue, fields: { kvk: kvkIssue } };
+  const kvk = { data: kvkNumber ?? "" };
   const vat = corporateVatSchema.safeParse(vatRaw);
   if (!vat.success) return { ok: false, error: vat.error.issues[0]?.message ?? "Enter a valid VAT number, or leave it empty.", fields: { vatNumber: vat.error.issues[0]?.message ?? "Enter a valid VAT number, or leave it empty." } };
   const billing = billingEmailSchema.safeParse(invoiceEmail);
@@ -136,7 +137,7 @@ export async function addCorporatePartner(formData: FormData) {
 }
 
 export async function deleteCorporatePartner(id: string) {
-  await requireAdmin();
+  await requireArea("/admin/corporate");
 
   if (!id) return { ok: false, error: "Missing partner ID" };
 
@@ -183,12 +184,16 @@ export async function deleteCorporatePartner(id: string) {
 }
 
 export async function updateCorporateBilling(formData: FormData) {
-  await requireAdmin();
+  await requireArea("/admin/corporate");
 
   const id = formData.get("id") as string;
   const kvkNumber = (formData.get("kvk") as string)?.trim();
-  const kvk = dutchKvkSchema.safeParse(kvkNumber ?? "");
-  if (!kvk.success) return { ok: false, error: "Enter a KvK number of 8 digits, or a foreign registration number." };
+  const [billingCountry] = id
+    ? await db.select({ country: corporateContacts.billingCountry }).from(corporateContacts).where(eq(corporateContacts.id, id)).limit(1)
+    : [];
+  const kvkIssue = kvkNumber ? kvkLiveError(kvkNumber, billingCountry?.country || "NL") : "";
+  if (kvkIssue) return { ok: false, error: kvkIssue };
+  const kvk = { data: kvkNumber ?? "" };
   const companyName = (formData.get("companyName") as string)?.trim();
 
   if (!id) return { ok: false, error: "Missing ID" };
@@ -214,7 +219,7 @@ export async function updateCorporateBilling(formData: FormData) {
 }
 
 export async function updateCorporatePartner(formData: FormData) {
-  await requireAdmin();
+  await requireArea("/admin/corporate");
 
   const id = formData.get("id") as string;
   const companyName = (formData.get("companyName") as string)?.trim();
@@ -232,8 +237,6 @@ export async function updateCorporatePartner(formData: FormData) {
   if (formData.has("paymentTermsDays") && paymentTermsDays == null) {
     return { ok: false, error: "Payment terms must be Immediate, 3 days, or 7 days." };
   }
-  const kvk = dutchKvkSchema.safeParse(kvkNumber ?? "");
-  if (!kvk.success) return { ok: false, error: "Enter a KvK number of 8 digits, or a foreign registration number." };
   const vehicleRaw = String(formData.get("preferredVehicle") ?? "");
   const preferredVehicle = vehicleByKey(vehicleRaw) ? vehicleRaw : null;
   const introducerRaw = String(formData.get("introducerId") ?? "");
@@ -251,11 +254,14 @@ export async function updateCorporatePartner(formData: FormData) {
   const phone = `+${parsedPhone.code} ${parsedPhone.national}`;
 
   const [current] = await db
-    .select({ email: corporateContacts.email })
+    .select({ email: corporateContacts.email, country: corporateContacts.billingCountry })
     .from(corporateContacts)
     .where(eq(corporateContacts.id, id))
     .limit(1);
   if (!current) return { ok: false, error: "This partner could not be found." };
+  const kvkIssue = kvkNumber ? kvkLiveError(kvkNumber, current.country || "NL") : "";
+  if (kvkIssue) return { ok: false, error: kvkIssue, fields: { kvk: kvkIssue } };
+  const kvk = { data: kvkNumber ?? "" };
   const nextEmail = email ? normalizeCorporateEmail(email) : normalizeCorporateEmail(current.email);
   const emailChanged = nextEmail !== normalizeCorporateEmail(current.email);
   if (emailChanged) {
@@ -268,7 +274,8 @@ export async function updateCorporatePartner(formData: FormData) {
   }
 
   try {
-    const lockedUntil = status === "Suspended" ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) : status === "Active" ? null : undefined;
+    const suspending = status === "Suspended";
+    const unsuspending = status === "Active";
     await db
       .update(corporateContacts)
       .set({
@@ -283,10 +290,18 @@ export async function updateCorporatePartner(formData: FormData) {
         ...(formData.has("preferredVehicle") ? { preferredVehicle } : {}),
         ...(formData.has("introducerId") ? { introducerId } : {}),
         ...(billing?.success ? { billingEmail: billing.data, invoiceEmail: billing.data } : {}),
-        ...(lockedUntil !== undefined ? { lockedUntil } : {}),
+        ...(suspending ? { suspendedAt: new Date(), lockedUntil: null } : {}),
+        ...(unsuspending ? { suspendedAt: null, lockedUntil: null } : {}),
         updatedAt: new Date(),
       })
       .where(eq(corporateContacts.id, id));
+    if (suspending) {
+      const users = await db.select({ id: corporateUsers.id }).from(corporateUsers).where(eq(corporateUsers.corporateAccountId, id));
+      if (users.length > 0) {
+        await db.delete(schema.corporateUserSessions).where(inArray(schema.corporateUserSessions.userId, users.map((user) => user.id)));
+      }
+      await db.delete(schema.corporateAccess).where(eq(schema.corporateAccess.contactId, id));
+    }
 
     if (emailChanged) {
       await db

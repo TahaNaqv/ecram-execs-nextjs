@@ -85,9 +85,10 @@ function addDays(isoDate: string, days: number) {
 /** Last calendar day of YYYY-MM. The month label is already a Europe/Amsterdam billing month. */
 export function periodIssueDate(period: string) {
   if (!isBillingPeriod(period)) return period;
-  const [year, month] = billingMonth(period).split("-").map(Number);
+  const base = billingMonth(period);
+  const [year, month] = base.split("-").map(Number);
   const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  return `${period}-${String(last).padStart(2, "0")}`;
+  return `${base}-${String(last).padStart(2, "0")}`;
 }
 
 function wholeCents(value: unknown) {

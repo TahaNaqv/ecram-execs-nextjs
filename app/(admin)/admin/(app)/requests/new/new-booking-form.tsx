@@ -167,7 +167,7 @@ export function NewBookingForm({ partners, services, statuses, vehicles, copy, l
         <label htmlFor="nb-pickupAt" className={fieldLabel}>
           {copy.pickup}
         </label>
-        <DateTimeField id="nb-pickupAt" name="pickupAt" allowTyping appearance="admin" locale={locale} copy={dateTimeCopy} defaultValue="" boxClassName={`${field} h-10 px-3`} className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-zinc-900 shadow-none outline-none placeholder:text-zinc-400" />
+        <DateTimeField id="nb-pickupAt" name="pickupAt" allowTyping appearance="admin" locale={locale} copy={dateTimeCopy} defaultValue="" leadMinutes={0} boxClassName={`${field} h-10 px-3`} className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-zinc-900 shadow-none outline-none placeholder:text-zinc-400" />
       </div>
       <div className="flex min-w-0 flex-col gap-1.5 md:col-span-2">
         <label htmlFor="nb-collection" className={fieldLabel}>{copy.collection}</label>

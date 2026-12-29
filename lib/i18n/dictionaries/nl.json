@@ -126,6 +126,8 @@
     "cardExpiresIntro": "De kaart waarmee u voor uw boeking {reference} hebt betaald, verloopt voor {date}, wanneer het resterende bedrag van {amount} verschuldigd is. Open uw boeking om het restbedrag te betalen of uw betaalmethode bij te werken.",
     "paymentReminderSubject": "Uw boeking {reference}: resterend bedrag van {amount}",
     "paymentReminderIntro": "Een herinnering voor boeking {reference}: het resterende bedrag van {amount} is verschuldigd op {date}. Open uw boeking om de betaling af te ronden.",
+    "chargebackSubject": "Uw boeking {reference}: een betaling is teruggeboekt",
+    "chargebackIntro": "Uw bank heeft {amount} voor boeking {reference} teruggeboekt. De boeking staat niet meer als betaald. Open uw boeking om opnieuw te betalen of neem contact met ons op.",
     "balanceTotalFare": "Totale ritprijs",
     "balanceDepositPaid": "Reeds betaalde aanbetaling",
     "balanceRemainingDue": "Nog te betalen restbedrag",
@@ -2153,6 +2155,10 @@
       "phInternal": "Alleen zichtbaar voor het team",
       "phStatus": "Kies een status",
       "phLanguage": "Kies een taal"
+    },
+    "addonsPage": {
+      "protectionTab": "Boekingen met close protection",
+      "addonsTab": "Boekingen met extra's"
     },
     "financials": {
       "title": "Financiën en boekhouding",

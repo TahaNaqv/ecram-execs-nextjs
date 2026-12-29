@@ -55,8 +55,9 @@ function listedBookings(extra: SQL | undefined) {
       past,
     })
     .from(q)
-    .where(and(inArray(q.status, LISTED_STATUSES), extra))
-    .orderBy(sql`${past} asc`, sql`case when ${past} then null else ${q.pickupAt} end asc nulls last`, sql`${q.pickupAt} desc`);
+    .where(and(inArray(q.status, LISTED_STATUSES), extra, sql`(${q.pickupAt} is null or greatest(${q.pickupAt}, ${q.returnAt}) >= ((now() at time zone 'Europe/Amsterdam')::date - 30))`))
+    .orderBy(sql`${past} asc`, sql`case when ${past} then null else ${q.pickupAt} end asc nulls last`, sql`${q.pickupAt} desc`)
+    .limit(50);
 }
 
 export const instant = false;
@@ -131,6 +132,7 @@ async function Addons() {
         description={low > 0 ? `${low} of ${rows.length} add-ons are running low.` : "Bookings with add-ons or close protection, and the stock and suppliers behind them."}
       />
       <BookingsTabs
+        copy={dict.admin.addonsPage}
         statusLabels={statusLabels}
         protection={cpBookings.map((b) => ({
           id: b.id,
