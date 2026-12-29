@@ -30,7 +30,7 @@ export async function savePartnerOps(formData: FormData) {
   const preferredRaw = String(formData.get("preferredContact") ?? "");
   const preferred = preferredRaw === "email" || preferredRaw === "phone" || preferredRaw === "whatsapp" ? preferredRaw : null;
   const termsRaw = Number(formData.get("paymentTermsDays") ?? 0);
-  const terms = termsRaw === 7 || termsRaw === 14 || termsRaw === 30 ? termsRaw : null;
+  const terms = termsRaw === 3 || termsRaw === 7 ? termsRaw : null;
   if (formData.has("preferredContact")) {
     await db.update(schema.corporateContacts).set({ preferredContact: preferred, paymentTermsDays: terms }).where(eq(schema.corporateContacts.id, id));
     await audit(id, admin.id, "preferredContact", current.preferredContact, preferred);

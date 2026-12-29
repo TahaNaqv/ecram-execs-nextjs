@@ -226,7 +226,7 @@ export async function updateCorporatePartner(formData: FormData) {
   const preferredRaw = String(formData.get("preferredContact") ?? "");
   const preferredContact = preferredRaw === "email" || preferredRaw === "phone" || preferredRaw === "whatsapp" ? preferredRaw : null;
   const termsRaw = Number(formData.get("paymentTermsDays") ?? 0);
-  const paymentTermsDays = termsRaw === 7 || termsRaw === 14 || termsRaw === 30 ? termsRaw : null;
+  const paymentTermsDays = termsRaw === 3 || termsRaw === 7 ? termsRaw : null;
   const vehicleRaw = String(formData.get("preferredVehicle") ?? "");
   const preferredVehicle = vehicleByKey(vehicleRaw) ? vehicleRaw : null;
   const introducerRaw = String(formData.get("introducerId") ?? "");

@@ -1620,8 +1620,8 @@
         "methodPhone": "Telefoon",
         "methodWhatsapp": "Via WhatsApp",
         "days7": "7 dagen",
-        "days14": "14 dagen",
-        "days30": "30 dagen",
+        "days3": "3 dagen",
+        "payAtBooking": "Betalen bij boeking (geen betaaltermijn)",
         "vehicleUnset": "Geen voorkeursvoertuig",
         "bookerName": "Naam primaire boeker",
         "bookerRole": "Functie boeker",
@@ -2833,11 +2833,9 @@
     "optNoPreference": "Geen voorkeur",
     "optContactEmail": "E-mail",
     "optContactPhone": "Telefoon",
-    "optPayByCard": "Betalen met kaart bij het boeken",
+    "optDays3": "Factuur, 3 dagen",
     "optDays7": "Factuur, 7 dagen",
-    "optDays14": "Factuur, 14 dagen",
-    "optDays30": "Factuur, 30 dagen",
-    "paymentWindowHint": "Een verzoek: ons team bevestigt uw betaaltermijn nadat uw account is beoordeeld. Tot die tijd betaalt u boekingen met kaart."
+    "paymentWindowHint": "Nieuwe accounts starten op factuur, 3 dagen. Ons team stelt de betaaltermijn uit uw contract in."
   },
   "companySearch": {
     "resultsCount": "{count} bedrijven gevonden",

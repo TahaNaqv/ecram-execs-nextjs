@@ -136,12 +136,11 @@ export function PartnerProfileClient({ partner, copy }: { partner: PartnerProfil
         <label className="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs text-xs font-semibold uppercase tracking-wider text-zinc-500">
           {copy.paymentWindow}
           <select name="paymentTermsDays" defaultValue={partner.paymentTermsDays ?? ""} className="mt-2 block h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm font-medium normal-case tracking-normal text-zinc-950">
-            <option value="">{copy.notSet}</option>
+            <option value="3">{copy.days3}</option>
             <option value="7">{copy.days7}</option>
-            <option value="14">{copy.days14}</option>
-            <option value="30">{copy.days30}</option>
+            <option value="">{copy.payAtBooking}</option>
           </select>
-          {partner.requestedPaymentTermsDays && !partner.paymentTermsDays ? (
+          {partner.requestedPaymentTermsDays && partner.requestedPaymentTermsDays !== Number(partner.paymentTermsDays) ? (
             <span className="mt-2 block text-xs font-medium normal-case tracking-normal text-amber-800">{interpolate(copy.requestedWindow, { days: partner.requestedPaymentTermsDays })}</span>
           ) : null}
         </label>

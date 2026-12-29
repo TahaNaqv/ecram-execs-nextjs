@@ -1616,8 +1616,8 @@
         "methodPhone": "Phone",
         "methodWhatsapp": "WhatsApp",
         "days7": "7 Days",
-        "days14": "14 Days",
-        "days30": "30 Days",
+        "days3": "3 Days",
+        "payAtBooking": "Pay at booking (no credit terms)",
         "vehicleUnset": "No preferred vehicle",
         "bookerName": "Primary Booker Name",
         "bookerRole": "Booker Role",
@@ -2828,11 +2828,9 @@
     "optNoPreference": "No preference",
     "optContactEmail": "Email",
     "optContactPhone": "Phone",
-    "optPayByCard": "Pay by card when booking",
+    "optDays3": "Invoice, 3 days",
     "optDays7": "Invoice, 7 days",
-    "optDays14": "Invoice, 14 days",
-    "optDays30": "Invoice, 30 days",
-    "paymentWindowHint": "A request: our team confirms your payment window after reviewing your account. Until then, bookings are paid by card."
+    "paymentWindowHint": "New accounts start on invoice, 3 days. Our team sets the payment window agreed in your contract."
   },
   "companySearch": {
     "resultsCount": "{count} companies found",

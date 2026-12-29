@@ -519,12 +519,11 @@ export function CorporateDirectoryHub({
                         defaultValue={selectedPartner.paymentTermsDays ?? ""}
                         className="h-10 w-full cursor-pointer rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
                       >
-                        <option value="">{copy.notSet}</option>
+                        <option value="3">{copy.days3}</option>
                         <option value="7">{copy.days7}</option>
-                        <option value="14">{copy.days14}</option>
-                        <option value="30">{copy.days30}</option>
+                        <option value="">{copy.payAtBooking}</option>
                       </select>
-                      {selectedPartner.requestedPaymentTermsDays && !selectedPartner.paymentTermsDays ? (
+                      {selectedPartner.requestedPaymentTermsDays && selectedPartner.requestedPaymentTermsDays !== Number(selectedPartner.paymentTermsDays) ? (
                         <p className="m-0 mt-1.5 text-xs font-medium text-amber-800">{interpolate(copy.requestedWindow, { days: selectedPartner.requestedPaymentTermsDays })}</p>
                       ) : null}
                     </div>
@@ -657,7 +656,7 @@ export function CorporateDirectoryHub({
                       <div className="flex justify-between gap-4">
                         <span className="text-zinc-500">{copy.paymentWindow}</span>
                         <span className="font-semibold text-zinc-900">
-                          {selectedPartner.paymentTermsDays === 7 ? copy.days7 : selectedPartner.paymentTermsDays === 14 ? copy.days14 : selectedPartner.paymentTermsDays === 30 ? copy.days30 : copy.notSet}
+                          {selectedPartner.paymentTermsDays === 3 ? copy.days3 : selectedPartner.paymentTermsDays === 7 ? copy.days7 : copy.payAtBooking}
                         </span>
                       </div>
                       <div className="flex justify-between gap-4">

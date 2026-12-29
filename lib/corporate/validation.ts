@@ -14,7 +14,7 @@ export const normalizePassword = (value: string) => value.normalize("NFKC");
 
 export const CONTACT_METHODS = ["email", "phone", "whatsapp"] as const;
 /** The payment windows a partner can ask for at sign-up, in days (the admin's choices; corporate_contacts check). */
-export const PAYMENT_WINDOWS = [7, 14, 30] as const;
+export const PAYMENT_WINDOWS = [3, 7] as const;
 /** The fleet keys a partner can name as their preferred vehicle: the same keys the admin stores (lib/fleet/vehicles.ts). */
 export const SIGNUP_VEHICLE_KEYS = VEHICLE_KEYS;
 export const TRIP_TIMES = ["morning", "afternoon", "evening"] as const;

@@ -804,7 +804,8 @@ export const corporateContacts = pgTable(
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     marketingConsent: boolean("marketing_consent").notNull().default(false),
     preferredContact: text("preferred_contact"),
-    paymentTermsDays: integer("payment_terms_days"),
+    /** Days after the invoice date (fee) or after the trip (rest) that a corporate invoice is due: 3 or 7. Null: no credit terms, pays at booking. New accounts start on 3 (30 Dec 2026). */
+    paymentTermsDays: integer("payment_terms_days").default(3),
     /** The payment window the partner asked for when signing up (28 Nov 2026). Nothing until the team sets paymentTermsDays. */
     requestedPaymentTermsDays: integer("requested_payment_terms_days"),
     /** Fleet vehicle key the partner prefers, or null when none is assigned. */
@@ -829,9 +830,9 @@ export const corporateContacts = pgTable(
     index("corporate_contacts_domain_idx").on(t.emailDomain),
     index("corporate_contacts_company_trgm").using("gin", sql`${t.companyName} gin_trgm_ops`),
     index("corporate_contacts_name_trgm").using("gin", sql`${t.name} gin_trgm_ops`),
-    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (7, 14, 30)`),
+    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (3, 7)`),
     check("corporate_contacts_preferred", sql`${t.preferredContact} is null or ${t.preferredContact} in ('email', 'phone', 'whatsapp')`),
-    check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (7, 14, 30)`),
+    check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (3, 7)`),
   ],
 );
 
