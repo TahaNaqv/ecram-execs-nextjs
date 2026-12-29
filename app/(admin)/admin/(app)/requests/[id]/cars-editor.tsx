@@ -30,10 +30,12 @@ export function CarsEditor({
   const [state, action, pending] = useActionState<CarsState, FormData>(updateCars, {});
   useActionNotice(state, "Vehicle assigned!");
   const set = (key: string, n: number) => setCounts((c) => ({ ...c, [key]: Math.max(0, Math.min(max, n)) }));
+  const totalCars = cars.reduce((sum, car) => sum + Number(counts[car.key] || 0), 0);
   const value = cars
     .filter((c) => (counts[c.key] ?? 0) > 0)
     .map((c) => `${c.key}:${counts[c.key]}`)
     .join("|");
+  const error = state.error === t.carsNone && totalCars > 0 ? undefined : state.error;
   const qty = "grid size-8 place-items-center rounded-md border border-zinc-200 bg-white text-base text-zinc-900 hover:border-zinc-400 disabled:opacity-40";
 
   return (
@@ -43,6 +45,9 @@ export function CarsEditor({
         <input type="hidden" name="requestId" value={requestId} />
         <input type="hidden" name="seenStatus" value={status} />
         <input type="hidden" name="cars" value={value} />
+        {cars.map((c) => (
+          <input key={c.key} type="hidden" name={`qty:${c.key}`} value={String(counts[c.key] ?? 0)} />
+        ))}
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {cars.map((c) => {
             const n = counts[c.key] ?? 0;
@@ -80,14 +85,14 @@ export function CarsEditor({
             );
           })}
         </ul>
-        {state.error && (
+        {error && (
           <p role="alert" className="m-0 flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2.5 text-sm text-red-800 ring-1 ring-inset ring-red-200">
             <AlertIcon className="mt-0.5 shrink-0" />
-            {state.error}
+            {error}
           </p>
         )}
         <div className="flex items-center gap-3">
-          <button disabled={pending || value === ""} className={`${btn.base} ${btn.primary} ${btn.md}`}>
+          <button disabled={pending || totalCars <= 0} className={`${btn.base} ${btn.primary} ${btn.md}`}>
             {pending ? t.carsSaving : t.carsSave}
           </button>
           <span aria-live="polite" className="text-[13px]">

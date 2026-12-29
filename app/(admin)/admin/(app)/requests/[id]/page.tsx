@@ -480,8 +480,8 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           {canEditCars(r) && (() => {
             const picks = fleetPicks(r.vehicles).length > 0
               ? fleetPicks(r.vehicles)
-              : r.vehicle && normalizeVehicleKey(r.vehicle)
-                ? [{ key: normalizeVehicleKey(r.vehicle)!, count: r.vehicleCount }]
+              : r.vehicle && r.vehicle !== "advise"
+                ? [{ key: normalizeVehicleKey(r.vehicle) ?? r.vehicle, count: r.vehicleCount }]
                 : [];
             const byKey = new Map(
               assignableFleet.map((v) => {

@@ -67,6 +67,7 @@ export function GuestBookingView({
   checkoutUrl = null,
   paymentStatus = null,
   payBlocked = false,
+  payFocus = false,
   chargesToAccept = [],
   newsletterPendingConfirmation = false,
 }: {
@@ -97,6 +98,8 @@ export function GuestBookingView({
   paymentStatus?: string | null;
   /** The payment tab was blocked, so Pay now on this screen is the way through. */
   payBlocked?: boolean;
+  /** Reminder links land on the remaining-balance payment control. */
+  payFocus?: boolean;
   /** Close protection added to the booking that the saved card should also pay: the guest agrees here */
   chargesToAccept?: { id: string; text: string }[];
   /** The details-step newsletter box was ticked on the booking that was just sent */
@@ -225,6 +228,22 @@ export function GuestBookingView({
   const paying = Boolean(
     payment && displayStatus !== "cancelled" && (settled || (!payment.awaitingConfirmation && (displayStatus === "confirmed" || displayStatus === "completed" || payment.first || payment.rest))),
   );
+  const remainingBalance = Boolean(payment && !payment.first && payment.due > 0 && (payment.rest || payment.paidLabel));
+  const payLabel = payment
+    ? interpolate(payment.first ? t.paySecure : remainingBalance ? t.payRemainingBalance : t.payNow, { amount: payment.dueLabel })
+    : "";
+  const payAnchor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!payFocus && window.location.hash !== "#pay") return;
+    const land = () => {
+      payAnchor.current?.scrollIntoView({ block: "center" });
+      const payControl = payAnchor.current?.querySelector<HTMLElement>("button[type='submit'], a[href*='mollie.com/checkout']");
+      payControl?.focus({ preventScroll: true });
+    };
+    land();
+    const timer = window.setTimeout(land, 50);
+    return () => window.clearTimeout(timer);
+  }, [payFocus, payment?.due]);
   const mollieReceiptHref = payment?.latestPaymentId
     ? `/api/mollie/receipt?id=${encodeURIComponent(payment.latestPaymentId)}&ref=${encodeURIComponent(reference)}&k=${encodeURIComponent(linkKey)}`
     : `/api/mollie/receipt?ref=${encodeURIComponent(reference)}&k=${encodeURIComponent(linkKey)}`;
@@ -251,10 +270,10 @@ export function GuestBookingView({
           {payment?.awaitingConfirmation && !settled && !confirmedLook ? <p className="m-0 max-w-[640px] text-[15px] text-ink-700">{bookingCopy.payAwaitConfirm}</p> : null}
         </div>
         {paying && payment && (
-          <div className="flex flex-col items-start gap-3">
+          <div id="pay" ref={payAnchor} className="flex flex-col items-start gap-3">
             {(settled || Boolean(payment.paidLabel)) && (
               <div className="flex flex-wrap items-center gap-4">
-                {payment.state === "paid" && payment.due === 0 && (
+                {(payment.state === "paid" || Boolean(payment.rest)) && (payment.due === 0 || Boolean(payment.rest)) && (
                   <p className="m-0 text-[15px] font-semibold text-ink-950">
                     {payment.rest
                       ? interpolate(payment.rest.on ? t.payRestOn : t.payRestOpen, { fee: payment.paidLabel ?? "", amount: payment.rest.label, date: payment.rest.on })
@@ -288,7 +307,7 @@ export function GuestBookingView({
                     onClick={() => setCheckoutLaunched(true)}
                     className="inline-flex cursor-pointer rounded-full bg-ink-950 px-6 py-3 text-[12px] font-semibold tracking-[0.2em] text-white uppercase no-underline hover:bg-ink-800"
                   >
-                    {interpolate(payment.first ? t.paySecure : t.payNow, { amount: payment.dueLabel })}
+                    {payLabel}
                   </a>
                 ) : (
                   <PayButton
@@ -296,7 +315,7 @@ export function GuestBookingView({
                     reference={reference}
                     linkKey={linkKey}
                     locale={locale}
-                    label={interpolate(payment.first ? t.paySecure : t.payNow, { amount: payment.dueLabel })}
+                    label={payLabel}
                     pendingLabel={t.payOpening}
                     failedLabel={t.payFailed}
                     consentGranted={payment.first && !payment.agreed}

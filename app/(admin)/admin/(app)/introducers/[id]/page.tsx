@@ -105,7 +105,15 @@ export default async function IntroducerDetailPage({ params }: { params: Promise
                 <td className="px-4 py-3">{company.dateOfIntroduction}</td>
                 <td className="px-4 py-3">{company.firstCompletedBookingDate ?? "Pending First Booking"}</td>
                 <td className="px-4 py-3">{company.accountYearLabel}</td>
-                <td className="px-4 py-3">{company.nextStepDown ?? "—"}</td>
+                <td className="px-4 py-3">
+                  {!company.firstCompletedBookingDate ? (
+                    <span className="text-zinc-500">Starts after 1st booking</span>
+                  ) : company.nextStepDown ? (
+                    <span className="whitespace-nowrap">{company.nextStepDown}</span>
+                  ) : (
+                    "Final tier (0.5%)"
+                  )}
+                </td>
                 <td className="px-4 py-3">
                   {secrets && company.scheduleAPdfUrl ? (
                     <a className="underline" href={`/api/admin/introducers/file?key=${encodeURIComponent(company.scheduleAPdfUrl)}`}>View</a>

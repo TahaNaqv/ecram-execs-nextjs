@@ -162,6 +162,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
       checkoutUrl={checkout.url}
       paymentStatus={checkout.status}
       payBlocked={pay === "blocked"}
+      payFocus={pay === "balance"}
       newsletterPendingConfirmation={newsletter === "1"}
     />
   );

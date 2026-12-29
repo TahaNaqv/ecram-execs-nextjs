@@ -32,8 +32,7 @@ import { QuoteResponse } from "../../../_components/portal-quote-response";
 import { PortalPage } from "../../../_components/portal-shell";
 import { ReviewRefresh } from "../../../_components/review-refresh";
 import { PartnerPaymentRefresh } from "../../../_components/partner-payment-refresh";
-import { amountDue, IN_PROGRESS, openCheckoutFor, paymentView, refreshOnReturn } from "@/lib/mollie/pay";
-import { mollieConfigured } from "@/lib/mollie/config";
+import { IN_PROGRESS, openCheckoutFor, paymentView, refreshOnReturn } from "@/lib/mollie/pay";
 import { runPaymentSteps } from "@/lib/mollie/schedule";
 import { consentText } from "@/lib/mollie/consent-text";
 import { PayButton } from "../../../_components/pay-button";
@@ -153,16 +152,6 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
   const confirmed = booking.status === "confirmed" || booking.status === "completed" || paid;
   const awaitingConfirmation = booking.status === "new" || booking.status === "contacted";
   const creditAccount = typeof booking.invoiceTermsDays === "number" && booking.invoiceTermsDays > 0;
-  let dueCents = 0;
-  let dueUnknown = false;
-  if (mollieConfigured() && !paid && (booking.status === "confirmed" || booking.status === "completed")) {
-    try {
-      dueCents = await amountDue(booking.id);
-    } catch {
-      dueUnknown = true;
-    }
-  }
-  const showPayNow = mollieConfigured() && !creditAccount && !paid && (booking.status === "confirmed" || booking.status === "completed") && (dueUnknown || dueCents > 0);
   const statusLabel = paid ? p.statuses.paid : (p.statuses[booking.status as keyof typeof p.statuses] ?? booking.status);
   const routeLine = await savedRouteLine(
     booking,
@@ -185,17 +174,6 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
           ← {p.backToBookings}
         </Link>
         <div className="flex flex-wrap items-center justify-end gap-3">
-          {showPayNow ? (
-            <PayButton
-              who="partner"
-              reference={booking.reference}
-              locale={locale}
-              label={p.payNow}
-              pendingLabel={g.payOpening}
-              failedLabel={g.payFailed}
-              className={`${payNowClass} max-w-[220px]`}
-            />
-          ) : null}
           <DownloadableReceiptCard
             copy={d.booking}
             locale={locale}
@@ -214,14 +192,6 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
         <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{creditAccount ? p.confirmedNoticeCredit : p.confirmedNotice}</p>
       ) : awaitingConfirmation ? (
         <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.createdNotice}</p>
-      ) : null}
-      {showPayNow ? (
-        <PartnerPaymentRefresh
-          reference={booking.reference}
-          status={booking.status}
-          paymentState={null}
-          active
-        />
       ) : null}
 
       {/* Every booking is reviewed by hand (the client, 8 Nov 2026): the page follows the review by itself */}
@@ -242,7 +212,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
         booking.status !== "cancelled" &&
         (booking.status === "confirmed" || booking.status === "completed" || payment.first || payment.rest) &&
         (payment.due > 0 || payment.state !== "none") && (
-        <div role="status" className="flex flex-col gap-3 border border-solid border-ink-225 bg-white px-4 py-3.5 text-ink-950">
+        <div id="pay" role="status" className="flex flex-col gap-3 border border-solid border-ink-225 bg-white px-4 py-3.5 text-ink-950">
           <PartnerPaymentRefresh
             reference={booking.reference}
             status={booking.status}
@@ -251,7 +221,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
           />
           {pay === "blocked" && payment.due > 0 && <p className="m-0 text-[13px] text-ink-700">{d.booking.payLiveBlocked}</p>}
           {payment.first && payment.due > 0 && <p className="m-0 text-[15px]">{g.paySecureNote}</p>}
-          {payment.state === "paid" && payment.due === 0 && (
+          {(payment.state === "paid" || Boolean(payment.rest)) && (payment.due === 0 || Boolean(payment.rest)) && (
             <div className="flex flex-wrap items-center gap-4">
               <p className="m-0 text-[15px] font-semibold">
                 {payment.rest
@@ -279,7 +249,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
               who="partner"
               reference={booking.reference}
               locale={locale}
-              label={interpolate(payment.first ? g.paySecure : g.payNow, { amount: payment.dueLabel })}
+              label={interpolate(payment.first ? g.paySecure : payment.rest || payment.paidLabel ? g.payRemainingBalance : g.payNow, { amount: payment.dueLabel })}
               pendingLabel={g.payOpening}
               failedLabel={g.payFailed}
               consent={payment.first ? consentText(g, payment) : undefined}

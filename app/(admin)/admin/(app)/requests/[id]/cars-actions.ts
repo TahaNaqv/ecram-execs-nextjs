@@ -9,7 +9,7 @@ import type { RequestEventChange } from "@/lib/admin/events";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { fleetCanTowTrailer } from "@/lib/fleet/catalog";
-import { allocationFor, fleetPicks, normalizeVehicleKey } from "@/lib/fleet/vehicles";
+import { allocationFor, fleetPicks } from "@/lib/fleet/vehicles";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { priceForRequest } from "@/lib/pricing/quote";
 import { applyCustomCloseProtectionRate, storedQuoteEuros, type Price } from "@/lib/pricing/rates";
@@ -49,19 +49,24 @@ function preserveCloseProtectionOnReprice(before: { priceEstimate?: Price | null
 export async function updateCars(_prev: CarsState, formData: FormData): Promise<CarsState> {
   const admin = await requireAdmin();
   const t = (await adminDictionary()).admin.review;
-  const input = z.object({ requestId: z.uuid(), seenStatus: z.string(), cars: z.string().max(400) }).safeParse(Object.fromEntries(formData));
+  const input = z.object({ requestId: z.uuid(), seenStatus: z.string(), cars: z.string().max(2000) }).safeParse(Object.fromEntries(formData));
   if (!input.success) return { error: t.failed };
 
-  const asked = input.data.cars
-    .split("|")
-    .map((part) => {
-      const [key, count] = part.split(":");
-      const car = normalizeVehicleKey(key);
-      return car ? { key: car, count: Number(count) } : null;
-    })
-    .filter((c): c is { key: NonNullable<ReturnType<typeof normalizeVehicleKey>>; count: number } => c !== null && Number.isInteger(c.count) && c.count > 0);
-  const cars = cleanCars(asked);
-  if (cars.length === 0) return { error: t.carsNone };
+  const fromRows = [...formData.entries()].flatMap(([name, raw]) => {
+    if (!name.startsWith("qty:") || typeof raw !== "string") return [];
+    return [{ key: name.slice(4), quantity: Number(raw) }];
+  });
+  const asked =
+    fromRows.length > 0
+      ? fromRows
+      : input.data.cars.split("|").flatMap((part) => {
+          const split = part.lastIndexOf(":");
+          if (split < 1) return [];
+          return [{ key: part.slice(0, split), quantity: Number(part.slice(split + 1)) }];
+        });
+  const totalCars = asked.reduce((sum, item) => sum + (Number.isFinite(item.quantity) ? item.quantity : 0), 0);
+  const cars = cleanCars(asked.map((item) => ({ key: item.key, count: item.quantity })));
+  if (totalCars <= 0 || cars.reduce((sum, car) => sum + car.count, 0) <= 0) return { error: t.carsNone };
 
   const [before] = await db.select().from(q).where(eq(q.id, input.data.requestId)).limit(1);
   if (!before || before.status !== input.data.seenStatus) return { error: t.stale };

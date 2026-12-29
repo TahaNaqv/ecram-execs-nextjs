@@ -272,7 +272,7 @@ test("a failed balance charge is not retried: the customer pays it on the bookin
   expect((await payRows(b.id)).filter((p) => p.purpose === "balance")).toHaveLength(1);
 
   await page.goto(guestPage(b));
-  await page.getByRole("button", { name: /^Pay €\s?442,39 now$/ }).click();
+  await page.getByRole("button", { name: /^Pay remaining balance \(€\s?442,39\)$/ }).click();
   await expect(page).toHaveURL(/\/checkout\/tr_/);
 });
 
@@ -303,7 +303,7 @@ test("the automatic charge never goes above the total the customer agreed to", a
   await expect.poll(async () => (await payRows(b.id)).find((p) => p.purpose === "balance")?.amount_cents ?? null, { timeout: 20_000 }).toBe(30000 - FEE);
   // The difference is paid by hand
   await page.goto(guestPage(b));
-  await expect(page.getByRole("button", { name: /^Pay €\s?157,52 now$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Pay remaining balance \(€\s?157,52\)$/ })).toBeVisible();
 });
 
 test("plan C: the full amount is paid at booking", async ({ browser, page }) => {
@@ -368,7 +368,7 @@ test("a balance charge Mollie refuses outright is reported, not left silent", as
   await expect.poll(() => events(b.id), { timeout: 20_000 }).toContain("balance_failed");
   expect((await payRows(b.id)).find((p) => p.purpose === "balance")).toMatchObject({ status: "failed", mollie_id: null });
   await page.goto(guestPage(b));
-  await expect(page.getByRole("button", { name: /^Pay €\s?442,39 now$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Pay remaining balance \(€\s?442,39\)$/ })).toBeVisible();
 });
 
 test("a card Mollie still has as pending is not charged yet, nor reported failed; it is charged once valid", async ({ browser, page }) => {

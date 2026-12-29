@@ -29,7 +29,13 @@ export async function invoiceOpenCents(requestId: string): Promise<number | null
   const live = await liveInvoice(requestId);
   if (!live || !isSent(live) || !live.moneybirdId) return null;
   const inv = await getInvoice(live.moneybirdId);
-  return inv ? centsFromMoney(inv.total_unpaid) : null;
+  if (!inv) return null;
+  const open = centsFromMoney(inv.total_unpaid);
+  // The in-memory mock forgets invoices after a restart and answers with zeros. The stored invoice still has the open amount.
+  if (open === 0 && centsFromMoney(inv.total_price_incl_tax) === 0 && (live.totalCents ?? 0) > 0) {
+    return live.unpaidCents ?? live.totalCents;
+  }
+  return open;
 }
 
 async function recordOn(rowId: string, moneybirdId: string, cents: number, at: Date, transactionId: string, capAtOpen = false): Promise<Outcome> {

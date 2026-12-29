@@ -411,11 +411,8 @@ export async function dueNow(requestId: string): Promise<Due> {
   if (paid < upfront) return { cents: upfront - paid, purpose: "upfront", first: true };
   if (!payable(r.status)) return NOTHING;
   if (creditTerms(r.invoiceTermsDays)) return NOTHING;
-  const due = balanceDueOn(r.paymentPlan, r.pickupAt);
-  if (r.paymentPlan === "C" || r.balanceAttemptedAt || (due && amsterdamDay() >= due)) {
-    return { cents: await amountDue(requestId), purpose: "pay", first: false };
-  }
-  return NOTHING;
+  // The remaining balance stays payable by hand, including from a payment reminder, before the scheduled card charge.
+  return { cents: await amountDue(requestId), purpose: "pay", first: false };
 }
 
 export async function recordConsent(requestId: string, ipHash: string | null): Promise<void> {

@@ -12,7 +12,8 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { convoyTitle, vehicleByKey } from "@/lib/fleet/vehicles";
 import { isUrgent } from "@/lib/quotes/urgency";
-import { guestUrl } from "@/lib/quotes/guest-link";
+import { guestPath, guestUrl } from "@/lib/quotes/guest-link";
+import { publicEmailOrigin } from "@/lib/site-origin";
 import { stopsWithWaits } from "@/lib/quotes/stops";
 import { siteConfig } from "@/lib/site-config";
 import { bookingTotalEuros, formatCents, formatCurrency, formatCurrencyEn, lineDay, priceNet, type Price } from "@/lib/pricing/rates";
@@ -530,8 +531,16 @@ export async function notifyTeamPaid(q: QuoteRequest, cents: number, method: str
 }
 
 /** A short email to the customer about their booking's payment, with a link to the booking's page. */
-async function customerNote(q: QuoteRequest, kind: string, subjectKey: string, introKey: string, values: Record<string, string>, extraHtml = "") {
-  const link = customerLink(q);
+async function customerNote(
+  q: QuoteRequest,
+  kind: string,
+  subjectKey: string,
+  introKey: string,
+  values: Record<string, string>,
+  extraHtml = "",
+  links?: { open?: string; payHtml?: string },
+) {
+  const link = links?.open ?? customerLink(q);
   const missing = incompleteCustomerPayload(kind, {
     email: q.email,
     customerName: q.name,
@@ -560,6 +569,7 @@ async function customerNote(q: QuoteRequest, kind: string, subjectKey: string, i
       <p>${esc(interpolate(t.greeting, { name: q.name.split(" ")[0] }))}</p>
       <p>${esc(intro)}</p>
       ${extraHtml}
+      ${links?.payHtml ?? ""}
       <p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>
       <p>${esc(t.signoff)}<br>Ecram Execs</p>
     </div>`;
@@ -664,23 +674,39 @@ export async function emailCardExpires(q: QuoteRequest, dueOn: string) {
   );
 }
 
-/** Admin reminder: deposit paid, remaining balance, due date, and the booking page where the customer can pay. */
+/** Public booking page for a reminder. Never a localhost address, and guests get the signed key. */
+function reminderLinks(q: QuoteRequest, origin: string) {
+  const open = q.corporateContactId
+    ? `${origin}${localizedPath("/corporate-partner/account/booking", q.locale)}?ref=${encodeURIComponent(q.reference)}`
+    : `${origin}${guestPath(q, q.locale)}`;
+  const pay = `${open}${open.includes("?") ? "&" : "?"}pay=balance#pay`;
+  return { open, pay };
+}
+
+/** Admin reminder: deposit paid, remaining balance, due date, and a direct link to pay that balance. */
 export async function emailPaymentReminder(q: QuoteRequest) {
   if (!mollieConfigured()) return false;
   const figures = await bookingBalance(q);
   if (figures.remainingCents <= 0) return false;
+  const origin = publicEmailOrigin();
   const labels = await balanceLabels(q);
   const dueOn = figures.dueOn ?? (q.pickupAt ? q.pickupAt.slice(0, 10) : null);
+  const amount = formatCurrency(figures.remainingCents / 100);
+  const { email: t } = await getDictionary(spokenLocale(q.locale));
+  const links = reminderLinks(q, origin);
+  const payLabel = interpolate(t.paymentReminderPay, { amount });
+  const payHtml = `<p style="margin:0 0 16px"><a href="${esc(links.pay)}" style="display:inline-block;background:#0a0a0b;color:#ffffff;text-decoration:none;padding:12px 20px;font-family:Arial,sans-serif;font-size:14px;font-weight:700">${esc(payLabel)}</a></p>`;
   return customerNote(
     q,
     "payment reminder",
     "paymentReminderSubject",
     "paymentReminderIntro",
     {
-      amount: formatCurrency(figures.remainingCents / 100),
+      amount,
       date: dueOn ? longDate(dueOn, q.locale) : "",
     },
     balanceTable(q, figures, labels),
+    { open: links.open, payHtml },
   );
 }
 
