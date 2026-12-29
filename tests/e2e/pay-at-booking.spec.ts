@@ -218,6 +218,7 @@ test("plan A: the booking confirms itself and is then paid in full; no card is s
   // Due on its own date, and it says so
   expect(inv.first_due_interval).toBe(0);
   expect(inv.payment_conditions ?? "").not.toMatch(/balance is charged to the card/);
+  expect(inv.payment_conditions ?? "").toMatch(/online/i);
   // The sweep has nothing left to charge
   expect((await sweep(admin)).ok()).toBe(true);
   expect((await payRows(b.id)).filter((p) => p.purpose === "balance")).toHaveLength(0);

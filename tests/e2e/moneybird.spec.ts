@@ -217,8 +217,9 @@ test("a partner booking waits for the billing address, then is invoiced to the c
   const company = contacts.get(inv.contact_id)!;
   expect(company).toMatchObject({ company_name: "Orion Holdings B.V.", address1: "Herengracht 1", zipcode: "1015 BA", city: "Amsterdam", tax_number: "NL001234567B01", send_invoices_to_email: partnerEmail });
   expect(String(company.customer_id)).toMatch(/^P-/);
-  // This company has no payment window (pay at booking): one invoice, due on its own date
-  expect(inv.first_due_interval).toBe(0);
+  // This company has no payment window, and the booking no plan to pay online: one invoice, by bank transfer by the ride
+  expect(inv.first_due_interval).toBeGreaterThan(365);
+  expect(await feeRow(booking.id)).toBeUndefined();
 });
 
 // The client, 30 Dec 2026: a company on 3 or 7 days gets the €12.50 booking fee and the rest of the fare on two invoices.
@@ -287,6 +288,31 @@ test("more than six months ahead only the booking fee is invoiced; the sweep sen
   expect(await invoiceRow(booking.id)).toMatchObject({ part: "rest", total_cents: 45752 - 1513, term_days: 3 });
 });
 
+test("the rest invoice's due date follows a changed ride date, unless the team set it", async ({ browser }) => {
+  const admin = await signIn(browser);
+  const company = await seedCompany(7);
+  const booking = await seed({ ...company, terms: 7, pickup: `${inDays(60)}T08:30` });
+  expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  const rest = (await invoiceRow(booking.id))!;
+  const fee = (await feeRow(booking.id))!;
+  const feeDue = invoices.get(fee.moneybird_id!)!.due_date;
+
+  const moved = inDays(90);
+  const db = sql();
+  try {
+    await db`update quote_requests set pickup_at = ${`${moved}T08:30`}::text::timestamp where id = ${booking.id}`;
+  } finally {
+    await db.end();
+  }
+  await admin.request.post("/api/cron/moneybird", { headers: { Authorization: `Bearer ${CRON}` } });
+  const want = inDays(7, new Date(`${moved}T12:00:00Z`));
+  await expect.poll(() => invoices.get(rest.moneybird_id!)!.due_date, { timeout: 20_000 }).toBe(want);
+  await expect.poll(async () => (await invoiceRow(booking.id))?.due_on, { timeout: 20_000 }).toBe(want);
+  // The booking fee's invoice is due the window after its own date: it stays
+  expect(invoices.get(fee.moneybird_id!)!.due_date).toBe(feeDue);
+});
+
 test("the team changes one invoice's due date; the account's window stays", async ({ browser }) => {
   const admin = await signIn(browser);
   const company = await seedCompany(3);
@@ -302,6 +328,11 @@ test("the team changes one invoice's due date; the account's window stays", asyn
   await expect(admin.getByText(t.dueSaved)).toBeVisible();
   expect(invoices.get(fee.moneybird_id!)!.due_date).toBe(due);
   expect((await feeRow(booking.id))!).toMatchObject({ due_on: due, term_days: 3 });
+  // More than a year after the invoice date is refused, and nothing changes
+  await admin.getByLabel(t.dueLabel).fill(inDays(500));
+  await admin.getByRole("button", { name: t.dueSave }).click();
+  await expect(admin.getByText(t.dueTooLate)).toBeVisible();
+  expect(invoices.get(fee.moneybird_id!)!.due_date).toBe(due);
   const db = sql();
   try {
     const [contact] = await db`select payment_terms_days from corporate_contacts where id = ${company.contactId}`;
@@ -311,7 +342,9 @@ test("the team changes one invoice's due date; the account's window stays", asyn
   }
 });
 
-test("a website booking is due on its invoice date, on the receipt workflow", async ({ browser }) => {
+// These bookings have no payment plan (and this spec runs without Mollie), so they are not paid online: the invoice keeps
+// the bank-transfer conditions and is due by the ride. Paid online, it is due on its own date (pay-at-booking.spec.ts).
+test("a website booking gets one invoice on the receipt workflow, due by the ride when it is not paid online", async ({ browser }) => {
   const admin = await signIn(browser);
   const booking = await seed();
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
@@ -319,8 +352,9 @@ test("a website booking is due on its invoice date, on the receipt workflow", as
   const row = (await invoiceRow(booking.id))!;
   const inv = invoices.get(row.moneybird_id!)!;
   expect(row).toMatchObject({ part: "full", term_days: null, total_cents: 45752 });
-  expect(inv.first_due_interval).toBe(0);
-  expect(inv.due_date).toBe(inv.invoice_date);
+  expect(inv.first_due_interval).toBeGreaterThan(365);
+  expect(inv.payment_conditions ?? "").not.toMatch(/online/i);
+  expect(inv.payment_conditions ?? "").not.toBe("");
   expect(inv.workflow_id).toBe(WORKFLOWS[2].id);
   expect(await feeRow(booking.id)).toBeUndefined();
 });
