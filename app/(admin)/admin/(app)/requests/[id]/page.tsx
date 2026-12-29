@@ -47,7 +47,7 @@ import { mollieConfig } from "@/lib/mollie/config";
 import { can } from "@/lib/admin/access";
 import { requireAdmin } from "@/lib/auth/session";
 import { holdConflict } from "@/lib/fleet/availability";
-import { amsterdamDay, balanceDueOn, leadNotice } from "@/lib/payments/schedule";
+import { amsterdamDay, bookingBalanceDueOn, leadNotice } from "@/lib/payments/schedule";
 import { vatSplit } from "@/lib/payments/charges";
 import { chargesFor } from "@/lib/admin/charges";
 import { PaymentCard } from "./payment-card";
@@ -131,7 +131,7 @@ async function payState(r: QuoteRequest, totalCents: number): Promise<PayState> 
   }
   const rest = Math.max(0, totalCents - paid);
   if (rest > 0) {
-    const restOn = r.paymentPlan ? balanceDueOn(r.paymentPlan, r.pickupAt) : null;
+    const restOn = bookingBalanceDueOn(r);
     return {
       kind: "fee",
       paid: formatEuro((paid / 100).toFixed(2)),

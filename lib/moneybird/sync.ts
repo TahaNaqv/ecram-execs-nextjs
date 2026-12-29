@@ -24,7 +24,7 @@ import {
   type Rate,
 } from "./invoice";
 import { INVOICE_MAIL, INVOICE_WORDS } from "./words";
-import { balanceDueOn, daysBetween, serviceFeeCents } from "@/lib/payments/schedule";
+import { bookingBalanceDueOn, daysBetween, serviceFeeCents } from "@/lib/payments/schedule";
 import { hasOnlinePayment, hasUnrecordedPayment, recordingOn } from "./recording";
 import { dueInterval, paymentWindow, termFor, tripEndDay, workflowKind, type PaymentWindow } from "./terms";
 
@@ -356,7 +356,8 @@ function firstDueDays(r: Booking, partner: Partner | null, row: Row): number {
   const today = amsterdamToday();
   const term = invoiceTerm(r, partner);
   if (term == null) {
-    const balanceOn = balanceDueOn(r.paymentPlan, r.pickupAt);
+    // Only a booking on the earlier fee-first way has a later card charge; its invoice is due that day
+    const balanceOn = bookingBalanceDueOn(r);
     return balanceOn ? Math.max(0, daysBetween(today, balanceOn)) : 0;
   }
   return dueInterval({ part: row.part, term, today, tripEnd: tripEndDay(r.pickupAt, r.returnAt) });
@@ -411,7 +412,7 @@ async function createDraft(r: Booking, partner: Partner | null, row: Row, cents:
     { services: dict.services, addOns: dict.addOns },
     cents,
   );
-  const balanceOn = isFeeRow(row) || term != null ? null : balanceDueOn(r.paymentPlan, r.pickupAt);
+  const balanceOn = isFeeRow(row) || term != null ? null : bookingBalanceDueOn(r);
   const firstDue = firstDueDays(r, partner, row);
   // A company's invoice carries the workflow's own payment conditions (the client's words: bank details and the invoice
   // number as the reference). An invoice paid on confirmation says so.

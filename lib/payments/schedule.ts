@@ -1,21 +1,30 @@
 import type { Price } from "@/lib/pricing/rates";
 import { SERVICE_FEE_CENTS, SERVICE_FEE_VAT_RATE, centsOf } from "@/lib/pricing/rates";
+import { balanceDayRule, isLegacySplit, upfrontRule } from "./full-payment";
+
+export { CONSENT_VERSION, LEGACY_SPLIT_CONSENT, isLegacySplit } from "./full-payment";
 
 /**
- * When a booking is paid, and whether it is approved by itself (launch rules).
+ * When a booking is paid, and whether it is approved by itself.
  * Lead time is the ride's calendar day minus the day the booking is made.
  *
- * | plan | the ride is…                         | confirmation                         | once confirmed                                      |
- * | A    | 180 days or more away                | automatic, as soon as it is booked   | the €12.50 service fee, then the rest 30 days before |
- * | B    | 31 to 179 days away                  | a person confirms it first           | the €12.50 service fee, then the rest 30 days before |
- * | C    | 30 days or less, including under 6   | a person confirms it first           | the full amount                                     |
+ * | plan | the ride is…                         | confirmation                         | once confirmed   |
+ * | A    | 180 days or more away                | automatic, as soon as it is booked   | the full amount  |
+ * | B    | 31 to 179 days away                  | a person confirms it first           | the full amount  |
+ * | C    | 30 days or less, including under 6   | a person confirms it first           | the full amount  |
  *
- * Nothing is taken when the booking is submitted. Plan A confirms itself, then the fee is charged.
- * Plans B and C wait for a person. Under 6 days is still plan C: nothing at submission, the full amount after confirmation.
- * A corporate booking can invoice the balance on 7, 14 or 30 day terms once it is confirmed. The service fee alone is not "paid in full".
+ * Since 30 Dec 2026 (the client) every booking is paid in full once it is confirmed, however far ahead the ride is; the
+ * plan only says how it is confirmed. Nothing is taken when the booking is submitted. Plan A confirms itself, then the
+ * amount is due. Plans B and C wait for a person.
  *
- * The plan is fixed when the booking is made (stored on it). The dates that follow from it are worked out from the ride's
- * date each time, so a changed ride date moves them. All dates are Amsterdam calendar days, "YYYY-MM-DD"; pure, no clock.
+ * Before that (15 Nov 2026) plans A and B paid the €12.50 service fee on confirmation and the rest by the same card 30
+ * days before the ride. Only a booking whose customer agreed to that keeps it (`isLegacySplit`, lib/payments/full-payment.ts):
+ * the functions below take `legacy` for such a booking and otherwise follow the new rule.
+ *
+ * A company on a payment window (3 or 7 days) is invoiced instead: the booking fee and the rest of the fare, each with
+ * its own due date (lib/moneybird/terms.ts).
+ *
+ * The plan is fixed when the booking is made (stored on it). All dates are Amsterdam calendar days, "YYYY-MM-DD"; pure, no clock.
  */
 export type PaymentPlan = "A" | "B" | "C";
 export const BALANCE_DAYS_BEFORE = 30;
@@ -89,16 +98,16 @@ export type CheckoutSettlement = {
   totalCents: number;
   /** What leaves the customer's account on the day they book. Zero while the booking waits for a person. */
   dueTodayCents: number;
-  /** fee: the service fee, taken because the booking confirms itself. pending: nothing until a person confirms. full: the whole amount, taken because confirmation and payment happen together. */
+  /** full: the whole amount, due today because the booking confirms itself. pending: nothing until a person confirms. fee: no longer given (before 30 Dec 2026 the service fee came first). */
   dueTodayKind: "fee" | "pending" | "full";
   remainingCents: number;
-  /** The day the rest is charged, or null when that rest is the full amount taken on confirmation. */
+  /** Always null since 30 Dec 2026 (the rest is the full amount, due on confirmation). */
   remainingOn: string | null;
 };
 
 /**
- * What the receipt shows at booking. Plan A takes the fee today. Plans B and C take nothing today.
- * Plan B's remainder is dated 30 days before the ride. Plan C's remainder is the full amount, due on confirmation.
+ * What the receipt shows at booking. Plan A confirms itself, so the full amount is due today. Plans B and C take nothing
+ * today: the full amount is due once a person confirms the booking.
  */
 export function checkoutSettlement(
   pickupAt: string | null | undefined,
@@ -110,16 +119,7 @@ export function checkoutSettlement(
   if (!schedule.plan || totalCents <= 0) return null;
   const remainingOn = schedule.scheduledBalanceDate ? schedule.scheduledBalanceDate.toISOString().slice(0, 10) : null;
   if (schedule.plan === "A") {
-    return {
-      totalCents,
-      dueTodayCents: schedule.upfrontCents,
-      dueTodayKind: "fee",
-      remainingCents: schedule.scheduledBalanceCents,
-      remainingOn,
-    };
-  }
-  if (schedule.plan === "B") {
-    return { totalCents, dueTodayCents: 0, dueTodayKind: "pending", remainingCents: schedule.scheduledBalanceCents, remainingOn };
+    return { totalCents, dueTodayCents: schedule.upfrontCents, dueTodayKind: "full", remainingCents: schedule.scheduledBalanceCents, remainingOn };
   }
   return { totalCents, dueTodayCents: 0, dueTodayKind: "pending", remainingCents: totalCents, remainingOn: null };
 }
@@ -136,9 +136,12 @@ export function feeWithVatCents(price: Pick<Price, "fee" | "feeVat"> | null | un
   return fee + vat;
 }
 
-/** What is paid once the booking is confirmed: the fee (plans A and B), or everything (plan C). Nothing is taken before that. */
-export function upfrontCents(plan: PaymentPlan, totalCents: number, price: Pick<Price, "fee" | "feeVat"> | null | undefined): number {
-  return plan === "C" ? totalCents : Math.min(totalCents, serviceFeeCents(price));
+/**
+ * What is paid once the booking is confirmed: everything. Nothing is taken before that. `legacy` (a booking that agreed
+ * to the earlier way, `isLegacySplit`): plans A and B pay the service fee first.
+ */
+export function upfrontCents(plan: PaymentPlan, totalCents: number, price: Pick<Price, "fee" | "feeVat"> | null | undefined, legacy = false): number {
+  return upfrontRule(plan, totalCents, serviceFeeCents(price), legacy);
 }
 
 /** A corporate partner's invoice window, or null when they pay the balance by card. */
@@ -152,11 +155,11 @@ export type LaunchSchedule = {
   autoConfirmed: boolean;
   /** Under 180 days: a person confirms it before any charge. */
   requiresManualApproval: boolean;
-  /** Charged once confirmed. The fee, or the whole amount within 30 days. */
+  /** Charged once confirmed: the whole amount. */
   upfrontCents: number;
-  /** Charged on its own 30 days before the ride. Zero when the whole amount is taken up front. */
+  /** Always zero since 30 Dec 2026: there is no later charge. */
   scheduledBalanceCents: number;
-  /** That day, at noon UTC, or null when there is no later charge. */
+  /** Always null since 30 Dec 2026. */
   scheduledBalanceDate: Date | null;
 };
 
@@ -183,10 +186,17 @@ export function launchSchedule(
   };
 }
 
-/** The day the rest is charged: 30 days before the ride. Null for plan C (paid in full at booking). */
-export function balanceDueOn(plan: PaymentPlan | null, pickupAt: string | null | undefined): string | null {
-  if (!plan || plan === "C" || !pickupAt) return null;
-  return addDays(rideDay(pickupAt), -BALANCE_DAYS_BEFORE);
+/**
+ * The day the rest is charged to the saved card. Null since 30 Dec 2026: the booking is paid in full on confirmation.
+ * `legacy` (a booking that agreed to the earlier way): 30 days before the ride, for plans A and B.
+ */
+export function balanceDueOn(plan: PaymentPlan | null, pickupAt: string | null | undefined, legacy = false): string | null {
+  return balanceDayRule(plan, pickupAt, legacy);
+}
+
+/** The same for a booking's own row: its plan, its ride, and whether its customer agreed to the earlier way. */
+export function bookingBalanceDueOn(r: { paymentPlan?: PaymentPlan | null; pickupAt?: string | null; consentVersion?: string | null; consentedAt?: Date | string | null }): string | null {
+  return balanceDayRule(r.paymentPlan ?? null, r.pickupAt, isLegacySplit(r));
 }
 
 /** 180 days or more ahead: the booking confirms itself. Anything nearer waits for the team. */
@@ -206,9 +216,9 @@ export function chargeAllowed(plan: PaymentPlan | null | undefined, status: stri
   return status === "confirmed" || status === "completed";
 }
 
-/** The day the customer is told the charge is coming. */
-export function noticeOn(plan: PaymentPlan | null, pickupAt: string | null | undefined): string | null {
-  const due = balanceDueOn(plan, pickupAt);
+/** The day the customer is told the charge is coming (only a booking on the earlier way has one). */
+export function noticeOn(plan: PaymentPlan | null, pickupAt: string | null | undefined, legacy = false): string | null {
+  const due = balanceDueOn(plan, pickupAt, legacy);
   return due ? addDays(due, -NOTICE_DAYS_BEFORE_CHARGE) : null;
 }
 

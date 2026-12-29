@@ -10,7 +10,7 @@ import { moneybird } from "@/lib/moneybird/client";
 import { mollieConfig } from "@/lib/mollie/config";
 import { CLOSE_PROTECTION_VAT_BP, chargeBilling, vatSplit, withVat } from "@/lib/payments/charges";
 import { closeProtectionNetCentsFromPrice } from "@/lib/pricing/close-protection";
-import { balanceDueOn } from "@/lib/payments/schedule";
+import { bookingBalanceDueOn } from "@/lib/payments/schedule";
 import {
   bookingTotalEuros,
   centsOf,
@@ -399,7 +399,7 @@ export async function addCloseProtection(input: {
         clientNote: result.clientNote,
         priceDifference: result.priceDifference,
       },
-      result.billing === "balance" ? balanceDueOn(booking.paymentPlan, booking.pickupAt) : null,
+      result.billing === "balance" ? bookingBalanceDueOn(booking) : null,
       attachments,
     ).catch((err) => {
       console.error(`[charges] ${booking.reference} close protection email failed`, err);

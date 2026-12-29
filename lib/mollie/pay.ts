@@ -5,7 +5,7 @@ import { emailBalanceFailed, emailPaymentReceived, notifyTeamBalanceFailed, noti
 import { invoiceCents } from "@/lib/moneybird/invoice";
 import { invoiceOpenCents, recordingOn, recordPayment, recordRefund } from "@/lib/moneybird/payments";
 import { amountOf, centsOf, mollie, MollieError, type MollieCustomer, type MollieMandate, type MolliePayment, type MollieRefund } from "./client";
-import { addDays, amsterdamDay, balanceDueOn, chargeAllowed, requiresManualConfirmation, upfrontCents } from "@/lib/payments/schedule";
+import { CONSENT_VERSION, LEGACY_SPLIT_CONSENT, addDays, amsterdamDay, bookingBalanceDueOn, chargeAllowed, isLegacySplit, requiresManualConfirmation, upfrontCents } from "@/lib/payments/schedule";
 import { isLoopbackOrigin, mollieConfig, safeCheckoutUrl, webhookOrigin } from "./config";
 import { publicOrigin } from "./origin";
 
@@ -29,7 +29,7 @@ const REFUND_DONE = ["refunded", "failed", "canceled"] as const;
 type Payment = typeof p.$inferSelect;
 type Booking = typeof schema.quoteRequests.$inferSelect;
 /** The consent wording's version (the terms tick at booking): bump it when the wording changes. */
-export const CONSENT_VERSION = "2026-11-15";
+export { CONSENT_VERSION };
 type Refund = typeof rf.$inferSelect;
 export type StartResult =
   | { status: "redirect"; url: string }
@@ -305,6 +305,7 @@ async function recordInBooks(id: string): Promise<void> {
   }
 }
 
+/** `customerId` only when the card is kept for a later charge (a booking on the earlier fee-first way): then it must be a card. */
 type Ask = { purpose: "upfront" | "balance" | "pay"; first: boolean; customerId?: string | null };
 
 async function notifyOrigin(): Promise<string | null> {
@@ -348,7 +349,12 @@ async function ensureCustomer(r: Booking): Promise<string> {
   return customer.id;
 }
 
-export type Due = { cents: number; purpose: "upfront" | "pay"; first: boolean };
+/**
+ * `first`: the payment that follows the terms tick (the customer must have agreed). `saveCard`: the card is kept for a
+ * later charge, so only a card may pay it; only a booking on the earlier fee-first way has one. Everything else is paid
+ * by any method Mollie offers (card or iDEAL).
+ */
+export type Due = { cents: number; purpose: "upfront" | "pay"; first: boolean; saveCard?: boolean };
 const NOTHING: Due = { cents: 0, purpose: "pay", first: false };
 
 export async function dueNow(requestId: string): Promise<Due> {
@@ -357,15 +363,25 @@ export async function dueNow(requestId: string): Promise<Due> {
   const r = await booking(requestId);
   if (!r || r.declinedAt || r.status === "cancelled") return NOTHING;
   if (!r.paymentPlan) return payable(r.status) ? { cents: await amountDue(requestId), purpose: "pay", first: false } : NOTHING;
+  // A company on a payment window is invoiced (the booking fee, and the rest of the fare): it pays what its invoices have
+  // open, whenever it likes up to their due dates. Nothing is asked of it at booking.
+  if (r.invoiceTermsDays) return payable(r.status) ? { cents: await amountDue(requestId), purpose: "pay", first: false } : NOTHING;
+  const legacy = isLegacySplit(r);
   const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
   const paid = await paidNet(requestId, config.mode);
-  const upfront = upfrontCents(r.paymentPlan, Math.min(total, r.consentedCents ?? total), r.priceEstimate);
+  const upfront = upfrontCents(r.paymentPlan, Math.min(total, r.consentedCents ?? total), r.priceEstimate, legacy);
   if (!chargeAllowed(r.paymentPlan, r.status)) return NOTHING;
-  if (paid < upfront) return { cents: upfront - paid, purpose: "upfront", first: true };
+  if (paid < upfront) {
+    if (legacy) return { cents: upfront - paid, purpose: "upfront", first: true, saveCard: true };
+    // Paid in full on confirmation (the client, 30 Dec 2026). Never more than the invoice still has open (part of it may
+    // have come in by bank transfer); when Moneybird cannot be asked, what the booking's own payments leave.
+    const open = await amountDue(requestId).catch(() => null);
+    const cents = open == null ? upfront - paid : Math.min(upfront - paid, open);
+    return cents > 0 ? { cents, purpose: "upfront", first: true, saveCard: false } : NOTHING;
+  }
   if (!payable(r.status)) return NOTHING;
-  if (r.invoiceTermsDays) return NOTHING;
-  const due = balanceDueOn(r.paymentPlan, r.pickupAt);
-  if (r.paymentPlan === "C" || r.balanceAttemptedAt || (due && amsterdamDay() >= due)) {
+  const due = bookingBalanceDueOn(r);
+  if (!legacy || r.paymentPlan === "C" || r.balanceAttemptedAt || (due && amsterdamDay() >= due)) {
     return { cents: await amountDue(requestId), purpose: "pay", first: false };
   }
   return NOTHING;
@@ -377,7 +393,8 @@ export async function recordConsent(requestId: string, ipHash: string | null): P
   const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null });
   await db
     .update(schema.quoteRequests)
-    .set({ consentedCents: total, consentedAt: new Date(), consentVersion: CONSENT_VERSION, consentIpHash: ipHash })
+    // A booking that agreed to the earlier fee-first way and agrees again (a raised price) stays on what it was shown
+    .set({ consentedCents: total, consentedAt: new Date(), consentVersion: isLegacySplit(r) ? LEGACY_SPLIT_CONSENT : CONSENT_VERSION, consentIpHash: ipHash })
     .where(eq(schema.quoteRequests.id, requestId));
 }
 
@@ -420,7 +437,7 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
       if (!row) return { status: "in_progress" };
       try {
         const first = row.purpose === "upfront";
-        const m = await createAtMollie(row, r, returnUrl, { purpose: row.purpose, first, customerId: first ? await ensureCustomer(r) : null });
+        const m = await createAtMollie(row, r, returnUrl, { purpose: row.purpose, first, customerId: first && isLegacySplit(r) ? await ensureCustomer(r) : null });
         if (m.mode !== config.mode) throw new MollieError(0, null, "Mollie answered in the other mode");
         await save(row.id, { ...fromMollie(m), lastError: null });
         const url = safeCheckoutUrl(m._links?.checkout?.href, site);
@@ -454,7 +471,7 @@ export async function startPayment(requestId: string, returnUrl: string): Promis
     .returning();
   if (!row) return { status: "in_progress" };
   try {
-    const customerId = due.first ? await ensureCustomer(r) : null;
+    const customerId = due.first && due.saveCard ? await ensureCustomer(r) : null;
     const m = await createAtMollie(row, r, returnUrl, { purpose: due.purpose, first: due.first, customerId });
     if (m.mode !== config.mode) throw new MollieError(0, null, "Mollie answered in the other mode");
     await save(row.id, { ...fromMollie(m), lastError: null });
@@ -491,7 +508,7 @@ export async function chargeBalance(requestId: string, amount: () => Promise<num
     if (err instanceof MollieError && (err.status === 404 || err.status === 410)) mandate = null;
     else return { status: "busy", reason: describe(err) };
   }
-  const due = balanceDueOn(r.paymentPlan, r.pickupAt);
+  const due = bookingBalanceDueOn(r);
   if (mandate?.status === "pending" && (!due || amsterdamDay() <= addDays(due, 2))) return { status: "busy", reason: "card still pending at Mollie" };
   if (!mandate || mandate.status !== "valid") return { status: "no_card" };
   if (!r.cardLabel && mandate.details?.cardLabel) {
@@ -914,7 +931,7 @@ export async function paymentView(requestId: string, locale: "en" | "nl"): Promi
     const left = total - paid - (summary.first ? summary.due : 0);
     if (paid > 0 && left > 0) {
       paidLabel = formatCents(paid, locale);
-      const restOn = !r.balanceAttemptedAt && !r.invoiceTermsDays && (summary.first || r.mollieMandateId) ? balanceDueOn(r.paymentPlan, r.pickupAt) : null;
+      const restOn = !r.balanceAttemptedAt && !r.invoiceTermsDays && (summary.first || r.mollieMandateId) ? bookingBalanceDueOn(r) : null;
       rest = { label: formatCents(left, locale), on: restOn ? formatDay(new Date(`${restOn}T12:00:00Z`), locale) : "" };
     }
   }
