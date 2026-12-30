@@ -48,6 +48,7 @@ const OPERATOR = {
   email: "enquiries@ecramexecs.com",
   licence: "P141324",
   kvk: "42217077",
+  vat: "NL870223653B01",
   site: "ecramexecs.com",
 } as const;
 
@@ -461,7 +462,7 @@ function compose(sheet: Sheet, f: Faces, logo: PDFImage, data: RideReceiptData, 
       at += s.block(name, OPERATOR.name, x, at, innerW) + t(0.5);
       at += s.block(subname, OPERATOR.subname, x, at, innerW) + t(1.0);
       at += s.block(address, OPERATOR.address, x, at, innerW) + t(1.8 + 0.6);
-      at += rows(s, [["Phone:", OPERATOR.phone], ["Email:", OPERATOR.email], ["P No.:", OPERATOR.licence], ["KvK No.:", OPERATOR.kvk]], x, at, innerW, 30);
+      at += rows(s, [["Phone:", OPERATOR.phone], ["Email:", OPERATOR.email], ["P No.:", OPERATOR.licence], ["KvK No.:", OPERATOR.kvk], ["VAT No.:", OPERATOR.vat]], x, at, innerW, 30);
       return at + t(2.8) - top;
     };
     const bodyH = Math.max(client(dry, 0, 0), operator(dry, 0, 0));
@@ -639,9 +640,9 @@ function compose(sheet: Sheet, f: Faces, logo: PDFImage, data: RideReceiptData, 
   sheet.hline(SIDE, fy, INNER, 0.25, CHROME_LIGHT);
   fy += 0.25 + 1.5;
   const footLeft: Style = { ...foot, face: f.cinzel500, color: NAVY };
-  sheet.text(footLeft, shown(footLeft, `${OPERATOR.name} · KvK ${OPERATOR.kvk} · ${OPERATOR.licence}`), SIDE, fy);
-  sheet.text(foot, shown(foot, OPERATOR.site), PAGE_W / 2, fy, "center");
-  sheet.text(foot, shown(foot, "Page 1 of 1"), PAGE_W - SIDE, fy, "right");
+  sheet.text(footLeft, shown(footLeft, `${OPERATOR.name} · KvK ${OPERATOR.kvk} · VAT ${OPERATOR.vat} · ${OPERATOR.licence}`), SIDE, fy);
+  // The legal line (name, KvK, VAT, licence) is long, so the site shares the right-hand side with the page count.
+  sheet.text(foot, shown(foot, `${OPERATOR.site} · Page 1 of 1`), PAGE_W - SIDE, fy, "right");
 
   return { contentEnd, footerTop };
 }

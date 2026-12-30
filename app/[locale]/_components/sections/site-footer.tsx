@@ -116,7 +116,9 @@ export async function SiteFooter({ newsletter = true }: { newsletter?: boolean }
         {/* From md the copyright and icons share one row. From lg the icons sit in the middle. */}
         <div className="mx-auto grid max-w-[1280px] gap-4 px-4 py-5 text-[12px] sm:px-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-center md:px-8 lg:grid-cols-[1fr_auto_1fr] 2xl:max-w-[1440px]">
           <span>
-            © <CopyrightYear /> Ecram Execs{siteConfig.kvk && ` · KvK ${siteConfig.kvk}`} ·{" "}
+            © <CopyrightYear /> Ecram Execs B.V.{siteConfig.kvk && ` · KvK ${siteConfig.kvk}`}
+            {siteConfig.vat && ` · VAT ${siteConfig.vat}`}
+            {siteConfig.taxiLicence && ` · Taxi licence ${siteConfig.taxiLicence}`} ·{" "}
             <Link className="text-inherit" href={localizedPath("/privacy", locale)}>
               {d.footer.privacy}
             </Link>{" "}

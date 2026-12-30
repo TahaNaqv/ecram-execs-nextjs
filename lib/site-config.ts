@@ -26,6 +26,10 @@ type SiteConfig = {
   tagline: Record<Locale, string>;
   contact: { phone: string; email: string; address: string };
   kvk: string;
+  /** BTW / VAT identification number */
+  vat: string;
+  /** Taxi licence (vergunning personenvervoer) number, which must be shown by law */
+  taxiLicence: string;
   destinations: Destination[];
   social: { instagram: string; tiktok: string; linkedin: string; youtube: string; x: string };
 };
@@ -46,7 +50,11 @@ export const siteConfig: SiteConfig = {
   },
 
   /** Kamer van Koophandel registration number */
-  kvk: "", // TODO: awaiting the client's KvK number — hidden until set
+  kvk: "42217077",
+
+  vat: "NL870223653B01",
+
+  taxiLicence: "P141324",
 
   // Shown in the client's order (their caption list); a destination without an image is hidden. Eindhoven's is a landscape crop of a photo by
   // Mahmood Alhussein (Pexels, 34002112; free licence, no attribution required): the Blob and the Philips building.
