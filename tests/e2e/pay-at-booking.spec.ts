@@ -3,7 +3,7 @@ import en from "../../lib/i18n/dictionaries/en.json";
 import { addDays, amsterdamDay, type PaymentPlan } from "../../lib/payments/schedule";
 import { guestKey } from "../../lib/quotes/guest-link";
 import { newEmail, sql } from "./corporate-helpers";
-import { fillAdminLogin } from "./helpers";
+import { E2E_ADMIN, fillAdminLogin } from "./helpers";
 import { invoices, startFakeMoneybird } from "./fake-moneybird";
 import { mandates, mollieCalls, payments, refunds, startFakeMollie } from "./fake-mollie";
 
@@ -29,6 +29,9 @@ const MOLLIE = Number(process.env.E2E_FAKE_MOLLIE ?? 0);
 const MONEYBIRD = Number(process.env.E2E_FAKE_MONEYBIRD ?? 0);
 test.skip(!MOLLIE || !MONEYBIRD, "Set E2E_FAKE_MOLLIE and E2E_FAKE_MONEYBIRD (see the top of this file) to run these tests");
 test.describe.configure({ mode: "serial" });
+// How long a step that goes through the server and Moneybird may take. Over a remote database (an SSH tunnel) a server
+// action with its page drawn again takes far longer than 20 seconds: set E2E_WAIT (ms) for such a run.
+const WAIT = Math.max(20_000, Number(process.env.E2E_WAIT ?? 0) || 0);
 test.slow();
 const g = en.guestBooking;
 const rv = en.admin.review;
@@ -142,6 +145,10 @@ async function clean() {
   }
 }
 test.beforeAll(async () => {
+  // A new admin is "staff" (25 Nov 2026: roles): an owner sees every part of the booking's page
+  const owner = sql();
+  await owner`update admin_users set role = 'owner' where email = ${E2E_ADMIN.email}`;
+  await owner.end();
   stopMollie = await startFakeMollie(MOLLIE);
   stopMoneybird = await startFakeMoneybird(MONEYBIRD);
   await clean();
@@ -176,10 +183,14 @@ async function payAtBooking(page: Page, b: Booking, choice: "Pay" | "Fail" = "Pa
   // A booking that agreed already (the earlier way, seeded so) is not asked again
   const tick = page.getByRole("checkbox", { name: /I agree to the Terms and Conditions/ });
   if (await tick.count()) await tick.check();
-  await button.click();
-  await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/checkout\/tr_\w+$/);
-  await page.getByRole("link", { name: choice, exact: true }).click();
-  await expect(page).toHaveURL(/\/booking\?/);
+  // The payment page opens in a new tab (pay-button.tsx); it comes back to the booking's page, which reads the payment
+  const [checkout] = await Promise.all([page.waitForEvent("popup"), button.click()]);
+  await expect(checkout).toHaveURL(/127\.0\.0\.1:\d+\/checkout\/tr_\w+$/);
+  await checkout.getByRole("link", { name: choice, exact: true }).click();
+  await expect(checkout).toHaveURL(/\/booking\?/);
+  await checkout.waitForLoadState("load");
+  await checkout.close();
+  await page.reload();
 }
 
 /** Under six months the Pay button stays hidden until a person confirms the booking. */
@@ -199,7 +210,7 @@ test("plan A: the booking confirms itself and is then paid in full; no card is s
   await page.goto(guestPage(b));
   await expect(page.getByRole("button", { name: /^Pay / })).toHaveCount(0);
   expect((await sweep(admin)).ok()).toBe(true);
-  await expect.poll(async () => (await bookingRow(b.id)).status, { timeout: 20_000 }).toBe("confirmed");
+  await expect.poll(async () => (await bookingRow(b.id)).status, { timeout: WAIT }).toBe("confirmed");
   await page.goto(guestPage(b));
   await expect(page.getByRole("button", { name: /^Pay €\s?457,52 to secure your booking$/ })).toBeVisible();
   await payAtBooking(page, b);
@@ -212,9 +223,9 @@ test("plan A: the booking confirms itself and is then paid in full; no card is s
   const row = await bookingRow(b.id);
   expect(row.mollie_mandate_id).toBeNull();
   expect(row.consented_cents).toBe(TOTAL);
-  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const inv = invoices.get((await invoiceRow(b.id))!.moneybird_id!)!;
-  await expect.poll(() => inv.total_unpaid, { timeout: 20_000 }).toMatch(/^0(\.0+)?$/);
+  await expect.poll(() => inv.total_unpaid, { timeout: WAIT }).toMatch(/^0(\.0+)?$/);
   // Due on its own date, and it says so
   expect(inv.first_due_interval).toBe(0);
   expect(inv.payment_conditions ?? "").not.toMatch(/balance is charged to the card/);
@@ -244,7 +255,7 @@ test("earlier way, plan A: the booking confirms itself, then the fee is paid and
   await page.goto(guestPage(b));
   await expect(page.getByRole("button", { name: /^Pay / })).toHaveCount(0);
   expect((await sweep(admin)).ok()).toBe(true);
-  await expect.poll(async () => (await bookingRow(b.id)).status, { timeout: 20_000 }).toBe("confirmed");
+  await expect.poll(async () => (await bookingRow(b.id)).status, { timeout: WAIT }).toBe("confirmed");
   await payAtBooking(page, b);
 
   const [fee] = await payRows(b.id);
@@ -254,14 +265,14 @@ test("earlier way, plan A: the booking confirms itself, then the fee is paid and
   expect(first.customerId).toMatch(/^cst_/);
 
   // The return nudges the steps: approved by itself, invoiced, the fee recorded on the invoice
-  await expect.poll(async () => (await bookingRow(b.id)).status, { timeout: 20_000 }).toBe("confirmed");
+  await expect.poll(async () => (await bookingRow(b.id)).status, { timeout: WAIT }).toBe("confirmed");
   const row = await bookingRow(b.id);
   expect(row.mollie_mandate_id).toMatch(/^mdt_/);
   expect(row.consented_cents).toBe(TOTAL);
   expect(await events(b.id)).toContain("auto_approved");
-  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const inv = invoices.get((await invoiceRow(b.id))!.moneybird_id!)!;
-  await expect.poll(() => inv.payments?.some((p) => Math.round(Number(p.price) * 100) === FEE) ?? false, { timeout: 20_000 }).toBe(true);
+  await expect.poll(() => inv.payments?.some((p) => Math.round(Number(p.price) * 100) === FEE) ?? false, { timeout: WAIT }).toBe(true);
   // Due on the balance date, 30 days before the ride, and the invoice says how it is collected
   expect(inv.first_due_interval).toBe(270);
   expect(inv.payment_conditions).toMatch(/balance is charged to the card/);
@@ -288,11 +299,11 @@ test("earlier way, plan B: approved by hand, then on the balance date the rest i
   // The ride is 20 days away: the balance date (30 days before) has passed, as for a booking approved late
   const b = await seed("B", 20, { legacy: true });
   await payAfterConfirm(browser, page, b);
-  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: 20_000 }).toMatch(/^mdt_/);
+  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: WAIT }).toMatch(/^mdt_/);
   expect((await bookingRow(b.id)).status).toBe("confirmed");
-  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   expect((await sweep(admin)).ok()).toBe(true);
-  await expect.poll(async () => (await payRows(b.id)).find((p) => p.purpose === "balance")?.status ?? null, { timeout: 20_000 }).toBe("paid");
+  await expect.poll(async () => (await payRows(b.id)).find((p) => p.purpose === "balance")?.status ?? null, { timeout: WAIT }).toBe("paid");
   const balance = (await payRows(b.id)).find((p) => p.purpose === "balance")!;
   expect(balance.amount_cents).toBe(TOTAL - FEE);
   const charge = [...payments.values()].find((p) => p.id === balance.mollie_id)!;
@@ -300,7 +311,7 @@ test("earlier way, plan B: approved by hand, then on the balance date the rest i
   expect(mollieCalls.find((c) => c.path === "/payments" && (c.body as { sequenceType?: string })?.sequenceType === "recurring" && c.key === balance.id)).toBeTruthy();
   expect(await events(b.id)).toContain("balance_charged");
   const inv = invoices.get((await invoiceRow(b.id))!.moneybird_id!)!;
-  await expect.poll(() => inv.total_unpaid, { timeout: 20_000 }).toMatch(/^0(\.0+)?$/);
+  await expect.poll(() => inv.total_unpaid, { timeout: WAIT }).toMatch(/^0(\.0+)?$/);
 
   // Never twice
   expect((await sweep(admin)).ok()).toBe(true);
@@ -311,20 +322,21 @@ test("earlier way: a failed balance charge is not retried: the customer pays it 
   const admin = await signIn(browser);
   const b = await seed("B", 21, { legacy: true });
   await payAfterConfirm(browser, page, b);
-  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: 20_000 }).toMatch(/^mdt_/);
+  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: WAIT }).toMatch(/^mdt_/);
   expect((await setStatus(admin, b.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
 
   await control("/__recurring/failed");
   expect((await sweep(admin)).ok()).toBe(true);
-  await expect.poll(async () => (await payRows(b.id)).find((p) => p.purpose === "balance")?.status ?? null, { timeout: 20_000 }).toBe("failed");
-  await expect.poll(() => events(b.id), { timeout: 20_000 }).toContain("balance_failed");
+  await expect.poll(async () => (await payRows(b.id)).find((p) => p.purpose === "balance")?.status ?? null, { timeout: WAIT }).toBe("failed");
+  await expect.poll(() => events(b.id), { timeout: WAIT }).toContain("balance_failed");
   expect((await sweep(admin)).ok()).toBe(true);
   expect((await payRows(b.id)).filter((p) => p.purpose === "balance")).toHaveLength(1);
 
   await page.goto(guestPage(b));
-  await page.getByRole("button", { name: /^Pay €\s?442,39 now$/ }).click();
-  await expect(page).toHaveURL(/\/checkout\/tr_/);
+  const [checkout] = await Promise.all([page.waitForEvent("popup"), page.getByRole("button", { name: /^Pay €\s?442,39 now$/ }).click()]);
+  await expect(checkout).toHaveURL(/\/checkout\/tr_/);
+  await checkout.close();
 });
 
 test("earlier way: the customer is told five days before the charge, and nothing is charged before the balance date", async ({ browser, page }) => {
@@ -332,10 +344,10 @@ test("earlier way: the customer is told five days before the charge, and nothing
   // The ride is 33 days away: the notice went out from 2 days ago, the charge is in 3 days
   const b = await seed("B", 33, { legacy: true });
   await payAfterConfirm(browser, page, b);
-  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: 20_000 }).toMatch(/^mdt_/);
+  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: WAIT }).toMatch(/^mdt_/);
   expect((await setStatus(admin, b.id, "confirmed")).ok()).toBe(true);
   expect((await sweep(admin)).ok()).toBe(true);
-  await expect.poll(async () => (await bookingRow(b.id)).notice_sent_at, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await bookingRow(b.id)).notice_sent_at, { timeout: WAIT }).not.toBeNull();
   expect(await events(b.id)).toContain("notice_sent");
   expect((await bookingRow(b.id)).balance_attempted_at).toBeNull();
   expect((await payRows(b.id)).filter((p) => p.purpose === "balance")).toHaveLength(0);
@@ -345,13 +357,13 @@ test("earlier way: the automatic charge never goes above the total the customer 
   const admin = await signIn(browser);
   const b = await seed("B", 22, { legacy: true });
   await payAfterConfirm(browser, page, b);
-  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: 20_000 }).toMatch(/^mdt_/);
+  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: WAIT }).toMatch(/^mdt_/);
   // As if the price went up after the customer agreed to €300
   await setColumns(b.id, { consented_cents: 30000 });
   expect((await setStatus(admin, b.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   expect((await sweep(admin)).ok()).toBe(true);
-  await expect.poll(async () => (await payRows(b.id)).find((p) => p.purpose === "balance")?.amount_cents ?? null, { timeout: 20_000 }).toBe(30000 - FEE);
+  await expect.poll(async () => (await payRows(b.id)).find((p) => p.purpose === "balance")?.amount_cents ?? null, { timeout: WAIT }).toBe(30000 - FEE);
   // The difference is paid by hand
   await page.goto(guestPage(b));
   await expect(page.getByRole("button", { name: /^Pay €\s?157,52 now$/ })).toBeVisible();
@@ -368,9 +380,9 @@ test("plan C: the full amount is paid at booking", async ({ browser, page }) => 
   await payAtBooking(page, b);
   expect((await payRows(b.id))[0]).toMatchObject({ purpose: "upfront", status: "paid", amount_cents: TOTAL });
   expect((await bookingRow(b.id)).status).toBe("confirmed");
-  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const inv = invoices.get((await invoiceRow(b.id))!.moneybird_id!)!;
-  await expect.poll(() => inv.total_unpaid, { timeout: 20_000 }).toMatch(/^0(\.0+)?$/);
+  await expect.poll(() => inv.total_unpaid, { timeout: WAIT }).toMatch(/^0(\.0+)?$/);
   expect(inv.first_due_interval).toBe(0);
 });
 
@@ -378,7 +390,7 @@ test("earlier way: decline and refund: everything paid goes back, the card is re
   const admin = await signIn(browser);
   const b = await seed("B", 120, { legacy: true });
   await payAfterConfirm(browser, page, b);
-  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: 20_000 }).toMatch(/^mdt_/);
+  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: WAIT }).toMatch(/^mdt_/);
   const mandateId = (await bookingRow(b.id)).mollie_mandate_id!;
 
   await admin.goto(`/admin/requests/${b.id}`);
@@ -411,12 +423,12 @@ test("earlier way: a balance charge Mollie refuses outright is reported, not lef
   const admin = await signIn(browser);
   const b = await seed("B", 23, { legacy: true });
   await payAfterConfirm(browser, page, b);
-  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: 20_000 }).toMatch(/^mdt_/);
+  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: WAIT }).toMatch(/^mdt_/);
   expect((await setStatus(admin, b.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   await control("/__recurring/refuse");
   expect((await sweep(admin)).ok()).toBe(true);
-  await expect.poll(() => events(b.id), { timeout: 20_000 }).toContain("balance_failed");
+  await expect.poll(() => events(b.id), { timeout: WAIT }).toContain("balance_failed");
   expect((await payRows(b.id)).find((p) => p.purpose === "balance")).toMatchObject({ status: "failed", mollie_id: null });
   await page.goto(guestPage(b));
   await expect(page.getByRole("button", { name: /^Pay €\s?442,39 now$/ })).toBeVisible();
@@ -427,10 +439,10 @@ test("earlier way: a card Mollie still has as pending is not charged yet, nor re
   // The balance date was yesterday: a card still pending two days after it is reported instead (chargeBalance)
   const b = await seed("B", 29, { legacy: true });
   await payAfterConfirm(browser, page, b);
-  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: 20_000 }).toMatch(/^mdt_/);
+  await expect.poll(async () => (await bookingRow(b.id)).mollie_mandate_id, { timeout: WAIT }).toMatch(/^mdt_/);
   const mandateId = (await bookingRow(b.id)).mollie_mandate_id!;
   expect((await setStatus(admin, b.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(b.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   // Seen in Mollie's test mode (15 Nov 2026): a card saved by a paid first payment stayed pending for about ten minutes
   await control(`/__mandate/${mandateId}/pending`);
   expect((await sweep(admin)).ok()).toBe(true);
@@ -439,7 +451,7 @@ test("earlier way: a card Mollie still has as pending is not charged yet, nor re
   expect((await payRows(b.id)).filter((p) => p.purpose === "balance")).toHaveLength(0);
   await control(`/__mandate/${mandateId}/valid`);
   expect((await sweep(admin)).ok()).toBe(true);
-  await expect.poll(async () => (await payRows(b.id)).find((p) => p.purpose === "balance")?.status ?? null, { timeout: 20_000 }).toBe("paid");
+  await expect.poll(async () => (await payRows(b.id)).find((p) => p.purpose === "balance")?.status ?? null, { timeout: WAIT }).toBe("paid");
 });
 
 test("a car already booked stops the automatic approval: the team is asked, once", async ({ browser, page }) => {
@@ -451,7 +463,7 @@ test("a car already booked stops the automatic approval: the team is asked, once
   await page.goto(guestPage(b));
   await expect(page.getByRole("button", { name: /^Pay / })).toHaveCount(0);
   expect((await sweep(admin)).ok()).toBe(true);
-  await expect.poll(async () => (await bookingRow(b.id)).auto_approve_stopped_at, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await bookingRow(b.id)).auto_approve_stopped_at, { timeout: WAIT }).not.toBeNull();
   expect((await bookingRow(b.id)).status).toBe("new");
   expect(await payRows(b.id)).toHaveLength(0);
   expect((await sweep(admin)).ok()).toBe(true);
@@ -464,7 +476,7 @@ test("earlier way: a card that expires before the balance date is flagged", asyn
   const b = await seed("B", 150, { legacy: true });
   await payAfterConfirm(browser, page, b);
   await control("/__card-expiry/2035-12-31");
-  await expect.poll(() => events(b.id), { timeout: 20_000 }).toContain("card_expires");
+  await expect.poll(() => events(b.id), { timeout: WAIT }).toContain("card_expires");
 });
 
 test("a booking made the old way (no plan) is not asked to pay before approval", async ({ page }) => {

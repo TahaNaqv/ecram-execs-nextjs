@@ -2,7 +2,7 @@ import { expect, test, type Browser, type Page } from "@playwright/test";
 import en from "../../lib/i18n/dictionaries/en.json";
 import { guestKey } from "../../lib/quotes/guest-link";
 import { newEmail, seedContact, sql } from "./corporate-helpers";
-import { fillAdminLogin } from "./helpers";
+import { E2E_ADMIN, fillAdminLogin } from "./helpers";
 import { calls, contacts, invoices, startFakeMoneybird, WORKFLOWS } from "./fake-moneybird";
 
 /**
@@ -23,6 +23,9 @@ try {
 const PORT = Number(process.env.E2E_FAKE_MONEYBIRD ?? 0);
 test.skip(!PORT, "Set E2E_FAKE_MONEYBIRD (and the Moneybird variables, see the top of this file) to run the Moneybird tests");
 test.describe.configure({ mode: "serial" });
+// How long a step that goes through the server and Moneybird may take. Over a remote database (an SSH tunnel) a server
+// action with its page drawn again takes far longer than 20 seconds: set E2E_WAIT (ms) for such a run.
+const WAIT = Math.max(20_000, Number(process.env.E2E_WAIT ?? 0) || 0);
 // Several pages, the admin's sign-in and Moneybird's round trips per test, over the e2e database's tunnel
 test.slow();
 const t = en.admin.moneybird;
@@ -105,6 +108,15 @@ async function seedCompany(days: 3 | 7) {
   return { contactId, email: email.replace("mb-partner-", "mb-") };
 }
 
+async function asOwner() {
+  const db = sql();
+  try {
+    await db`update admin_users set role = 'owner' where email = ${E2E_ADMIN.email}`;
+  } finally {
+    await db.end();
+  }
+}
+
 async function clean() {
   const db = sql();
   try {
@@ -117,6 +129,8 @@ async function clean() {
   }
 }
 test.beforeAll(clean);
+// A new admin is "staff" (25 Nov 2026: roles); the partner's billing page and the financials need more
+test.beforeAll(asOwner);
 test.afterAll(async () => {
   await clean();
   await stopFake?.();
@@ -141,7 +155,7 @@ test("approving a website booking makes, checks and emails its Moneybird invoice
   const booking = await seed();
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
 
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).toMatch(/^2026-\d{4}$/);
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).toMatch(/^2026-\d{4}$/);
   const row = (await invoiceRow(booking.id))!;
   expect(row).toMatchObject({ state: "open", total_cents: 45752, unpaid_cents: 45752, delivery: "Email", last_error: null });
 
@@ -188,7 +202,7 @@ test("approving without telling the customer numbers the invoice without emailin
   const admin = await signIn(browser);
   const booking = await seed();
   expect((await setStatus(admin, booking.id, "confirmed", false)).ok()).toBe(true);
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const row = (await invoiceRow(booking.id))!;
   expect(row.delivery).toBe("Manual");
   expect(invoices.get(row.moneybird_id!)!.delivery).toBe("Manual");
@@ -197,10 +211,11 @@ test("approving without telling the customer numbers the invoice without emailin
 test("a partner booking waits for the billing address, then is invoiced to the company", async ({ browser }) => {
   const admin = await signIn(browser);
   const partnerEmail = `mb-partner-${Date.now()}@e2e.ecramexecs.test`;
-  const contactId = await seedContact(partnerEmail, undefined, "Anouk Jansen", "Orion Holdings B.V.");
+  // A finished account (verified, with a password): the admin's partner pages do not exist for an unfinished one
+  const contactId = await seedContact(partnerEmail, "e2e-partner-password-1", "Anouk Jansen", "Orion Holdings B.V.");
   const booking = await seed({ contactId, email: partnerEmail.replace("mb-partner-", "mb-") });
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await invoiceRow(booking.id))?.last_error ?? null, { timeout: 20_000 }).toBe("billing_missing");
+  await expect.poll(async () => (await invoiceRow(booking.id))?.last_error ?? null, { timeout: WAIT }).toBe("billing_missing");
 
   await admin.goto(`/admin/requests/${booking.id}`);
   await expect(admin.getByText(t.billingMissing)).toBeVisible();
@@ -210,9 +225,9 @@ test("a partner booking waits for the billing address, then is invoiced to the c
   await admin.getByLabel(t.billingCity).fill("Amsterdam");
   await admin.getByLabel(t.billingVat).fill("NL 0012.34567.B01");
   await admin.getByRole("button", { name: t.billingSave }).click();
-  await expect(admin.getByText(t.billingSaved)).toBeVisible();
+  await expect(admin.getByText(t.billingSaved, { exact: true })).toBeVisible();
 
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const inv = invoices.get((await invoiceRow(booking.id))!.moneybird_id!)!;
   const company = contacts.get(inv.contact_id)!;
   expect(company).toMatchObject({ company_name: "Orion Holdings B.V.", address1: "Herengracht 1", zipcode: "1015 BA", city: "Amsterdam", tax_number: "NL001234567B01", send_invoices_to_email: partnerEmail });
@@ -230,8 +245,8 @@ test("a company on 7 days gets a booking fee invoice due in 7 days and the rest 
   const booking = await seed({ ...company, terms: 7, pickup: `${pickupDay}T08:30` });
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
 
-  await expect.poll(async () => (await feeRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await feeRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const fee = (await feeRow(booking.id))!;
   const rest = (await invoiceRow(booking.id))!;
   expect(fee).toMatchObject({ reference: `${booking.reference}-BF`, total_cents: 1513, term_days: 7, state: "open" });
@@ -263,7 +278,7 @@ test("more than six months ahead only the booking fee is invoiced; the sweep sen
   const company = await seedCompany(3);
   const booking = await seed({ ...company, terms: 3, pickup: `${inDays(250)}T08:30` });
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await feeRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await feeRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const fee = (await feeRow(booking.id))!;
   expect(fee).toMatchObject({ total_cents: 1513, term_days: 3 });
   expect(invoices.get(fee.moneybird_id!)!.first_due_interval).toBe(3);
@@ -284,7 +299,7 @@ test("more than six months ahead only the booking fee is invoiced; the sweep sen
     await db.end();
   }
   await admin.request.post("/api/cron/moneybird", { headers: { Authorization: `Bearer ${CRON}` } });
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   expect(await invoiceRow(booking.id)).toMatchObject({ part: "rest", total_cents: 45752 - 1513, term_days: 3 });
 });
 
@@ -293,7 +308,7 @@ test("the rest invoice's due date follows a changed ride date, unless the team s
   const company = await seedCompany(7);
   const booking = await seed({ ...company, terms: 7, pickup: `${inDays(60)}T08:30` });
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const rest = (await invoiceRow(booking.id))!;
   const fee = (await feeRow(booking.id))!;
   const feeDue = invoices.get(fee.moneybird_id!)!.due_date;
@@ -307,8 +322,8 @@ test("the rest invoice's due date follows a changed ride date, unless the team s
   }
   await admin.request.post("/api/cron/moneybird", { headers: { Authorization: `Bearer ${CRON}` } });
   const want = inDays(7, new Date(`${moved}T12:00:00Z`));
-  await expect.poll(() => invoices.get(rest.moneybird_id!)!.due_date, { timeout: 20_000 }).toBe(want);
-  await expect.poll(async () => (await invoiceRow(booking.id))?.due_on, { timeout: 20_000 }).toBe(want);
+  await expect.poll(() => invoices.get(rest.moneybird_id!)!.due_date, { timeout: WAIT }).toBe(want);
+  await expect.poll(async () => (await invoiceRow(booking.id))?.due_on, { timeout: WAIT }).toBe(want);
   // The booking fee's invoice is due the window after its own date: it stays
   expect(invoices.get(fee.moneybird_id!)!.due_date).toBe(feeDue);
 });
@@ -318,20 +333,21 @@ test("the team changes one invoice's due date; the account's window stays", asyn
   const company = await seedCompany(3);
   const booking = await seed({ ...company, terms: 3, pickup: `${inDays(250)}T08:30` });
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await feeRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await feeRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const fee = (await feeRow(booking.id))!;
 
   await admin.goto(`/admin/requests/${booking.id}`);
   const due = inDays(10);
   await admin.getByLabel(t.dueLabel).fill(due);
   await admin.getByRole("button", { name: t.dueSave }).click();
-  await expect(admin.getByText(t.dueSaved)).toBeVisible();
-  expect(invoices.get(fee.moneybird_id!)!.due_date).toBe(due);
+  // Checked where it lands first (Moneybird), then on the page, which is drawn again after the change
+  await expect.poll(() => invoices.get(fee.moneybird_id!)!.due_date, { timeout: WAIT }).toBe(due);
+  await expect(admin.getByText(t.dueSaved)).toBeVisible({ timeout: WAIT });
   expect((await feeRow(booking.id))!).toMatchObject({ due_on: due, term_days: 3 });
   // More than a year after the invoice date is refused, and nothing changes
   await admin.getByLabel(t.dueLabel).fill(inDays(500));
   await admin.getByRole("button", { name: t.dueSave }).click();
-  await expect(admin.getByText(t.dueTooLate)).toBeVisible();
+  await expect(admin.getByText(t.dueTooLate)).toBeVisible({ timeout: WAIT });
   expect(invoices.get(fee.moneybird_id!)!.due_date).toBe(due);
   const db = sql();
   try {
@@ -348,7 +364,7 @@ test("a website booking gets one invoice on the receipt workflow, due by the rid
   const admin = await signIn(browser);
   const booking = await seed();
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const row = (await invoiceRow(booking.id))!;
   const inv = invoices.get(row.moneybird_id!)!;
   expect(row).toMatchObject({ part: "full", term_days: null, total_cents: 45752 });
@@ -363,7 +379,7 @@ test("cancelling waits for the team's choice, then credits all but the cancellat
   const admin = await signIn(browser);
   const booking = await seed();
   await setStatus(admin, booking.id, "confirmed");
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
 
   expect((await setStatus(admin, booking.id, "cancelled", false)).ok()).toBe(true);
   await admin.waitForTimeout(1500);
@@ -375,7 +391,7 @@ test("cancelling waits for the team's choice, then credits all but the cancellat
   await admin.getByLabel(t.feeLabel).fill("50,00");
   await admin.getByRole("button", { name: t.creditButton }).click();
 
-  await expect.poll(async () => (await rows(booking.id)).find((r) => r.kind === "credit")?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await rows(booking.id)).find((r) => r.kind === "credit")?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const all = await rows(booking.id);
   const credit = all.find((r) => r.kind === "credit")!;
   const original = all.find((r) => r.kind === "invoice")!;
@@ -396,12 +412,12 @@ test("a Moneybird outage is kept on the booking and the team can try again", asy
   const booking = await seed();
   await fetch(`http://127.0.0.1:${PORT}/__fail?n=6`, { method: "POST" });
   await setStatus(admin, booking.id, "confirmed");
-  await expect.poll(async () => (await invoiceRow(booking.id))?.last_error ?? null, { timeout: 20_000 }).toContain("Moneybird 503");
+  await expect.poll(async () => (await invoiceRow(booking.id))?.last_error ?? null, { timeout: WAIT }).toContain("Moneybird 503");
   await admin.goto(`/admin/requests/${booking.id}`);
   await expect(admin.getByText(/Moneybird: Moneybird 503/)).toBeVisible();
   await fetch(`http://127.0.0.1:${PORT}/__fail?n=0`, { method: "POST" });
   await admin.getByRole("button", { name: t.retry }).click();
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   // Only one invoice was made in Moneybird for it
   expect([...invoices.values()].filter((inv) => inv.reference === booking.reference)).toHaveLength(1);
 });
@@ -410,14 +426,14 @@ test("the cron sweep reads a payment back, and refuses a call without the secret
   const admin = await signIn(browser);
   const booking = await seed();
   await setStatus(admin, booking.id, "confirmed");
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const row = (await invoiceRow(booking.id))!;
   await fetch(`http://127.0.0.1:${PORT}/__pay/${row.moneybird_id}`, { method: "POST" });
 
   expect((await request.post("/api/cron/moneybird")).status()).toBe(401);
   const swept = await request.post("/api/cron/moneybird", { headers: { Authorization: `Bearer ${CRON}` } });
   expect(swept.ok()).toBe(true);
-  await expect.poll(async () => (await invoiceRow(booking.id))?.state, { timeout: 20_000 }).toBe("paid");
+  await expect.poll(async () => (await invoiceRow(booking.id))?.state, { timeout: WAIT }).toBe("paid");
   // A paid invoice no longer stops the booking being deleted
   await admin.goto(`/admin/requests/${booking.id}`);
   await expect(admin.getByText(t.deleteBlocked)).toHaveCount(0);
@@ -442,23 +458,23 @@ test("a booking approved before Moneybird went live is only invoiced when the te
   await admin.goto(`/admin/requests/${booking.id}`);
   await expect(admin.getByText(t.notAutomatic)).toBeVisible();
   await admin.getByRole("button", { name: t.makeInvoice }).click();
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
 });
 
 test("a paid invoice credited in full says a refund is owed, and a new approval invoices again", async ({ browser }) => {
   const admin = await signIn(browser);
   const booking = await seed();
   await setStatus(admin, booking.id, "confirmed");
-  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceRow(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const first = (await invoiceRow(booking.id))!;
   await fetch(`http://127.0.0.1:${PORT}/__pay/${first.moneybird_id}`, { method: "POST" });
   await admin.request.post("/api/cron/moneybird", { headers: { Authorization: `Bearer ${CRON}` } });
-  await expect.poll(async () => (await invoiceRow(booking.id))?.state, { timeout: 20_000 }).toBe("paid");
+  await expect.poll(async () => (await invoiceRow(booking.id))?.state, { timeout: WAIT }).toBe("paid");
 
   await setStatus(admin, booking.id, "cancelled", false);
   await admin.goto(`/admin/requests/${booking.id}`);
   await admin.getByRole("button", { name: t.creditButton }).click();
-  await expect.poll(async () => (await rows(booking.id)).find((r) => r.kind === "credit")?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await rows(booking.id)).find((r) => r.kind === "credit")?.number ?? null, { timeout: WAIT }).not.toBeNull();
   const credit = (await rows(booking.id)).find((r) => r.kind === "credit")!;
   expect(credit.total_cents).toBe(-45752);
   // Paid: nothing to settle against, the money goes back by hand
@@ -468,7 +484,7 @@ test("a paid invoice credited in full says a refund is owed, and a new approval 
 
   // Approved again: a new invoice, with its own reference
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await rows(booking.id)).filter((r) => r.kind === "invoice" && r.number).length, { timeout: 20_000 }).toBe(2);
+  await expect.poll(async () => (await rows(booking.id)).filter((r) => r.kind === "invoice" && r.number).length, { timeout: WAIT }).toBe(2);
   const second = (await rows(booking.id)).filter((r) => r.kind === "invoice").at(-1)!;
   expect(invoices.get(second.moneybird_id!)!.reference).toBe(`${booking.reference}-R2`);
 });
