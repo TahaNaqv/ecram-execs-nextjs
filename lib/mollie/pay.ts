@@ -7,6 +7,7 @@ import { invoiceOpenCents, recordingOn, recordPayment, recordRefund } from "@/li
 import { creditBooking } from "@/lib/moneybird/sync";
 import { amountOf, centsOf, mollie, MollieError, type MollieCustomer, type MollieMandate, type MolliePayment, type MollieRefund } from "./client";
 import { addDays, amsterdamDay, balanceDueOn, chargeAllowed, creditTerms, requiresManualConfirmation, upfrontCents } from "@/lib/payments/schedule";
+import { corporateBookingSettlesMonthly } from "@/lib/corporate/portal-session";
 import { isLoopbackOrigin, mollieConfig, safeCheckoutUrl, webhookOrigin } from "./config";
 import { publicOrigin } from "./origin";
 
@@ -402,7 +403,7 @@ export async function dueNow(requestId: string): Promise<Due> {
   if (!config) return NOTHING;
   const r = await booking(requestId);
   if (!r || r.declinedAt || r.status === "cancelled") return NOTHING;
-  if (creditTerms(r.invoiceTermsDays)) return NOTHING;
+  if (await corporateBookingSettlesMonthly(r)) return NOTHING;
   if (!r.paymentPlan) return payable(r.status) ? { cents: await amountDue(requestId), purpose: "pay", first: false } : NOTHING;
   const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
   const paid = await paidNet(requestId, config.mode);
@@ -410,7 +411,7 @@ export async function dueNow(requestId: string): Promise<Due> {
   if (!chargeAllowed(r.paymentPlan, r.status)) return NOTHING;
   if (paid < upfront) return { cents: upfront - paid, purpose: "upfront", first: true };
   if (!payable(r.status)) return NOTHING;
-  if (creditTerms(r.invoiceTermsDays)) return NOTHING;
+  if (await corporateBookingSettlesMonthly(r)) return NOTHING;
   // The remaining balance stays payable by hand, including from a payment reminder, before the scheduled card charge.
   return { cents: await amountDue(requestId), purpose: "pay", first: false };
 }
@@ -989,7 +990,7 @@ export async function paymentView(requestId: string, locale: "en" | "nl"): Promi
   let paidLabel: string | null = null;
   const r = await booking(requestId);
   // Corporate credit bookings are invoiced. The card checkout does not apply.
-  if (creditTerms(r?.invoiceTermsDays)) return null;
+  if (await corporateBookingSettlesMonthly(r)) return null;
   if (r) {
     const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null }) ?? 0;
     const paid = await paidNet(requestId, mollieConfig()!.mode);

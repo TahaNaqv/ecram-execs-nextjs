@@ -29,13 +29,14 @@ import { interpolate } from "@/lib/i18n/interpolate";
 import { quoteSchema, type QuoteField } from "@/lib/quotes/validation";
 import { getCorporateContact } from "./access";
 import { contactColumns } from "./columns";
-import { corporatePortalAccount, corporatePortalSessionRejected, getCorporatePortalUser } from "./portal-session";
+import { corporateMonthlyTerms, corporatePortalAccount, corporatePortalSessionRejected, getCorporatePortalUser } from "./portal-session";
 import { corporateBookingFieldsSchema, HOSPITALITY_KEYS } from "@/lib/validation/partner-fields";
 import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { MESSAGEABLE, REF_RE, partnerOwns } from "./bookings";
 import type { PortalState } from "./portal-state";
 import { syncAfter } from "@/lib/moneybird/after";
 import { confirmIfAutomatic, consentFromForm, markAnnounced, payAtBooking, planForNewBooking } from "@/lib/mollie/booking";
+import { refreshCorporateInvoiceForRequest } from "@/lib/corporate/mollie-invoice";
 
 const q = schema.quoteRequests;
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
@@ -166,7 +167,8 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
     delete requestFields.closeProtectionSelected;
     delete requestFields.closeProtectionLabel;
     delete requestFields.closeProtectionRateCents;
-    const credit = contact.paymentTermsDays === 3 || contact.paymentTermsDays === 7;
+    const monthlyTerms = corporateMonthlyTerms(contact.paymentTermsDays);
+    const credit = monthlyTerms === 3 || monthlyTerms === 7;
     const request = await createQuoteRequest({
       ...requestFields,
       marketingConsent: Boolean(parsed.data.marketingConsent),
@@ -182,7 +184,7 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
       corporateContactId: contact.id,
       corporateUserId: portalUser?.id ?? null,
       poReference: bookingFields.data.poCostCentreRef,
-      invoiceTermsDays: credit ? contact.paymentTermsDays : null,
+      invoiceTermsDays: monthlyTerms,
       ...(credit ? { paymentPlan: null } : planForNewBooking(parsed.data.pickupAt, priceEstimate)),
       source: "portal",
       ipHash,
@@ -360,6 +362,7 @@ export async function respondToQuote(_prev: PortalState, formData: FormData): Pr
   );
   // Accepting confirms the booking: its Moneybird invoice is made and emailed (a quote declined had none)
   if (accept) syncAfter(done.id, { deliver: "Email" });
+  await refreshCorporateInvoiceForRequest(done.id).catch((err) => console.error(`[corporate] ${done.reference}: monthly invoice refresh failed`, err));
   refresh();
   return { status: "ok", notice: accept ? p.quoteAccepted : p.quoteDeclined };
 }

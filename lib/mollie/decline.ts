@@ -5,6 +5,7 @@ import { emailDeclined } from "@/lib/email";
 import { syncBooking } from "@/lib/moneybird/sync";
 import { mollieConfig } from "./config";
 import { cancelOpenPayments, refundable, refundPayment, revokeCard } from "./pay";
+import { refreshCorporateInvoiceForRequest } from "@/lib/corporate/mollie-invoice";
 
 export type DeclineResult = { status: "done"; refundedCents: number } | { status: "failed"; error: "not_open" | "missing" };
 
@@ -50,6 +51,7 @@ export async function declineBooking(requestId: string, adminId: string | null, 
   await db.insert(schema.requestEvents).values({ requestId, adminId, event: "declined", params: { amount: (refunded / 100).toFixed(2), ...(note ? { reason: note } : {}) } });
   // No invoice was made for a booking never approved; an unsent one being made is dropped
   await syncBooking(requestId).catch(() => null);
+  await refreshCorporateInvoiceForRequest(requestId).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
   await emailDeclined(row, refunded).catch((err) => console.error(`[decline] email for ${row.reference} failed:`, err instanceof Error ? err.message : err));
   return { status: "done", refundedCents: refunded };
 }

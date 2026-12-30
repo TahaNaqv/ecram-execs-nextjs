@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { can } from "@/lib/admin/access";
 import { MANUAL_PAID_BLOCKED, setBookingStatus } from "@/lib/admin/approve";
+import { refreshCorporateInvoiceForRequest } from "@/lib/corporate/mollie-invoice";
 import { chargesFor } from "@/lib/admin/charges";
 import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { requireAdmin } from "@/lib/auth/session";
@@ -378,6 +379,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       revalidatePath(`/admin/requests/${id}`);
       revalidatePath("/admin/financials");
       if (latest.corporateContactId) revalidatePath(`/admin/corporate/${latest.corporateContactId}`);
+      await refreshCorporateInvoiceForRequest(latest.id).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
 
       return NextResponse.json({
         ok: true,
@@ -396,6 +398,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       );
     }
 
+    await refreshCorporateInvoiceForRequest(id).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
     const result = await setBookingStatus(id, { newStatus, sendMail, adminId: admin.id });
     if (result.status === "missing") return NextResponse.json({ error: "Request not found" }, { status: 404 });
     if (result.status === "forbidden" || result.status === "settle_failed") {

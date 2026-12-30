@@ -132,7 +132,8 @@ async function corporateCreditDays(r: QuoteRequest): Promise<number | null> {
     .from(schema.corporateContacts)
     .where(eq(schema.corporateContacts.id, r.corporateContactId))
     .limit(1);
-  return partner?.days === 0 || partner?.days === 3 || partner?.days === 7 ? partner.days : null;
+  if (partner?.days === 0 || partner?.days === 3 || partner?.days === 7) return partner.days;
+  return 7;
 }
 
 async function payState(r: QuoteRequest, totalCents: number, creditDays: number | null): Promise<PayState> {

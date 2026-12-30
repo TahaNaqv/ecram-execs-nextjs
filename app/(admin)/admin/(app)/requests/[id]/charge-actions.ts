@@ -11,9 +11,11 @@ import { bookingReceivedCents } from "@/lib/mollie/pay";
 import { emailUpdatedReceipt } from "@/lib/email";
 import { getInvoiceUrl, isSent, liveInvoice } from "@/lib/moneybird/sync";
 import { CLOSE_PROTECTION_VAT_BP, withVat } from "@/lib/payments/charges";
-import { amsterdamDay, creditTerms, planFor } from "@/lib/payments/schedule";
+import { amsterdamDay, planFor } from "@/lib/payments/schedule";
+import { corporateBookingSettlesMonthly } from "@/lib/corporate/portal-session";
 import { closeProtectionVatCents } from "@/lib/pricing/close-protection";
 import { applyCustomCloseProtectionRate } from "@/lib/pricing/rates";
+import { refreshCorporateInvoiceForRequest } from "@/lib/corporate/mollie-invoice";
 
 const UUID = /^[0-9a-f-]{36}$/i;
 
@@ -128,7 +130,7 @@ export async function setCustomCloseProtectionQuoteAction(
   const updatedPrice = before.priceEstimate ? applyCustomCloseProtectionRate(before.priceEstimate, netCents) : null;
   const grossCents = updatedPrice ? updatedPrice.total : netCents + closeProtectionVatCents(netCents);
   const newQuotedAmount = (grossCents / 100).toFixed(2);
-  const paymentPlan = creditTerms(before.invoiceTermsDays) ? null : before.paymentPlan ?? (mollieConfigured() ? planFor(before.pickupAt, amsterdamDay()) : null);
+  const paymentPlan = (await corporateBookingSettlesMonthly(before)) ? null : before.paymentPlan ?? (mollieConfigured() ? planFor(before.pickupAt, amsterdamDay()) : null);
 
   const updatedRow = await db.transaction(async (tx) => {
     const [saved] = await tx
@@ -152,6 +154,7 @@ export async function setCustomCloseProtectionQuoteAction(
   });
 
   if (updatedRow) {
+    await refreshCorporateInvoiceForRequest(updatedRow.id).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
     const invoiceUrl = getInvoiceUrl(existingInvoice);
     await emailUpdatedReceipt(updatedRow, { invoiceUrl }).catch((err) => {
       console.error(`[charge-actions] updated receipt email failed for ${updatedRow.reference}`, err);

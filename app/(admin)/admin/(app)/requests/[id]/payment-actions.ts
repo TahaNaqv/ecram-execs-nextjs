@@ -11,7 +11,7 @@ import { refreshPayment, refundPayment, verifiedPaidCents } from "@/lib/mollie/p
 import { declineBooking } from "@/lib/mollie/decline";
 import { emailPaymentReminder } from "@/lib/email";
 import { invoiceCents } from "@/lib/moneybird/invoice";
-import { creditTerms } from "@/lib/payments/schedule";
+import { corporateBookingSettlesMonthly } from "@/lib/corporate/portal-session";
 
 export type PaymentActionState = { ok?: boolean; error?: string };
 
@@ -69,6 +69,8 @@ export async function setInvoiceTerms(_prev: PaymentActionState, formData: FormD
   const terms = raw === "7" || raw === "14" || raw === "30" ? Number(raw) : null;
   if (!id.success || (raw !== "" && terms === null)) return { error: t.failed };
   await db.update(schema.quoteRequests).set({ invoiceTermsDays: terms, updatedAt: new Date() }).where(eq(schema.quoteRequests.id, id.data));
+  const { refreshCorporateInvoiceForRequest } = await import("@/lib/corporate/mollie-invoice");
+  await refreshCorporateInvoiceForRequest(id.data).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
   refresh();
   return { ok: true };
 }
@@ -81,7 +83,7 @@ export async function sendPaymentReminder(_prev: PaymentActionState, formData: F
   if (!id.success) return { error: t.failed };
   const [booking] = await db.select().from(schema.quoteRequests).where(eq(schema.quoteRequests.id, id.data)).limit(1);
   if (!mollieConfig()) return { error: t.failed };
-  if (!booking || creditTerms(booking.invoiceTermsDays)) return { error: t.failed };
+  if (!booking || (await corporateBookingSettlesMonthly(booking))) return { error: t.failed };
   if (booking.status !== "confirmed" && booking.status !== "completed" && booking.status !== "paid") return { error: t.failed };
   const total = invoiceCents({ quotedAmount: booking.quotedAmount, priceEstimate: booking.priceEstimate ?? null }) ?? 0;
   const paid = await verifiedPaidCents(booking.id, mollieConfig()?.mode);

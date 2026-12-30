@@ -11,7 +11,7 @@ import { withinLimit } from "@/lib/rate-limit";
 import { isUniqueViolation, makeReference, visitor } from "@/lib/request-meta";
 import { bookingRules } from "@/lib/admin/booking-rules";
 import { priceForRequest } from "@/lib/pricing/quote";
-import { invoiceTerms } from "@/lib/payments/schedule";
+import { corporateMonthlyTerms } from "@/lib/corporate/portal-session";
 import { readStops } from "@/lib/quotes/stops";
 import { getCorporateContact } from "./access";
 import { contactColumns } from "./columns";
@@ -264,7 +264,7 @@ export async function submitOnboarding(_prev: CorporateState, formData: FormData
             service: "bespoke",
             source: "website-corporate",
             corporateContactId: contact.id,
-            invoiceTermsDays: invoiceTerms(contact.paymentTermsDays),
+            invoiceTermsDays: corporateMonthlyTerms(contact.paymentTermsDays),
             entity: input.company,
             entityKvk: input.companyNumber,
             collection: input.collection,

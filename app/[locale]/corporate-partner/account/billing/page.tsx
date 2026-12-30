@@ -3,10 +3,10 @@ import { connection } from "next/server";
 import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
-import { refreshConsolidatedPayments } from "@/lib/corporate/mollie-invoice";
+import { refreshConsolidatedPayments, refreshCorporateAccountInvoices } from "@/lib/corporate/mollie-invoice";
 import { listConsolidatedInvoices } from "@/lib/corporate/portal-invoices";
 import { localizedPath } from "@/lib/i18n/pathnames";
-import { corporatePaymentTerms, requireCompanyAdmin } from "@/lib/corporate/portal-session";
+import { corporateMonthlyTerms, requireCompanyAdmin } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { getDict } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -19,7 +19,7 @@ const exportButton =
 const exportDisabled =
   "inline-flex min-h-10 cursor-not-allowed items-center justify-center border border-solid border-[#ffffff]/30 bg-[#ffffff]/10 px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#ffffff] uppercase opacity-75";
 const actionButton =
-  "box-border inline-flex h-9 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap px-4 font-sans text-[11px] leading-none font-semibold tracking-widest uppercase no-underline";
+  "box-border inline-flex h-8 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap px-3 font-sans text-[10px] leading-none font-semibold tracking-[0.08em] uppercase no-underline";
 const payButton = `${actionButton} border border-solid border-[#F4EFE6] bg-[#F4EFE6] text-[#0B1736] hover:bg-[#ffffff]`;
 const secondaryButton = `${actionButton} border border-solid border-[#ffffff]/30 bg-transparent text-[#ffffff] hover:bg-[#ffffff]/10`;
 const summaryValue = "mt-2 mb-0 font-sans text-[18px] leading-snug font-medium text-[#ffffff]";
@@ -41,6 +41,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
   let details: Awaited<ReturnType<typeof billingDetails>> = null;
   try {
     await refreshConsolidatedPayments(admin.id);
+    await refreshCorporateAccountInvoices(admin.id);
     [invoices, profile, details] = await Promise.all([listConsolidatedInvoices(), companyBillingProfile(), billingDetails(contact.id)]);
   } catch (err) {
     rethrowControlFlow(err);
@@ -48,7 +49,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
   }
   const copy = d.corporatePartner;
   const p = d.portal;
-  const terms = corporatePaymentTerms(profile?.paymentTermsDays ?? admin.paymentTermsDays);
+  const terms = corporateMonthlyTerms(profile?.paymentTermsDays ?? admin.paymentTermsDays);
   const open = invoices.filter((invoice) => invoice.status === "Open");
   const openTotal = open.reduce((sum, invoice) => sum + invoice.unpaidCents, 0);
   const billingEmail = profile?.billingEmail || details?.invoiceEmail || p.notAvailable;
@@ -93,19 +94,19 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
         {payState === "failed" ? <p className="mt-4 mb-0 text-[14px] text-[#ffffff]">{copy.invoicePayFailed}</p> : null}
         {invoices.length === 0 ? <p className="mt-4 mb-0 text-[14px] text-slate-300">{copy.invoicesEmpty}</p> : null}
         {invoices.length > 0 ? (
-          <div className="mt-5 overflow-x-auto">
-            <table className="w-full table-auto border-collapse text-left font-sans text-[13px] text-slate-300">
+          <div className="mt-5 min-w-0 overflow-x-auto">
+            <table className="w-full table-auto border-collapse text-left font-sans text-[12px] text-slate-300">
               <thead>
-                <tr className="border-b border-[#ffffff]/20 text-[11px] tracking-[0.12em] text-[#d4bc7d] uppercase">
-                  <th className="px-3 py-3 font-semibold">{p.invoiceColPeriod}</th>
-                  <th className="px-3 py-3 font-semibold">{p.invoiceColNumber}</th>
-                  <th className="px-3 py-3 font-semibold">{p.invoiceColIssued}</th>
-                  <th className="px-3 py-3 font-semibold">{p.invoiceColDue}</th>
-                  <th className="px-3 py-3 font-semibold">{p.invoiceColTotal}</th>
-                  <th className="px-3 py-3 font-semibold">{p.invoiceColPaid}</th>
-                  <th className="px-3 py-3 font-semibold">{p.invoiceColToPay}</th>
-                  <th className="px-3 py-3 font-semibold">{p.invoiceColStatus}</th>
-                  <th className="px-3 py-3 font-semibold"><span className="sr-only">{copy.invoicePayNow}</span></th>
+                <tr className="border-b border-[#ffffff]/20 text-[10px] tracking-[0.06em] text-[#d4bc7d] uppercase">
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">{p.invoiceColPeriod}</th>
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">{p.invoiceColNumber}</th>
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">{p.invoiceColIssued}</th>
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">{p.invoiceColDue}</th>
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">{p.invoiceColTotal}</th>
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">{p.invoiceColPaid}</th>
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">{p.invoiceColToPay}</th>
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">{p.invoiceColStatus}</th>
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap"><span className="sr-only">{copy.invoicePayNow}</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -119,12 +120,12 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
                     <td className="px-3 py-3 whitespace-nowrap">{euros(invoice.paidAmountCents, locale)}</td>
                     <td className="px-3 py-3 whitespace-nowrap">{euros(invoice.unpaidCents, locale)}</td>
                     <td className="px-3 py-3 whitespace-nowrap">
-                      <span className={`inline-flex rounded-full px-3 py-1 text-[11px] font-semibold tracking-[0.12em] uppercase ${invoice.status === "Paid" ? "bg-[#ffffff]/15 text-[#ffffff]" : "bg-[#d4bc7d] text-[#0A1638]"}`}>
+                      <span className={`inline-flex rounded-full px-2 py-1 text-[10px] font-semibold tracking-[0.08em] uppercase ${invoice.status === "Paid" ? "bg-[#ffffff]/15 text-[#ffffff]" : "bg-[#d4bc7d] text-[#0A1638]"}`}>
                         {invoice.status === "Paid" ? p.invoiceStatusPaid : p.invoiceStatusOpen}
                       </span>
                     </td>
                     <td className="px-3 py-3">
-                      <div className="flex flex-nowrap items-center justify-end gap-2.5 whitespace-nowrap">
+                      <div className="flex flex-nowrap items-center justify-end gap-2 whitespace-nowrap">
                         {invoice.unpaidCents > 0 ? (
                           <InvoicePayForm action={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} label={copy.invoicePayNow} className={payButton} />
                         ) : null}

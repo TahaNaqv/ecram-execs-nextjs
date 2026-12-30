@@ -9,13 +9,17 @@ import { amsterdamToday } from "@/lib/drivers/time";
 import { partnerOwns } from "./bookings";
 import { consolidatedVat } from "./invoice-receipt";
 import { billingMonth, canonicalPeriod, isBillingPeriod, periodInvoiceReference } from "./period-invoice";
-import { corporatePaymentTerms, requireCompanyAdmin, type CorporatePaymentTerms } from "./portal-session";
+import { corporateBookingOnMonthlyInvoice, corporateMonthlyTerms, corporatePaymentTerms, requireCompanyAdmin, type CorporatePaymentTerms } from "./portal-session";
 
 export { isBillingPeriod };
 
-/** Credit rides stay on the monthly invoice. Immediate and on-the-spot rides keep their own booking receipt. */
-function creditBooking(invoiceTermsDays: number | null | undefined) {
-  return typeof invoiceTermsDays === "number" && invoiceTermsDays > 0;
+/**
+ * A corporate booking belongs on the monthly invoice unless it was explicitly Immediate.
+ * Unset booking terms follow the company: Immediate companies stay off the month, every other company is included.
+ * Business and private occasions are treated the same.
+ */
+function monthlyBooking(invoiceTermsDays: number | string | null | undefined, accountTerms: unknown) {
+  return corporateBookingOnMonthlyInvoice(invoiceTermsDays, accountTerms, true);
 }
 
 
@@ -36,11 +40,11 @@ export type ConsolidatedInvoice = {
   lines: { requestId: string; reference: string; pickupAt: string | null; route: string; amountCents: number; unpaidCents: number; paid: boolean; status: string }[];
 };
 
-/** Credit invoices are due 3 or 7 days after issue. Immediate or unset terms are due on the invoice date. */
+/** Credit invoices are due 3 or 7 days after issue. Immediate is due on the invoice date. Unset terms use 7 days. */
 export function invoiceDueDate(issueDate: string, paymentTermsDays: number | string | null | undefined) {
   const days = corporatePaymentTerms(paymentTermsDays);
-  if (days === 3 || days === 7) return addDays(issueDate, days);
-  return issueDate;
+  if (days === 0) return issueDate;
+  return addDays(issueDate, days === 3 ? 3 : 7);
 }
 
 /** A payment page the partner may open. Anything else stays off the billing table. */
@@ -59,6 +63,11 @@ export function hostedPaymentUrl(raw: string | null | undefined): string | null 
   } catch {
     return null;
   }
+}
+
+/** Billing month of a pickup stored as an Amsterdam wall time, or of a timestamp. */
+export function billingMonthOf(value: Date | string | null) {
+  return monthOf(value);
 }
 
 function monthOf(value: Date | string | null) {
@@ -122,6 +131,47 @@ async function attachHostedReceipts(invoices: { requestId: string | null; url: s
   }
 }
 
+/** Bookings settled by their own Mollie checkout, not by a consolidated-invoice allocation. */
+async function individuallyPaidBookings(requestIds: string[]) {
+  const paid = new Set<string>();
+  if (requestIds.length === 0) return paid;
+  const rows = await db
+    .select({
+      requestId: schema.payments.requestId,
+      mollieId: schema.payments.mollieId,
+      amountCents: schema.payments.amountCents,
+      refundedCents: schema.payments.refundedCents,
+      chargedBackCents: schema.payments.chargedBackCents,
+    })
+    .from(schema.payments)
+    .where(and(inArray(schema.payments.requestId, requestIds), eq(schema.payments.status, "paid")));
+  const cents = new Map<string, number>();
+  for (const row of rows) {
+    if (!row.requestId || !row.mollieId || row.mollieId.includes(":")) continue;
+    const net = Math.max(0, wholeCents(row.amountCents) - wholeCents(row.refundedCents) - wholeCents(row.chargedBackCents));
+    cents.set(row.requestId, (cents.get(row.requestId) ?? 0) + net);
+  }
+  if (cents.size === 0) return paid;
+  const bookings = await db
+    .select({
+      id: schema.quoteRequests.id,
+      quotedAmount: schema.quoteRequests.quotedAmount,
+      priceEstimate: schema.quoteRequests.priceEstimate,
+      paymentStatus: schema.quoteRequests.paymentStatus,
+      status: schema.quoteRequests.status,
+    })
+    .from(schema.quoteRequests)
+    .where(inArray(schema.quoteRequests.id, [...cents.keys()]));
+  for (const booking of bookings) {
+    const euros = bookingTotalEuros(booking);
+    const totalCents = euros ? Math.round(Number(euros) * 100) : 0;
+    const received = cents.get(booking.id) ?? 0;
+    const flaggedPaid = booking.status === "paid" || String(booking.paymentStatus ?? "").toUpperCase() === "PAID";
+    if (flaggedPaid && received > 0 && (totalCents <= 0 || received >= totalCents)) paid.add(booking.id);
+  }
+  return paid;
+}
+
 /** Monthly consolidated invoices for one company, built from that company's own bookings. */
 export async function listConsolidatedInvoicesFor(contactId: string, paymentTermsDays: CorporatePaymentTerms | null): Promise<ConsolidatedInvoice[]> {
   const bookings = await db
@@ -141,7 +191,14 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
     .from(schema.quoteRequests)
     .where(and(partnerOwns(contactId), inArray(schema.quoteRequests.status, ["confirmed", "paid", "completed"])))
     .orderBy(desc(schema.quoteRequests.createdAt));
-  const creditBookings = bookings.filter((row) => creditBooking(row.invoiceTermsDays));
+  const [contact] = await db
+    .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays, kvkNumber: schema.corporateContacts.kvkNumber })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, contactId))
+    .limit(1);
+  const accountTerms = contact?.paymentTermsDays ?? paymentTermsDays;
+  const individuallyPaid = await individuallyPaidBookings(bookings.map((row) => row.id));
+  const creditBookings = bookings.filter((row) => monthlyBooking(row.invoiceTermsDays, accountTerms) && !individuallyPaid.has(row.id));
   if (creditBookings.length === 0) return [];
 
   type MoneybirdRow = {
@@ -211,7 +268,7 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
 
   for (const booking of creditBookings) {
     const invoice = byRequest.get(booking.id);
-    const period = monthOf(invoice?.sentAt ?? booking.pickupAt ?? booking.createdAt);
+    const period = monthOf(booking.pickupAt ?? booking.createdAt);
     if (!period) continue;
     const euros = bookingTotalEuros(booking);
     const amountCents = invoice?.totalCents != null ? wholeCents(invoice.totalCents) : euros ? Math.round(Number(euros) * 100) : 0;
@@ -240,13 +297,8 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
     settledAt.set(booking.id, paidAtByRequest.get(booking.id) ?? invoice?.paidAt ?? booking.createdAt);
   }
 
-  const [contact] = await db
-    .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays, kvkNumber: schema.corporateContacts.kvkNumber })
-    .from(schema.corporateContacts)
-    .where(eq(schema.corporateContacts.id, contactId))
-    .limit(1);
   const bookingTerms = creditBookings.map((row) => corporatePaymentTerms(row.invoiceTermsDays)).find((days) => days === 3 || days === 7) ?? null;
-  const terms = corporatePaymentTerms(paymentTermsDays) ?? corporatePaymentTerms(contact?.paymentTermsDays) ?? bookingTerms;
+  const terms = corporatePaymentTerms(accountTerms) === 0 ? 0 : corporateMonthlyTerms(corporatePaymentTerms(accountTerms) ?? bookingTerms ?? paymentTermsDays);
   const saved = await db
     .select({
       period: schema.corporatePeriodInvoices.period,
@@ -347,12 +399,18 @@ export async function payableLinesForPeriod(contactId: string, paymentTermsDays:
     })
     .from(schema.quoteRequests)
     .where(and(partnerOwns(contactId), inArray(schema.quoteRequests.id, ids)));
+  const [contact] = await db
+    .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, contactId))
+    .limit(1);
   const eligible = new Set(
     rows
       .filter(
         (row) =>
-          creditBooking(row.invoiceTermsDays) &&
+          monthlyBooking(row.invoiceTermsDays, contact?.paymentTermsDays ?? paymentTermsDays) &&
           String(row.paymentStatus ?? "").toUpperCase() !== "PAID" &&
+          row.status !== "paid" &&
           row.status !== "cancelled",
       )
       .map((row) => row.id),
@@ -380,8 +438,18 @@ export async function unpaidCreditLinesInPeriod(contactId: string, period: strin
     })
     .from(schema.quoteRequests)
     .where(and(partnerOwns(contactId), inArray(schema.quoteRequests.status, ["confirmed", "paid", "completed"])));
+  const [contact] = await db
+    .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, contactId))
+    .limit(1);
+  const individuallyPaid = await individuallyPaidBookings(bookings.map((row) => row.id));
   const credit = bookings.filter(
-    (row) => creditBooking(row.invoiceTermsDays) && String(row.paymentStatus ?? "").toUpperCase() !== "PAID" && row.status !== "cancelled",
+    (row) =>
+      monthlyBooking(row.invoiceTermsDays, contact?.paymentTermsDays) &&
+      !individuallyPaid.has(row.id) &&
+      String(row.paymentStatus ?? "").toUpperCase() !== "PAID" &&
+      row.status !== "cancelled",
   );
   if (credit.length === 0) return [];
   const invoices = await db
@@ -416,7 +484,7 @@ export async function unpaidCreditLinesInPeriod(contactId: string, period: strin
   for (const booking of credit) {
     const invoice = byRequest.get(booking.id);
     const included = invoice?.sentAt ?? (booking.pickupAt ? new Date(booking.pickupAt) : booking.createdAt);
-    if (monthOf(invoice?.sentAt ?? booking.pickupAt ?? booking.createdAt) !== month) continue;
+    if (monthOf(booking.pickupAt ?? booking.createdAt) !== month) continue;
     if (included && included.getTime() > cutoff) continue;
     const euros = bookingTotalEuros(booking);
     const amountCents = invoice?.totalCents != null ? wholeCents(invoice.totalCents) : euros ? Math.round(Number(euros) * 100) : 0;

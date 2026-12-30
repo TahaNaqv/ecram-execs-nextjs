@@ -145,7 +145,10 @@ export async function invoiceParty(accountId: string, paymentTermsDays: Corporat
     vatNumber: row?.vatNumber?.trim() || "NA",
     billingEmail: row?.billingEmail?.trim() || row?.invoiceEmail?.trim() || row?.email || "NA",
     address: address || "NA",
-    paymentTermsDays: corporatePaymentTerms(paymentTermsDays) ?? corporatePaymentTerms(row?.paymentTermsDays),
+    paymentTermsDays: (() => {
+      const days = corporatePaymentTerms(paymentTermsDays) ?? corporatePaymentTerms(row?.paymentTermsDays);
+      return days === 0 ? 0 : (days ?? 7);
+    })(),
   };
 }
 
@@ -233,7 +236,7 @@ export async function invoiceItems(invoice: ConsolidatedInvoice): Promise<Invoic
         reference: line.reference,
         passengerPo,
         description: `${kind}: ${route}`,
-        payment: line.paid ? "Paid" : "Open",
+        payment: line.paid ? "Paid" : "To be paid",
         vatPct: pricedLine.rate === "low" ? 9 : 21,
         netCents: pricedLine.cents,
         totalCents,
@@ -407,9 +410,9 @@ export function buildCorporateInvoicePdf(
   const cols = [
     { title: "Date & Time", x: 36, w: 72 },
     { title: "Booking Ref", x: 108, w: 58 },
-    { title: "Passenger / PO Ref", x: 166, w: 78 },
-    { title: "Route / Service Description", x: 244, w: 140 },
-    { title: "Pay", x: 384, w: 32 },
+    { title: "Passenger / PO Ref", x: 166, w: 70 },
+    { title: "Route / Service Description", x: 236, w: 128 },
+    { title: "Payment", x: 364, w: 52 },
     { title: "VAT %", x: 416, w: 28 },
     { title: "Net (EUR)", x: 444, w: 54 },
     { title: "Total (EUR)", x: 498, w: 61 },
@@ -436,8 +439,9 @@ export function buildCorporateInvoicePdf(
     wrapped.forEach((lines, i) => {
       lines.forEach((line, lineIndex) => {
         const right = i >= 6;
-        if (right) doc.textRight("F1", 7, cols[i].x + cols[i].w - 3, doc.y - lineIndex * 10, INK, line);
-        else doc.text("F1", 7, cols[i].x + 2, doc.y - lineIndex * 10, INK, line);
+        const color = i === 4 ? (item.payment === "Paid" ? "0.09 0.40 0.22" : "0.62 0.36 0.05") : INK;
+        if (right) doc.textRight("F1", 7, cols[i].x + cols[i].w - 3, doc.y - lineIndex * 10, color, line);
+        else doc.text(i === 4 ? "F2" : "F1", 7, cols[i].x + 2, doc.y - lineIndex * 10, color, line);
       });
     });
     doc.y -= height;
@@ -450,9 +454,9 @@ export function buildCorporateInvoicePdf(
     ["Subtotal (Excl. VAT)", eurosNl(vat.exclCents), false],
     ["BTW / VAT 9%", eurosNl(vat.vatLowCents), false],
     ["BTW / VAT 21%", eurosNl(vat.vatHighCents), false],
-    ["Total Monthly Amount (Incl. VAT)", eurosNl(vat.inclCents), true],
-    ["Amount Already Paid", `- ${eurosNl(invoice.paidAmountCents)}`, false],
-    ["Balance To Be Paid", eurosNl(invoice.unpaidCents), true],
+    ["Monthly Total (Incl. VAT)", eurosNl(vat.inclCents), true],
+    ["Already Paid", `- ${eurosNl(invoice.paidAmountCents)}`, false],
+    ["Remaining Payable Amount (To Be Paid)", eurosNl(invoice.unpaidCents), true],
   ];
   rows.forEach(([label, value, strong], index) => {
     const y = doc.y - index * 16;

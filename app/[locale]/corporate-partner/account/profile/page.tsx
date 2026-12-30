@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
-import { corporatePaymentTerms, requireCompanyAdmin } from "@/lib/corporate/portal-session";
+import { corporateMonthlyTerms, requireCompanyAdmin } from "@/lib/corporate/portal-session";
 import { getDict } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
@@ -17,7 +17,7 @@ async function Profile() {
   const copy = d.corporatePartner;
   const p = d.portal;
   const t = p.billing;
-  const terms = corporatePaymentTerms(profile?.paymentTermsDays ?? admin.paymentTermsDays);
+  const terms = corporateMonthlyTerms(profile?.paymentTermsDays ?? admin.paymentTermsDays);
   const statusLabel = (status: string) =>
     status === "active" ? p.statusActive : status === "invited" ? p.statusInvited : status === "suspended" ? p.statusSuspended : status;
   const managers = profile?.users.filter((user) => user.role === "company_admin") ?? [];

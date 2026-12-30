@@ -1,7 +1,8 @@
 "use server";
 
 import { confirmIfAutomatic, markAnnounced, planForNewBooking } from "@/lib/mollie/booking";
-import { invoiceTerms } from "@/lib/payments/schedule";
+import { corporateMonthlyTerms } from "@/lib/corporate/portal-session";
+import { refreshCorporateInvoiceForRequest } from "@/lib/corporate/mollie-invoice";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
@@ -170,12 +171,12 @@ export async function createBookingForPartner(_prev: NewBookingState, formData: 
         entity: input.entity ?? partner?.companyName ?? null,
         entityKvk: input.entityKvk ?? partner?.kvkNumber ?? null,
         corporateContactId: partner?.id ?? null,
-        invoiceTermsDays: invoiceTerms(partner?.paymentTermsDays),
+        invoiceTermsDays: partner ? corporateMonthlyTerms(partner.paymentTermsDays) : null,
         locale: partner?.locale ?? input.locale,
         source: "admin",
         // Paid at booking too (the client, 15 Nov 2026): the customer consents and pays on the booking's page, which the
         // email links to; the team has already seen it, so the payment announces nothing
-        ...planForNewBooking(input.pickupAt, priceEstimate),
+        ...(partner && corporateMonthlyTerms(partner.paymentTermsDays) !== 0 ? { paymentPlan: null } : planForNewBooking(input.pickupAt, priceEstimate)),
       },
       [
         { adminId: admin.id, event: "received", params: { by: "team" } },
@@ -205,7 +206,10 @@ export async function createBookingForPartner(_prev: NewBookingState, formData: 
   revalidatePath("/admin/corporate");
   revalidatePath("/admin/introducers");
   revalidatePath("/admin");
-  if (request.corporateContactId) revalidatePath(`/admin/corporate/${request.corporateContactId}`);
+  if (request.corporateContactId) {
+    revalidatePath(`/admin/corporate/${request.corporateContactId}`);
+    await refreshCorporateInvoiceForRequest(request.id).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
+  }
   // The form opens this page once. redirect() here is replayed when New booking is opened again.
   return { createdId: request.id };
 }

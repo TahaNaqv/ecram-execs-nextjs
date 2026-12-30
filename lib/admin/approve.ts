@@ -8,6 +8,7 @@ import { clashingReference, lockFleet } from "@/lib/fleet/availability";
 import { routeHold } from "@/lib/fleet/route";
 import { syncBooking } from "@/lib/moneybird/sync";
 import { cancelOpenPayments, collectConfirmedCharge, flushPayments, revokeCard } from "@/lib/mollie/pay";
+import { refreshCorporateInvoiceForRequest } from "@/lib/corporate/mollie-invoice";
 import { storedQuoteEuros } from "@/lib/pricing/rates";
 import { CUSTOM_CLOSE_PROTECTION_ALERT, hasPendingOnRequestCloseProtection } from "@/lib/pricing/close-protection";
 import type { ActiveStatus } from "@/lib/quotes/constants";
@@ -129,6 +130,9 @@ export async function setBookingStatus(
   if ("forbidden" in result && result.forbidden) return { status: "forbidden", error: result.forbidden };
   if (!("updated" in result) || !result.updated) return { status: "missing" };
   const updated = result.updated;
+  if (updated.corporateContactId) {
+    await refreshCorporateInvoiceForRequest(updated.id).catch((err) => console.error(`[corporate] ${updated.reference}: monthly invoice refresh failed`, err));
+  }
 
   const followUp = async (): Promise<{ emailed: boolean | null }> => {
     // Invoice first so the guest page can show VIEW AND PAY as soon as status changes.

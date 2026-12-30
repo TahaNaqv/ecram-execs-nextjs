@@ -10,6 +10,7 @@ import { forbidden } from "next/navigation";
 import { currentLocale } from "@/lib/i18n/get-dictionary";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { rethrowControlFlow } from "@/lib/errors/report";
+import { creditTerms, invoiceTerms } from "@/lib/payments/schedule";
 import { getCorporateContact } from "./access";
 import { ACCESS_COOKIE, hashToken } from "./otp";
 
@@ -20,6 +21,38 @@ export function corporatePaymentTerms(value: unknown): CorporatePaymentTerms | n
   if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return 0;
   const days = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
   return days === 0 || days === 3 || days === 7 ? days : null;
+}
+
+/**
+ * Invoice window stored on a corporate booking. Explicit Immediate stays Immediate.
+ * Unset account terms use the 7-day monthly default, so a portal booking is not treated as pay-at-booking.
+ */
+export function corporateMonthlyTerms(value: unknown): CorporatePaymentTerms {
+  return corporatePaymentTerms(value) ?? 7;
+}
+
+/**
+ * Corporate rides settle on the monthly invoice unless the booking or the account is explicitly Immediate.
+ * Unset booking terms follow the company, and an unset company uses the 7-day monthly default.
+ */
+export function corporateBookingOnMonthlyInvoice(bookingTerms: unknown, accountTerms: unknown, corporate: boolean) {
+  if (!corporate) return creditTerms(bookingTerms as number | string | null | undefined);
+  const days = invoiceTerms(bookingTerms as number | string | null | undefined);
+  if (days === 0) return false;
+  if (typeof days === "number" && days > 0) return true;
+  return corporatePaymentTerms(accountTerms) !== 0;
+}
+
+/** True when this booking belongs on the company's monthly invoice rather than a card checkout. */
+export async function corporateBookingSettlesMonthly(booking: { corporateContactId: string | null; invoiceTermsDays: number | null } | null | undefined) {
+  if (!booking) return false;
+  if (!booking.corporateContactId) return creditTerms(booking.invoiceTermsDays);
+  const [contact] = await db
+    .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, booking.corporateContactId))
+    .limit(1);
+  return corporateBookingOnMonthlyInvoice(booking.invoiceTermsDays, contact?.paymentTermsDays, true);
 }
 
 export const CORPORATE_PORTAL_COOKIE = "ee_corporate_session";

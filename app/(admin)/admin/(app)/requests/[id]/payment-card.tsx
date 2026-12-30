@@ -8,7 +8,7 @@ import { mollieConfig } from "@/lib/mollie/config";
 import { recordingOn } from "@/lib/moneybird/recording";
 import { paymentsFor, refundable, verifiedPaidCents } from "@/lib/mollie/pay";
 import { invoiceCents } from "@/lib/moneybird/invoice";
-import { creditTerms } from "@/lib/payments/schedule";
+import { corporateBookingSettlesMonthly } from "@/lib/corporate/portal-session";
 import { AlertIcon, EuroIcon } from "../../../_components/icons";
 import { Card, CardHeader } from "../../../_components/ui";
 import { CheckPaymentsButton, RefundForm, SendPaymentReminderButton } from "./payment-controls";
@@ -42,7 +42,7 @@ export async function PaymentCard({ r }: { r: QuoteRequest }) {
   const showReminder =
     Boolean(config) &&
     remainingCents > 0 &&
-    !creditTerms(r.invoiceTermsDays) &&
+    !(await corporateBookingSettlesMonthly(r)) &&
     r.status !== "cancelled" &&
     (r.status === "confirmed" || r.status === "completed" || r.status === "paid");
   if (rows.length === 0 && !config && !showReminder) return null;

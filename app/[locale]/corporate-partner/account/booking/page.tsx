@@ -7,7 +7,7 @@ import { bookingInvoicesFor, bookingTimeline, getBooking, MESSAGEABLE } from "@/
 import { getCorporatePortalBooking } from "@/lib/corporate/portal-data";
 import { formatBytes, formatPartnerAmount, formatPickup, formatStamp } from "@/lib/corporate/format";
 import { requirePartner } from "@/lib/corporate/portal";
-import { corporatePortalRole } from "@/lib/corporate/portal-session";
+import { corporateBookingOnMonthlyInvoice, corporatePortalRole } from "@/lib/corporate/portal-session";
 import { customerInvoices, payable } from "@/lib/moneybird/customer";
 import { browserMapKey, routeMapLinks } from "@/lib/fleet/map";
 import { convoyTitle, vehicleByKey } from "@/lib/fleet/vehicles";
@@ -75,7 +75,7 @@ function Pill({ children, emphasis }: { children: React.ReactNode; emphasis?: bo
 async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-partner/account/booking">, "searchParams">) {
   const { ref, pay } = await searchParams;
   const reference = typeof ref === "string" ? ref : "";
-  const { locale } = await requirePartner("/corporate-partner/account/booking", reference ? `?ref=${encodeURIComponent(reference)}` : "");
+  const { locale, contact } = await requirePartner("/corporate-partner/account/booking", reference ? `?ref=${encodeURIComponent(reference)}` : "");
   if (!reference) redirect(localizedPath("/corporate-partner/account", locale));
 
   const booking = await getBooking(reference);
@@ -151,7 +151,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
   const paid = booking.status === "paid" || booking.paymentStatus === "PAID";
   const confirmed = booking.status === "confirmed" || booking.status === "completed" || paid;
   const awaitingConfirmation = booking.status === "new" || booking.status === "contacted";
-  const creditAccount = typeof booking.invoiceTermsDays === "number" && booking.invoiceTermsDays > 0;
+  const creditAccount = corporateBookingOnMonthlyInvoice(booking.invoiceTermsDays, contact.paymentTermsDays, true);
   const statusLabel = paid ? p.statuses.paid : (p.statuses[booking.status as keyof typeof p.statuses] ?? booking.status);
   const routeLine = await savedRouteLine(
     booking,

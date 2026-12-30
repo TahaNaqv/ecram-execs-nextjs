@@ -3,7 +3,8 @@ import { connection } from "next/server";
 import { notFound } from "next/navigation";
 import { billingDetails } from "@/lib/corporate/billing";
 import { consolidatedVat } from "@/lib/corporate/invoice-receipt";
-import { refreshMonthPayments } from "@/lib/corporate/mollie-invoice";
+import { refreshCorporatePeriodInvoice, refreshMonthPayments } from "@/lib/corporate/mollie-invoice";
+import { interpolate } from "@/lib/i18n/interpolate";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
 import { consolidatedInvoiceFor, isBillingPeriod } from "@/lib/corporate/portal-invoices";
@@ -55,6 +56,7 @@ async function Receipt({
   let details: Awaited<ReturnType<typeof billingDetails>> = null;
   try {
     await refreshMonthPayments(admin.id, period);
+    await refreshCorporatePeriodInvoice(admin.id, period);
     [invoice, profile, details] = await Promise.all([
       consolidatedInvoiceFor(admin.id, admin.paymentTermsDays, period),
       companyBillingProfile(),
@@ -101,7 +103,7 @@ async function Receipt({
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColReference}</th>
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColPickup}</th>
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColRoute}</th>
-              <th className="py-3 pr-4 font-semibold">{copy.invoiceColRideStatus}</th>
+              <th className="py-3 pr-4 font-semibold">{copy.invoiceColPayment}</th>
               <th className="py-3 font-semibold">{p.invoiceColTotal}</th>
             </tr>
           </thead>
@@ -111,24 +113,28 @@ async function Receipt({
                 <td className="py-3 pr-4">{line.reference}</td>
                 <td className="py-3 pr-4">{line.pickupAt ?? p.notAvailable}</td>
                 <td className="py-3 pr-4">{line.route}</td>
-                <td className="py-3 pr-4">{line.paid ? p.invoiceStatusPaid : p.invoiceStatusOpen}</td>
+                <td className="py-3 pr-4">
+                  <span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold tracking-[0.08em] uppercase ${line.paid ? "bg-[#14532d] text-[#bbf7d0]" : "bg-[#78350f] text-[#fde68a]"}`}>
+                    {line.paid ? copy.invoiceLinePaid : copy.invoiceLineToPay}
+                  </span>
+                </td>
                 <td className="py-3">{euros(line.amountCents, locale)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <dl className="mt-5 ml-auto max-w-md text-[14px] text-[#ffffff]">
+      <dl className="mt-5 ml-auto w-full max-w-lg text-[14px] text-[#ffffff]">
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceAmountExcl}</dt><dd className="m-0">{euros(vat.exclCents, locale)}</dd></div>
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceVatLow}</dt><dd className="m-0">{euros(vat.vatLowCents, locale)}</dd></div>
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceVatHigh}</dt><dd className="m-0">{euros(vat.vatHighCents, locale)}</dd></div>
         <div className="flex justify-between gap-6 border-t border-[#ffffff]/20 py-2 font-semibold"><dt>{copy.invoiceTotalMonthly}</dt><dd className="m-0">{euros(vat.inclCents, locale)}</dd></div>
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceAmountPaid}</dt><dd className="m-0">- {euros(invoice.paidAmountCents, locale)}</dd></div>
-        <div className="flex justify-between gap-6 border-t border-[#ffffff]/20 py-2 font-semibold"><dt>{copy.invoiceBalanceDue}</dt><dd className="m-0">{euros(invoice.unpaidCents, locale)}</dd></div>
+        <div className="mt-1 flex justify-between gap-6 border border-solid border-[#d4bc7d] bg-[#d4bc7d]/15 px-3 py-3 text-[16px] font-semibold text-[#ffffff]"><dt>{copy.invoiceBalanceDue}</dt><dd className="m-0">{euros(invoice.unpaidCents, locale)}</dd></div>
       </dl>
       <div className="mt-6 flex flex-wrap gap-3">
         {invoice.unpaidCents > 0 ? (
-          <InvoicePayForm action={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} label={copy.invoicePayNow} className={payButton} />
+          <InvoicePayForm action={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} label={interpolate(copy.invoicePayAmountNow, { amount: euros(invoice.unpaidCents, locale) })} className={payButton} />
         ) : null}
         <FileDownloadButton href={`/api/corporate/invoices/${invoice.period}/pdf`} className={pdfButton}>{copy.invoiceDownload}</FileDownloadButton>
         <a href={localizedPath("/corporate-partner/account/billing", locale)} className={pdfButton}>{copy.invoiceBackToBilling}</a>

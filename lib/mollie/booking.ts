@@ -4,7 +4,8 @@ import { setBookingStatus } from "@/lib/admin/approve";
 import { db, schema } from "@/lib/db";
 import type { QuoteRequest } from "@/lib/db/schema";
 import type { Locale } from "@/lib/i18n/config";
-import { amsterdamDay, confirmsAutomatically, creditTerms, planFor, type PaymentPlan } from "@/lib/payments/schedule";
+import { amsterdamDay, confirmsAutomatically, planFor, type PaymentPlan } from "@/lib/payments/schedule";
+import { corporateBookingSettlesMonthly } from "@/lib/corporate/portal-session";
 import type { Price } from "@/lib/pricing/rates";
 import { guestKey } from "@/lib/quotes/guest-link";
 import { mollieConfigured } from "./config";
@@ -64,7 +65,7 @@ export async function payAtBooking(
   { consent, ipHash, locale, who, stay = false }: { consent: boolean; ipHash: string | null; locale: Locale; who: "guest" | "partner"; stay?: boolean },
 ): Promise<string | undefined> {
   // Invoice-terms partners settle on invoice; never open a Mollie checkout at booking.
-  if (!request.paymentPlan || !consent || creditTerms(request.invoiceTermsDays)) return undefined;
+  if (!request.paymentPlan || !consent || (await corporateBookingSettlesMonthly(request))) return undefined;
   try {
     await recordConsent(request.id, ipHash);
     const back = await returnUrlFor(request, locale, who, stay);

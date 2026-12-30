@@ -7,11 +7,11 @@ import { isLoopbackOrigin, mollieConfig, mollieLiveSite, safeCheckoutUrl } from 
 import { recordPayment } from "@/lib/moneybird/payments";
 import { syncBookingPaymentStatus } from "@/lib/mollie/pay";
 import { notifyTeamSupersededConsolidatedPayment } from "@/lib/email";
-import { consolidatedInvoiceFor, payableLinesForPeriod, type SettlementBooking } from "./portal-invoices";
+import { billingMonthOf, consolidatedInvoiceFor, listConsolidatedInvoicesFor, payableLinesForPeriod, type SettlementBooking } from "./portal-invoices";
+import { corporateMonthlyTerms, corporatePaymentTerms, type CorporatePaymentTerms } from "./portal-session";
 import { billingMonth, canonicalPeriod, isBillingPeriod } from "./period-invoice";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { syncCompanyBookings } from "@/lib/introducers/revenue";
-import type { CorporatePaymentTerms } from "./portal-session";
 
 const OPEN = new Set(["open", "pending", "authorized"]);
 
@@ -101,9 +101,13 @@ async function ensurePeriodRow(
 }
 
 async function bookingsToSettle(row: PeriodRow, accountId: string, period: string): Promise<SettlementBooking[]> {
+  const live = await payableLinesForPeriod(accountId, null, period);
   const stored = row.settlement?.bookings?.filter((line) => line.requestId && line.unpaidCents > 0) ?? [];
-  if (stored.length > 0) return stored;
-  return payableLinesForPeriod(accountId, null, period);
+  if (stored.length === 0) return live;
+  const storedIds = new Set(stored.map((line) => line.requestId));
+  const matched = live.filter((line) => storedIds.has(line.requestId));
+  // A later checkout must not resettle rides that an earlier payment already covered.
+  return matched.length > 0 ? matched : live;
 }
 
 type BookingPayState = {
@@ -450,6 +454,120 @@ export async function refreshConsolidatedPayment(accountId: string, period: stri
   return periodRow(accountId, period);
 }
 
+/** Rewrite the stored month row from the live booking total, and reopen it when a balance remains. */
+export async function refreshCorporatePeriodInvoice(accountId: string, period: string) {
+  if (!isBillingPeriod(period)) return null;
+  const month = canonicalPeriod(period);
+  const invoice = await consolidatedInvoiceFor(accountId, null, month);
+  const existing = await periodRow(accountId, month);
+  if (!invoice) {
+    if (!existing) return null;
+    if (existing.molliePaymentId) await cancelOpenCheckout(existing.molliePaymentId, month);
+    if ((existing.totalCents ?? 0) !== 0 || existing.molliePaymentId || existing.paymentUrl) {
+      await db
+        .update(schema.corporatePeriodInvoices)
+        .set({
+          totalCents: 0,
+          molliePaymentId: null,
+          paymentUrl: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.corporatePeriodInvoices.id, existing.id));
+    }
+    return periodRow(accountId, month);
+  }
+  const unpaid = Math.max(0, invoice.unpaidCents);
+  const paid = unpaid <= 0;
+  if (!existing) {
+    await db
+      .insert(schema.corporatePeriodInvoices)
+      .values({
+        corporateAccountId: accountId,
+        period: month,
+        reference: invoice.invoiceNumber,
+        number: invoice.invoiceNumber,
+        state: paid ? "paid" : "open",
+        totalCents: unpaid,
+        paidAt: paid ? new Date() : null,
+      })
+      .onConflictDoNothing();
+    return periodRow(accountId, month);
+  }
+  const reopen = unpaid > 0 && (existing.state === "paid" || Boolean(existing.paidAt));
+  const amountChanged = (existing.totalCents ?? 0) !== unpaid;
+  if ((amountChanged || reopen) && existing.molliePaymentId) {
+    await cancelOpenCheckout(existing.molliePaymentId, month);
+  }
+  if (amountChanged || reopen || existing.state !== (paid ? "paid" : "open")) {
+    await db
+      .update(schema.corporatePeriodInvoices)
+      .set({
+        totalCents: unpaid,
+        state: paid ? "paid" : "open",
+        number: invoice.invoiceNumber,
+        reference: invoice.invoiceNumber,
+        paidAt: paid ? (existing.paidAt ?? new Date()) : null,
+        ...(amountChanged || reopen ? { molliePaymentId: null, paymentUrl: null } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.corporatePeriodInvoices.id, existing.id));
+  }
+  return periodRow(accountId, month);
+}
+
+/** Stamp monthly terms on corporate bookings that were left unset, unless the company is explicitly Immediate. */
+async function stampCorporateMonthlyTerms(accountId: string, requestId?: string) {
+  const [contact] = await db
+    .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays })
+    .from(schema.corporateContacts)
+    .where(eq(schema.corporateContacts.id, accountId))
+    .limit(1);
+  const monthly = corporateMonthlyTerms(contact?.paymentTermsDays);
+  if (corporatePaymentTerms(contact?.paymentTermsDays) === 0 || (monthly !== 3 && monthly !== 7)) return;
+  await db
+    .update(schema.quoteRequests)
+    .set({ invoiceTermsDays: monthly, paymentPlan: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(schema.quoteRequests.corporateContactId, accountId),
+        isNull(schema.quoteRequests.invoiceTermsDays),
+        ...(requestId ? [eq(schema.quoteRequests.id, requestId)] : []),
+      ),
+    );
+}
+
+/** Stamp monthly terms on a corporate booking when they were left unset, then refresh that pickup month. */
+export async function refreshCorporateInvoiceForRequest(requestId: string) {
+  const [booking] = await db
+    .select({
+      id: schema.quoteRequests.id,
+      corporateContactId: schema.quoteRequests.corporateContactId,
+      pickupAt: schema.quoteRequests.pickupAt,
+      createdAt: schema.quoteRequests.createdAt,
+      invoiceTermsDays: schema.quoteRequests.invoiceTermsDays,
+    })
+    .from(schema.quoteRequests)
+    .where(eq(schema.quoteRequests.id, requestId))
+    .limit(1);
+  if (!booking?.corporateContactId) return;
+  await stampCorporateMonthlyTerms(booking.corporateContactId, booking.id);
+  const period = billingMonthOf(booking.pickupAt ?? booking.createdAt);
+  if (period) await refreshCorporatePeriodInvoice(booking.corporateContactId, period);
+}
+
+/** Refresh every stored month for one company from the live booking totals. */
+export async function refreshCorporateAccountInvoices(accountId: string) {
+  await stampCorporateMonthlyTerms(accountId);
+  const invoices = await listConsolidatedInvoicesFor(accountId, null);
+  const periods = new Set(invoices.map((invoice) => invoice.period));
+  const stored = await db
+    .select({ period: schema.corporatePeriodInvoices.period })
+    .from(schema.corporatePeriodInvoices)
+    .where(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId));
+  for (const row of stored) periods.add(canonicalPeriod(row.period));
+  for (const period of periods) await refreshCorporatePeriodInvoice(accountId, period);
+}
+
 export async function refreshConsolidatedPayments(accountId: string) {
   const rows = await db
     .select({
@@ -560,13 +678,20 @@ export async function startConsolidatedCheckout(
   if (!isBillingPeriod(period)) return { error: "Invoice not found", status: 404 };
   period = canonicalPeriod(period);
   await refreshMonthPayments(accountId, period);
+  await refreshCorporatePeriodInvoice(accountId, period);
   const invoice = await consolidatedInvoiceFor(accountId, paymentTermsDays, period);
   if (!invoice) return { error: "Invoice not found", status: 404 };
 
   const lines = await payableLinesForPeriod(accountId, paymentTermsDays, period);
   const chargeCents = lines.reduce((sum, line) => sum + line.unpaidCents, 0);
+  const balanceDue = Math.max(0, invoice.unpaidCents);
   if (!Number.isInteger(chargeCents) || chargeCents < 0) return { error: "Invoice amount is not valid.", status: 409 };
-  if (invoice.status === "Paid" || chargeCents <= 0) return { receipt: true };
+  if (invoice.status === "Paid" || chargeCents <= 0 || balanceDue <= 0) return { receipt: true };
+  // Charge only the unpaid rides. The month total includes rides that are already paid.
+  if (chargeCents !== balanceDue) {
+    console.error("[corporate] consolidated checkout balance mismatch", period, chargeCents, balanceDue);
+  }
+  if (chargeCents > balanceDue) return { error: "Invoice amount is not valid.", status: 409 };
 
   const settlement = snapshotOf(lines);
   let row = await ensurePeriodRow(accountId, period, invoice.invoiceNumber, chargeCents, settlement);

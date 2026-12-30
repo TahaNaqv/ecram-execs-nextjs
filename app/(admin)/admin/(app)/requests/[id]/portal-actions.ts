@@ -9,7 +9,9 @@ import { db, schema } from "@/lib/db";
 import { emailEnquiryStatus, emailPartnerBooking } from "@/lib/email";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { attachRestriction } from "@/lib/admin/portal";
-import { invoiceTerms } from "@/lib/payments/schedule";
+import { corporateMonthlyTerms } from "@/lib/corporate/portal-session";
+import { refreshCorporateInvoiceForRequest, refreshCorporatePeriodInvoice } from "@/lib/corporate/mollie-invoice";
+import { billingMonthOf } from "@/lib/corporate/portal-invoices";
 import { isUniqueViolation } from "@/lib/request-meta";
 import { listFiles, removeFiles, signedUploadUrl, storageConfigured } from "@/lib/storage";
 
@@ -34,11 +36,12 @@ export async function attachPartner(formData: FormData) {
     // Only a request that is not linked yet: moving one to another partner is detach, then attach
     const [row] = await tx
       .update(q)
-      .set({ corporateContactId: partner.id, invoiceTermsDays: invoiceTerms(partner.paymentTermsDays) })
+      .set({ corporateContactId: partner.id, invoiceTermsDays: corporateMonthlyTerms(partner.paymentTermsDays) })
       .where(and(eq(q.id, input.data.requestId), isNull(q.corporateContactId)))
       .returning({ id: q.id });
     if (row) await tx.insert(schema.requestEvents).values({ requestId: row.id, adminId: admin.id, event: "attached", params: { partner: partner.name, by: "team" } });
   });
+  await refreshCorporateInvoiceForRequest(input.data.requestId).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
   refresh();
 }
 
@@ -46,17 +49,21 @@ export async function detachPartner(formData: FormData) {
   const admin = await requireAdmin();
   const requestId = id.safeParse(formData.get("requestId"));
   if (!requestId.success) return;
-  await db.transaction(async (tx) => {
+  const detached = await db.transaction(async (tx) => {
     const [before] = await tx
-      .select({ contactId: q.corporateContactId, partner: schema.corporateContacts.name })
+      .select({ contactId: q.corporateContactId, partner: schema.corporateContacts.name, pickupAt: q.pickupAt, createdAt: q.createdAt })
       .from(q)
       .leftJoin(schema.corporateContacts, eq(schema.corporateContacts.id, q.corporateContactId))
       .where(eq(q.id, requestId.data))
       .limit(1);
-    if (!before?.contactId) return;
+    if (!before?.contactId) return null;
     await tx.update(q).set({ corporateContactId: null }).where(eq(q.id, requestId.data));
     await tx.insert(schema.requestEvents).values({ requestId: requestId.data, adminId: admin.id, event: "detached", params: { partner: before.partner ?? "" } });
+    return { contactId: before.contactId, period: billingMonthOf(before.pickupAt ?? before.createdAt) };
   });
+  if (detached?.period) {
+    await refreshCorporatePeriodInvoice(detached.contactId, detached.period).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
+  }
   refresh();
 }
 

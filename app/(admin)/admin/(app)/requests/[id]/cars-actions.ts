@@ -14,6 +14,7 @@ import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { priceForRequest } from "@/lib/pricing/quote";
 import { applyCustomCloseProtectionRate, storedQuoteEuros, type Price } from "@/lib/pricing/rates";
 import { hasTrailer, TRAILER_KEY } from "@/lib/pricing/extras";
+import { refreshCorporateInvoiceForRequest } from "@/lib/corporate/mollie-invoice";
 
 export type CarsState = { ok?: boolean; error?: string };
 
@@ -102,6 +103,7 @@ export async function updateCars(_prev: CarsState, formData: FormData): Promise<
     return true;
   });
   if (!saved) return { error: t.stale };
+  await refreshCorporateInvoiceForRequest(before.id).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
   refresh();
   return { ok: true };
 }
@@ -143,6 +145,7 @@ export async function removeTrailer(_prev: CarsState, formData: FormData): Promi
     return true;
   });
   if (!saved) return { error: t.stale };
+  await refreshCorporateInvoiceForRequest(before.id).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
   refresh();
   return { ok: true };
 }

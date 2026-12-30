@@ -142,13 +142,15 @@ export function upfrontCents(plan: PaymentPlan, totalCents: number, price: Pick<
 }
 
 /** A corporate partner's invoice window, or null when they pay the balance by card. 0 is Immediate. 14 and 30 remain readable on older bookings. */
-export function invoiceTerms(days: number | null | undefined): 0 | 3 | 7 | 14 | 30 | null {
-  return days === 0 || days === 3 || days === 7 || days === 14 || days === 30 ? days : null;
+export function invoiceTerms(days: number | string | null | undefined): 0 | 3 | 7 | 14 | 30 | null {
+  const value = typeof days === "string" && days.trim() !== "" ? Number(days) : days;
+  return value === 0 || value === 3 || value === 7 || value === 14 || value === 30 ? value : null;
 }
 
 /** Credit windows stay on the monthly invoice. Immediate (0) and unset terms pay by card, including the service fee. */
-export function creditTerms(days: number | null | undefined) {
-  return typeof days === "number" && days > 0;
+export function creditTerms(days: number | string | null | undefined) {
+  const value = invoiceTerms(days);
+  return typeof value === "number" && value > 0;
 }
 
 export type LaunchSchedule = {

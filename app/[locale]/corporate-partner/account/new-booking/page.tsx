@@ -4,7 +4,7 @@ import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from 
 import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { getBooking, latestPhone } from "@/lib/corporate/bookings";
 import { requirePartner } from "@/lib/corporate/portal";
-import { getCorporateBookingSessionKey, getCorporatePortalUser } from "@/lib/corporate/portal-session";
+import { corporateMonthlyTerms, getCorporateBookingSessionKey, getCorporatePortalUser } from "@/lib/corporate/portal-session";
 import { readAddonOffers } from "@/lib/addons/offers";
 import { bookableFleet, liveRateOverrides, trailerOffer } from "@/lib/fleet/catalog";
 import { normalizeCloseProtectionTier } from "@/lib/pricing/close-protection";
@@ -120,7 +120,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         partnerKey={portalUser?.id ?? contact.id}
         sessionKey={sessionKey}
         defaultPhone={phone ?? undefined}
-        payOnline={mollieConfigured() && contact.paymentTermsDays !== 3 && contact.paymentTermsDays !== 7}
+        payOnline={mollieConfigured() && corporateMonthlyTerms(contact.paymentTermsDays) === 0}
         initialTrip={trip}
         defaults={
           source
