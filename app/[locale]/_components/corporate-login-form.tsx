@@ -9,6 +9,7 @@ import { Honeypot, Status, ghostClass, submitFullClass } from "@/app/[locale]/_c
 import { control, Field } from "@/app/[locale]/_components/form-field";
 import { EyeIcon, EyeOffIcon } from "@/app/(admin)/admin/_components/icons";
 import { useLoginAutofillLock } from "./portal-login-guard";
+import { clearCorporateBookingState, resumeCorporateBookingWrites } from "./booking/clear-corporate-draft";
 
 export type LoginCopy = Record<
   "labelEmail" | "phEmail" | "labelPassword" | "loginCta" | "loggingIn" | "forgotLink" | "showPassword" | "hidePassword",
@@ -35,7 +36,16 @@ export function LoginForm({
 
   return (
     <div className="portal-login mx-auto flex w-full max-w-[460px] flex-col gap-8 font-sans">
-      <form action={action} noValidate autoComplete="off" className="flex flex-col gap-6">
+      <form
+        action={action}
+        noValidate
+        autoComplete="off"
+        className="flex flex-col gap-6"
+        onSubmit={() => {
+          clearCorporateBookingState();
+          resumeCorporateBookingWrites();
+        }}
+      >
         <Field idPrefix="c" label={t.labelEmail} name="email" className="border border-ink-225">
           <input
             id="c-email"

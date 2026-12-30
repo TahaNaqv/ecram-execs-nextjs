@@ -61,6 +61,7 @@ export type InvoiceItem = {
   reference: string;
   passengerPo: string;
   description: string;
+  payment: string;
   vatPct: 9 | 21;
   netCents: number;
   totalCents: number;
@@ -75,6 +76,8 @@ export type StatementRow = {
   netCents: number;
   vatCents: number;
   totalCents: number;
+  paidCents: number;
+  unpaidCents: number;
   status: "Open" | "Paid";
 };
 
@@ -230,6 +233,7 @@ export async function invoiceItems(invoice: ConsolidatedInvoice): Promise<Invoic
         reference: line.reference,
         passengerPo,
         description: `${kind}: ${route}`,
+        payment: line.paid ? "Paid" : "Open",
         vatPct: pricedLine.rate === "low" ? 9 : 21,
         netCents: pricedLine.cents,
         totalCents,
@@ -252,6 +256,8 @@ export async function statementRows(invoices: ConsolidatedInvoice[]): Promise<St
       netCents: vat.exclCents,
       vatCents: vat.vatLowCents + vat.vatHighCents,
       totalCents: invoice.totalCents,
+      paidCents: invoice.paidAmountCents,
+      unpaidCents: invoice.unpaidCents,
       status: invoice.status,
     });
   }
@@ -308,8 +314,8 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
   };
   drawHead();
 
-  const paid = rows.filter((row) => row.status === "Paid").reduce((sum, row) => sum + row.totalCents, 0);
-  const open = rows.filter((row) => row.status === "Open").reduce((sum, row) => sum + row.totalCents, 0);
+  const paid = rows.reduce((sum, row) => sum + row.paidCents, 0);
+  const open = rows.reduce((sum, row) => sum + row.unpaidCents, 0);
   if (rows.length === 0) {
     doc.paragraph("F1", 9, 36, MUTED, "No consolidated invoices for this account.", 523);
   }
@@ -346,7 +352,7 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
   doc.text("F2", 8, 44, doc.y, WHITE, `Total Paid  ${eurosNl(paid)}`);
   doc.text("F2", 8, 210, doc.y, WHITE, `Total Open  ${eurosNl(open)}`);
   doc.text("F2", 8, 380, doc.y, WHITE, `Grand Total  ${eurosNl(paid + open)}`);
-  footer(doc, "This statement lists every consolidated corporate invoice for the company, including supplement periods.");
+  footer(doc, "This statement lists every monthly consolidated corporate invoice for the company.");
   return doc.bytes();
 }
 
@@ -402,8 +408,9 @@ export function buildCorporateInvoicePdf(
     { title: "Date & Time", x: 36, w: 72 },
     { title: "Booking Ref", x: 108, w: 58 },
     { title: "Passenger / PO Ref", x: 166, w: 78 },
-    { title: "Route / Service Description", x: 244, w: 168 },
-    { title: "VAT %", x: 412, w: 32 },
+    { title: "Route / Service Description", x: 244, w: 140 },
+    { title: "Pay", x: 384, w: 32 },
+    { title: "VAT %", x: 416, w: 28 },
     { title: "Net (EUR)", x: 444, w: 54 },
     { title: "Total (EUR)", x: 498, w: 61 },
   ];
@@ -416,10 +423,10 @@ export function buildCorporateInvoicePdf(
 
   if (items.length === 0) doc.paragraph("F1", 9, 36, MUTED, "No bookings on this invoice.", 523);
   items.forEach((item, index) => {
-    const values = [item.when, item.reference, item.passengerPo, item.description, `${item.vatPct}%`, eurosNl(item.netCents), eurosNl(item.totalCents)];
+    const values = [item.when, item.reference, item.passengerPo, item.description, item.payment, `${item.vatPct}%`, eurosNl(item.netCents), eurosNl(item.totalCents)];
     const wrapped = values.map((value, i) => wrapPdfText(value, cols[i].w - 4, 7));
     const height = Math.max(...wrapped.map((lines) => lines.length)) * 10 + 6;
-    if (doc.y - height < 120) {
+    if (doc.y - height < 150) {
       doc.addPage();
       header(doc, "CORPORATE INVOICE", invoice.invoiceNumber);
       drawHead();
@@ -428,7 +435,7 @@ export function buildCorporateInvoicePdf(
     doc.stroke(RULE, 36, doc.y - height + 10, 523, height);
     wrapped.forEach((lines, i) => {
       lines.forEach((line, lineIndex) => {
-        const right = i >= 5;
+        const right = i >= 6;
         if (right) doc.textRight("F1", 7, cols[i].x + cols[i].w - 3, doc.y - lineIndex * 10, INK, line);
         else doc.text("F1", 7, cols[i].x + 2, doc.y - lineIndex * 10, INK, line);
       });
@@ -437,26 +444,28 @@ export function buildCorporateInvoicePdf(
   });
 
   doc.y -= 14;
-  doc.ensure(78);
-  const boxX = 300;
+  doc.ensure(120);
+  const boxX = 280;
   const rows: [string, string, boolean][] = [
     ["Subtotal (Excl. VAT)", eurosNl(vat.exclCents), false],
     ["BTW / VAT 9%", eurosNl(vat.vatLowCents), false],
     ["BTW / VAT 21%", eurosNl(vat.vatHighCents), false],
-    ["TOTAL AMOUNT (INCL. VAT)", eurosNl(vat.inclCents), true],
+    ["Total Monthly Amount (Incl. VAT)", eurosNl(vat.inclCents), true],
+    ["Amount Already Paid", `- ${eurosNl(invoice.paidAmountCents)}`, false],
+    ["Balance To Be Paid", eurosNl(invoice.unpaidCents), true],
   ];
   rows.forEach(([label, value, strong], index) => {
     const y = doc.y - index * 16;
-    if (strong) doc.fill(NAVY, boxX, y - 4, 259, 16);
-    doc.text(strong ? "F2" : "F1", 8, boxX + 8, y, strong ? WHITE : INK, label);
+    if (strong) doc.fill(NAVY, boxX, y - 4, 279, 16);
+    doc.text(strong ? "F2" : "F1", 7.5, boxX + 8, y, strong ? WHITE : INK, label);
     doc.textRight(strong ? "F2" : "F1", 8, 551, y, strong ? WHITE : INK, value);
   });
-  doc.y -= 78;
+  doc.y -= 112;
 
   const note =
     invoice.status === "Paid"
       ? `Paid via Mollie${invoice.paidAt ? ` on ${day(invoice.paidAt)}` : ""}. This invoice is settled in full.`
-      : `Please pay ${eurosNl(invoice.unpaidCents || invoice.totalCents)} by ${invoice.dueDate ?? invoice.invoiceDate}, quoting invoice ${invoice.invoiceNumber}. Payment can be made from the Corporate Partner billing page.`;
+      : `Please pay ${eurosNl(invoice.unpaidCents)} by ${invoice.dueDate ?? invoice.invoiceDate}, quoting invoice ${invoice.invoiceNumber}. Payment can be made from the Corporate Partner billing page.`;
   footer(doc, note);
   return doc.bytes();
 }

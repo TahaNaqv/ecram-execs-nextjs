@@ -11,6 +11,7 @@ import { currentLocale } from "@/lib/i18n/get-dictionary";
 import { localizedPath } from "@/lib/i18n/pathnames";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { getCorporateContact } from "./access";
+import { ACCESS_COOKIE, hashToken } from "./otp";
 
 export type CorporatePaymentTerms = 0 | 3 | 7;
 
@@ -57,6 +58,16 @@ export async function createCorporatePortalSession(userId: string) {
     path: "/",
     expires: expiresAt,
   });
+}
+
+/** Opaque id for the current corporate sign-in. A new login gets a new id, so an old booking draft cannot be reused. */
+export async function getCorporateBookingSessionKey(): Promise<string | null> {
+  const store = await cookies();
+  const portal = store.get(CORPORATE_PORTAL_COOKIE)?.value;
+  if (portal) return hashInviteToken(portal);
+  const access = store.get(ACCESS_COOKIE)?.value;
+  if (access) return hashToken(access);
+  return null;
 }
 
 export async function destroyCorporatePortalSession() {

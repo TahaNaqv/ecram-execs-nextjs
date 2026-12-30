@@ -2,7 +2,7 @@
 
 import { logout } from "@/lib/corporate/account-actions";
 import { ghostClass } from "./corporate-styles";
-import { clearCorporateBookingState } from "./booking/clear-corporate-draft";
+import { clearCorporateBookingState, pauseCorporateBookingWrites } from "./booking/clear-corporate-draft";
 
 export function PortalSignOut({ locale, label }: { locale: string; label: string }) {
   return (
@@ -10,6 +10,7 @@ export function PortalSignOut({ locale, label }: { locale: string; label: string
       action={logout}
       className="pb-3"
       onSubmit={() => {
+        pauseCorporateBookingWrites();
         clearCorporateBookingState();
       }}
     >

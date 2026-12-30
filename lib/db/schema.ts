@@ -1109,7 +1109,7 @@ export const corporatePeriodInvoices = pgTable(
     corporateAccountId: uuid("corporate_account_id")
       .notNull()
       .references(() => corporateContacts.id, { onDelete: "cascade" }),
-    /** YYYY-MM */
+    /** YYYY-MM. Older supplement periods such as YYYY-MM-2 may still exist and are shown on that month. */
     period: text("period").notNull(),
     reference: text("reference").notNull(),
     moneybirdId: text("moneybird_id"),

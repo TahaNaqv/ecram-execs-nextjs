@@ -56,6 +56,7 @@ import { Check, pretty, SeatIcon } from "./parts";
 import { dayLabel, segmentOf } from "./price";
 import { bookingVehicleName, CarMixPreview, previewCars, ReviewStep, RouteOutline, selectionLabel } from "./review-step";
 import { buildReceiptPdf, downloadReceiptPdf } from "./receipt-pdf";
+import { corporateBookingWritesPaused, corporateDraftBelongsToSession } from "./clear-corporate-draft";
 import { bookingsSent } from "./sent";
 import { VehicleDetails, type FleetDictionary } from "./vehicle-details";
 import { ExtrasStep } from "./extras-step";
@@ -191,7 +192,11 @@ const readDraft = (scope: string): BookingDraft | null => {
   const key = draftKey(scope);
   const legacy = `${DRAFT_PREFIX}${window.location.pathname}${window.location.search}`;
   try {
-    const raw = sessionStorage.getItem(key) ?? sessionStorage.getItem(legacy);
+    if (scope.startsWith("portal:")) {
+      const sessionKey = scope.slice(scope.lastIndexOf(":") + 1);
+      if (!corporateDraftBelongsToSession(sessionKey)) return null;
+    }
+    const raw = scope.startsWith("portal:") ? sessionStorage.getItem(key) : sessionStorage.getItem(key) ?? sessionStorage.getItem(legacy);
     if (!raw) return null;
     let data: BookingDraft;
     try {
@@ -431,6 +436,7 @@ export function BookingFlow({
 
   useEffect(() => {
     if (!ready || sealedHref || result.pending) return;
+    if (persistKey.startsWith("portal:") && corporateBookingWritesPaused()) return;
     try {
       const saved: BookingDraft = { sent: bookingsSent(), step, trip, draft, entered };
       sessionStorage.setItem(draftKey(persistKey), JSON.stringify(saved));

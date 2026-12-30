@@ -3,7 +3,7 @@ import { connection } from "next/server";
 import { notFound } from "next/navigation";
 import { billingDetails } from "@/lib/corporate/billing";
 import { consolidatedVat } from "@/lib/corporate/invoice-receipt";
-import { refreshConsolidatedPayment } from "@/lib/corporate/mollie-invoice";
+import { refreshMonthPayments } from "@/lib/corporate/mollie-invoice";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
 import { consolidatedInvoiceFor, isBillingPeriod } from "@/lib/corporate/portal-invoices";
@@ -53,10 +53,8 @@ async function Receipt({
   let invoice: Awaited<ReturnType<typeof consolidatedInvoiceFor>> = null;
   let profile: Awaited<ReturnType<typeof companyBillingProfile>> = null;
   let details: Awaited<ReturnType<typeof billingDetails>> = null;
-  let paidAt: Date | null = null;
   try {
-    const row = await refreshConsolidatedPayment(admin.id, period);
-    paidAt = row?.paidAt ?? null;
+    await refreshMonthPayments(admin.id, period);
     [invoice, profile, details] = await Promise.all([
       consolidatedInvoiceFor(admin.id, admin.paymentTermsDays, period),
       companyBillingProfile(),
@@ -92,7 +90,7 @@ async function Receipt({
           <p className="m-0">{p.invoiceColIssued}: {invoice.invoiceDate}</p>
           <p className="mt-1 mb-0">{p.invoiceColDue}: {invoice.dueDate ?? p.notAvailable}</p>
           <p className="mt-1 mb-0">{p.invoiceColStatus}: {invoice.status === "Paid" ? p.invoiceStatusPaid : p.invoiceStatusOpen}</p>
-          {invoice.status === "Paid" && paidAt ? <p className="mt-1 mb-0">{copy.invoicePaidAt}: {paidStamp(paidAt, locale)}</p> : null}
+          {invoice.status === "Paid" && invoice.paidAt ? <p className="mt-1 mb-0">{copy.invoicePaidAt}: {paidStamp(new Date(invoice.paidAt), locale)}</p> : null}
           {invoice.status !== "Paid" ? <p className="mt-1 mb-0">{copy.invoiceReceiptPending}</p> : null}
         </div>
       </div>
@@ -103,6 +101,7 @@ async function Receipt({
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColReference}</th>
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColPickup}</th>
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColRoute}</th>
+              <th className="py-3 pr-4 font-semibold">{copy.invoiceColRideStatus}</th>
               <th className="py-3 font-semibold">{p.invoiceColTotal}</th>
             </tr>
           </thead>
@@ -112,20 +111,23 @@ async function Receipt({
                 <td className="py-3 pr-4">{line.reference}</td>
                 <td className="py-3 pr-4">{line.pickupAt ?? p.notAvailable}</td>
                 <td className="py-3 pr-4">{line.route}</td>
+                <td className="py-3 pr-4">{line.paid ? p.invoiceStatusPaid : p.invoiceStatusOpen}</td>
                 <td className="py-3">{euros(line.amountCents, locale)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <dl className="mt-5 ml-auto max-w-sm text-[14px] text-[#ffffff]">
+      <dl className="mt-5 ml-auto max-w-md text-[14px] text-[#ffffff]">
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceAmountExcl}</dt><dd className="m-0">{euros(vat.exclCents, locale)}</dd></div>
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceVatLow}</dt><dd className="m-0">{euros(vat.vatLowCents, locale)}</dd></div>
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceVatHigh}</dt><dd className="m-0">{euros(vat.vatHighCents, locale)}</dd></div>
-        <div className="flex justify-between gap-6 border-t border-[#ffffff]/20 py-2 font-semibold"><dt>{p.invoiceColTotal}</dt><dd className="m-0">{euros(vat.inclCents, locale)}</dd></div>
+        <div className="flex justify-between gap-6 border-t border-[#ffffff]/20 py-2 font-semibold"><dt>{copy.invoiceTotalMonthly}</dt><dd className="m-0">{euros(vat.inclCents, locale)}</dd></div>
+        <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceAmountPaid}</dt><dd className="m-0">- {euros(invoice.paidAmountCents, locale)}</dd></div>
+        <div className="flex justify-between gap-6 border-t border-[#ffffff]/20 py-2 font-semibold"><dt>{copy.invoiceBalanceDue}</dt><dd className="m-0">{euros(invoice.unpaidCents, locale)}</dd></div>
       </dl>
       <div className="mt-6 flex flex-wrap gap-3">
-        {invoice.status === "Open" ? (
+        {invoice.unpaidCents > 0 ? (
           <InvoicePayForm action={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} label={copy.invoicePayNow} className={payButton} />
         ) : null}
         <FileDownloadButton href={`/api/corporate/invoices/${invoice.period}/pdf`} className={pdfButton}>{copy.invoiceDownload}</FileDownloadButton>

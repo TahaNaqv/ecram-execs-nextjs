@@ -4,7 +4,7 @@ import { bookingRules, leadMinutesFrom, leadTooSoonMessage, minHoursFrom } from 
 import { closeProtectionRateOverrides } from "@/lib/admin/close-protection-rates";
 import { getBooking, latestPhone } from "@/lib/corporate/bookings";
 import { requirePartner } from "@/lib/corporate/portal";
-import { getCorporatePortalUser } from "@/lib/corporate/portal-session";
+import { getCorporateBookingSessionKey, getCorporatePortalUser } from "@/lib/corporate/portal-session";
 import { readAddonOffers } from "@/lib/addons/offers";
 import { bookableFleet, liveRateOverrides, trailerOffer } from "@/lib/fleet/catalog";
 import { normalizeCloseProtectionTier } from "@/lib/pricing/close-protection";
@@ -52,6 +52,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
   const { repeat } = await searchParams;
   const { locale, contact } = await requirePartner("/corporate-partner/account/new-booking");
   const portalUser = await getCorporatePortalUser();
+  const sessionKey = (await getCorporateBookingSessionKey()) ?? portalUser?.id ?? contact.id;
   const d = await getDict();
   const [phone, earlier, vehicles, rules, rateOverrides, closeProtectionRates, trailer, addonOffers] = await Promise.all([
     latestPhone(),
@@ -117,6 +118,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         closeProtectionRates={closeProtectionRates}
         booker={{ name: portalUser?.name ?? contact.name, email: portalUser?.email ?? contact.email, companyName: contact.companyName }}
         partnerKey={portalUser?.id ?? contact.id}
+        sessionKey={sessionKey}
         defaultPhone={phone ?? undefined}
         payOnline={mollieConfigured() && contact.paymentTermsDays !== 3 && contact.paymentTermsDays !== 7}
         initialTrip={trip}

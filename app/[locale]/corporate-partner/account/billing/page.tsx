@@ -18,10 +18,10 @@ const exportButton =
   "inline-flex min-h-10 items-center justify-center border border-solid border-[#ffffff]/30 bg-[#ffffff]/10 px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#ffffff] uppercase no-underline hover:bg-[#ffffff]/20";
 const exportDisabled =
   "inline-flex min-h-10 cursor-not-allowed items-center justify-center border border-solid border-[#ffffff]/30 bg-[#ffffff]/10 px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#ffffff] uppercase opacity-75";
-const payButton =
-  "inline-flex min-h-10 cursor-pointer items-center justify-center border border-solid border-[#F5F2EB] bg-[#F5F2EB] px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#0A1638] uppercase no-underline hover:border-[#08184A] hover:bg-[#08184A] hover:text-[#ffffff]";
-const pdfButton =
-  "inline-flex min-h-10 cursor-pointer items-center justify-center border border-solid border-[#ffffff] bg-[#0A1638] px-4 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#ffffff] uppercase no-underline hover:bg-[#ffffff] hover:text-[#0A1638]";
+const actionButton =
+  "box-border inline-flex h-9 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap px-4 font-sans text-[11px] leading-none font-semibold tracking-widest uppercase no-underline";
+const payButton = `${actionButton} border border-solid border-[#F4EFE6] bg-[#F4EFE6] text-[#0B1736] hover:bg-[#ffffff]`;
+const secondaryButton = `${actionButton} border border-solid border-[#ffffff]/30 bg-transparent text-[#ffffff] hover:bg-[#ffffff]/10`;
 const summaryValue = "mt-2 mb-0 font-sans text-[18px] leading-snug font-medium text-[#ffffff]";
 
 function euros(cents: number, locale: string) {
@@ -94,39 +94,42 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
         {invoices.length === 0 ? <p className="mt-4 mb-0 text-[14px] text-slate-300">{copy.invoicesEmpty}</p> : null}
         {invoices.length > 0 ? (
           <div className="mt-5 overflow-x-auto">
-            <table className="w-full min-w-[920px] border-collapse text-left font-sans text-[14px] text-slate-300">
+            <table className="w-full table-auto border-collapse text-left font-sans text-[13px] text-slate-300">
               <thead>
-                <tr className="border-b border-[#ffffff]/20 text-[11px] tracking-[0.16em] text-[#d4bc7d] uppercase">
-                  <th className="py-3 pr-4 font-semibold">{p.invoiceColPeriod}</th>
-                  <th className="py-3 pr-4 font-semibold">{p.invoiceColNumber}</th>
-                  <th className="py-3 pr-4 font-semibold">{p.invoiceColIssued}</th>
-                  <th className="py-3 pr-4 font-semibold">{p.invoiceColDue}</th>
-                  <th className="py-3 pr-4 font-semibold">{p.invoiceColTotal}</th>
-                  <th className="py-3 pr-4 font-semibold">{p.invoiceColStatus}</th>
-                  <th className="py-3 font-semibold"><span className="sr-only">{copy.invoicePayNow}</span></th>
+                <tr className="border-b border-[#ffffff]/20 text-[11px] tracking-[0.12em] text-[#d4bc7d] uppercase">
+                  <th className="px-3 py-3 font-semibold">{p.invoiceColPeriod}</th>
+                  <th className="px-3 py-3 font-semibold">{p.invoiceColNumber}</th>
+                  <th className="px-3 py-3 font-semibold">{p.invoiceColIssued}</th>
+                  <th className="px-3 py-3 font-semibold">{p.invoiceColDue}</th>
+                  <th className="px-3 py-3 font-semibold">{p.invoiceColTotal}</th>
+                  <th className="px-3 py-3 font-semibold">{p.invoiceColPaid}</th>
+                  <th className="px-3 py-3 font-semibold">{p.invoiceColToPay}</th>
+                  <th className="px-3 py-3 font-semibold">{p.invoiceColStatus}</th>
+                  <th className="px-3 py-3 font-semibold"><span className="sr-only">{copy.invoicePayNow}</span></th>
                 </tr>
               </thead>
               <tbody>
                 {invoices.map((invoice) => (
                   <tr key={invoice.period} className="border-b border-[#ffffff]/10 text-[#ffffff]">
-                    <td className="py-3 pr-4">{invoice.period}</td>
-                    <td className="py-3 pr-4">{invoice.invoiceNumber}</td>
-                    <td className="py-3 pr-4">{invoice.invoiceDate}</td>
-                    <td className="py-3 pr-4">{invoice.dueDate || p.notAvailable}</td>
-                    <td className="py-3 pr-4">{euros(invoice.status === "Open" ? invoice.unpaidCents : invoice.totalCents, locale)}</td>
-                    <td className="py-3 pr-4">
+                    <td className="px-3 py-3 whitespace-nowrap">{invoice.period}</td>
+                    <td className="px-3 py-3 whitespace-nowrap">{invoice.invoiceNumber}</td>
+                    <td className="px-3 py-3 whitespace-nowrap">{invoice.invoiceDate}</td>
+                    <td className="px-3 py-3 whitespace-nowrap">{invoice.dueDate || p.notAvailable}</td>
+                    <td className="px-3 py-3 whitespace-nowrap">{euros(invoice.totalCents, locale)}</td>
+                    <td className="px-3 py-3 whitespace-nowrap">{euros(invoice.paidAmountCents, locale)}</td>
+                    <td className="px-3 py-3 whitespace-nowrap">{euros(invoice.unpaidCents, locale)}</td>
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <span className={`inline-flex rounded-full px-3 py-1 text-[11px] font-semibold tracking-[0.12em] uppercase ${invoice.status === "Paid" ? "bg-[#ffffff]/15 text-[#ffffff]" : "bg-[#d4bc7d] text-[#0A1638]"}`}>
                         {invoice.status === "Paid" ? p.invoiceStatusPaid : p.invoiceStatusOpen}
                       </span>
                     </td>
-                    <td className="py-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {invoice.status === "Open" ? (
+                    <td className="px-3 py-3">
+                      <div className="flex flex-nowrap items-center justify-end gap-2.5 whitespace-nowrap">
+                        {invoice.unpaidCents > 0 ? (
                           <InvoicePayForm action={`/api/corporate/invoices/${invoice.period}/pay?locale=${locale}`} label={copy.invoicePayNow} className={payButton} />
-                        ) : (
-                          <a href={`${localizedPath("/corporate-partner/account/billing/receipt", locale)}/${invoice.period}`} className={payButton}>{copy.invoiceViewReceipt}</a>
-                        )}
-                        <FileDownloadButton href={`/api/corporate/invoices/${invoice.period}/pdf`} className={pdfButton} newTab>
+                        ) : null}
+                        <a href={`${localizedPath("/corporate-partner/account/billing/receipt", locale)}/${invoice.period}`} className={secondaryButton}>{copy.invoiceViewReceipt}</a>
+                        <FileDownloadButton href={`/api/corporate/invoices/${invoice.period}/pdf`} className={secondaryButton} newTab>
                           {copy.invoiceDownload}
                         </FileDownloadButton>
                       </div>

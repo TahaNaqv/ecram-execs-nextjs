@@ -1,4 +1,4 @@
-import { receiptPath, refreshConsolidatedPayment } from "@/lib/corporate/mollie-invoice";
+import { receiptPath, refreshMonthPayments } from "@/lib/corporate/mollie-invoice";
 import { isBillingPeriod } from "@/lib/corporate/period-invoice";
 import { corporateApiAccount } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
@@ -23,7 +23,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ period: str
     if (gate.account.role !== "company_admin") return Response.redirect(new URL(localizedPath("/corporate-partner/account", locale), origin), 303);
     if (isBillingPeriod(period)) {
       // The stored molliePaymentId is the only payment this return may settle. Query paymentId is ignored.
-      await refreshConsolidatedPayment(gate.account.accountId, period);
+      await refreshMonthPayments(gate.account.accountId, period);
     }
     return Response.redirect(receipt, 303);
   } catch (err) {

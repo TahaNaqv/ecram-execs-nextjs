@@ -28,7 +28,7 @@ function companyCode(accountId: string, kvk?: string | null) {
   return accountId.replace(/-/g, "").slice(0, 8).toUpperCase();
 }
 
-/** YYYY-MM, or YYYY-MM-2 for a supplemental invoice raised after the month's invoice was paid. */
+/** YYYY-MM. Older supplement periods such as YYYY-MM-2 still resolve to that month. */
 export function isBillingPeriod(period: string) {
   return /^\d{4}-(0[1-9]|1[0-2])(?:-[1-9]\d*)?$/.test(period);
 }
@@ -37,10 +37,13 @@ export function billingMonth(period: string) {
   return period.slice(0, 7);
 }
 
+/** The single monthly invoice period for a billing month or an older supplement link. */
+export function canonicalPeriod(period: string) {
+  return isBillingPeriod(period) ? billingMonth(period) : period;
+}
+
 function periodStamp(period: string) {
-  const month = billingMonth(period).replace("-", "");
-  const sequence = period.length > 7 ? period.slice(8) : "";
-  return sequence ? `${month}-${sequence}` : month;
+  return billingMonth(period).replace("-", "");
 }
 
 /** Unique consolidated invoice reference per company, for example C-202612-12345678. */
@@ -148,19 +151,20 @@ async function savePeriod(accountId: string, period: string, reference: string, 
     .from(schema.corporatePeriodInvoices)
     .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)))
     .limit(1);
-  const locked = Boolean(existing && (existing.state === "paid" || existing.paidAt));
-  const checkoutLocked = Boolean(existing && (locked || existing.molliePaymentId || existing.settlement));
+  const locked = Boolean(existing && (existing.state === "paid" || existing.paidAt) && existing.state !== "open");
+  const reopened = Boolean(existing && existing.state === "open" && existing.paidAt);
+  const checkoutLocked = Boolean(existing && (locked || reopened || existing.molliePaymentId || existing.settlement));
   const patch = {
     reference,
     moneybirdId: String(inv.id),
     number: inv.invoice_id,
-    state: locked ? "paid" : existing?.molliePaymentId ? existing.state : String(inv.state),
+    state: locked ? "paid" : reopened || existing?.molliePaymentId ? existing.state : String(inv.state),
     totalCents: checkoutLocked ? (existing?.totalCents ?? totalCents) : centsFromMoney(inv.total_price_incl_tax) || totalCents,
     url,
     paymentUrl: url,
     lastError: null as string | null,
     sentAt: inv.sent_at ? new Date(inv.sent_at) : SENT.includes(String(inv.state)) ? new Date() : null,
-    paidAt: locked ? (existing?.paidAt ?? new Date()) : existing?.molliePaymentId ? null : String(inv.state) === "paid" ? (inv.paid_at ? new Date(inv.paid_at) : new Date()) : null,
+    paidAt: locked || reopened ? (existing?.paidAt ?? null) : existing?.molliePaymentId ? null : String(inv.state) === "paid" ? (inv.paid_at ? new Date(inv.paid_at) : new Date()) : null,
     updatedAt: new Date(),
   };
   await db
@@ -189,8 +193,9 @@ export async function ensureConsolidatedPaymentUrl(
   paymentTermsDays: CorporatePaymentTerms | null,
   period: string,
 ): Promise<{ url: string } | { error: string; status: number }> {
-  const invoice = await consolidatedInvoiceFor(accountId, paymentTermsDays, period);
+  const invoice = await consolidatedInvoiceFor(accountId, paymentTermsDays, canonicalPeriod(period));
   if (!invoice) return { error: "Invoice not found", status: 404 };
+  period = invoice.period;
 
   const [partnerRow] = await db
     .select({ kvkNumber: schema.corporateContacts.kvkNumber })

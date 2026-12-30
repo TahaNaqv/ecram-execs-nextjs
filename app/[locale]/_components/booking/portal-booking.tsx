@@ -10,6 +10,7 @@ import type { RateOverrides } from "@/lib/pricing/rates";
 import { createBooking } from "@/lib/corporate/portal-actions";
 import type { PortalState } from "@/lib/corporate/portal-state";
 import { BookingFlow, clearBookingDraft, type DetailDefaults, type OfferedVehicle } from "./booking-flow";
+import { bindCorporateBookingSession } from "./clear-corporate-draft";
 import { normalizeVehicleKey } from "@/lib/fleet/vehicles";
 import { useLiveFleetRates } from "./use-live-rates";
 import type { BookingCopy, TripMessages } from "./copy";
@@ -53,6 +54,7 @@ export function PortalBooking({
   closeProtectionRates,
   booker,
   partnerKey,
+  sessionKey,
   defaultPhone,
   initialTrip,
   defaults,
@@ -83,6 +85,8 @@ export function PortalBooking({
   booker: { name: string; email: string; companyName?: string | null };
   /** Scopes the unfinished booking draft to this signed-in portal user. */
   partnerKey: string;
+  /** Scopes the unfinished booking draft to this sign-in, so a later login starts empty. */
+  sessionKey: string;
   defaultPhone?: { country: string; number: string };
   initialTrip: Trip;
   defaults?: DetailDefaults;
@@ -114,6 +118,9 @@ export function PortalBooking({
   const [round, setRound] = useState(0);
   const openedAt = useRef<number | null>(null);
   useResetAfterBooking(() => setRound((r) => r + 1));
+  useLayoutEffect(() => {
+    bindCorporateBookingSession(sessionKey);
+  }, [sessionKey]);
   // Next keeps this page mounted. Coming back to New Booking after a send starts an empty Journey, not the review that was just sent.
   useLayoutEffect(() => {
     if (!onNewBooking()) return;
@@ -178,7 +185,7 @@ export function PortalBooking({
       <BookingFlow
         key={round}
         variant="portal"
-        persistKey={`portal:${partnerKey}`}
+        persistKey={`portal:${partnerKey}:${sessionKey}`}
         locale={locale}
         copy={copy}
         addOns={addOns}

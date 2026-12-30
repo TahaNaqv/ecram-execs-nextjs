@@ -1,5 +1,5 @@
 import { renderConsolidatedInvoicePdf } from "@/lib/corporate/invoice-pdf";
-import { refreshConsolidatedPayment } from "@/lib/corporate/mollie-invoice";
+import { refreshMonthPayments } from "@/lib/corporate/mollie-invoice";
 import { consolidatedInvoiceFor } from "@/lib/corporate/portal-invoices";
 import { corporateApiAccount } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
@@ -18,7 +18,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ period: st
 
     const { period } = await ctx.params;
     // Query payment ids are ignored; refresh reads only the Mollie id stored on the period row.
-    await refreshConsolidatedPayment(gate.account.accountId, period);
+    await refreshMonthPayments(gate.account.accountId, period);
     const invoice = await consolidatedInvoiceFor(gate.account.accountId, gate.account.paymentTermsDays, period);
     if (!invoice) return json(404, "Invoice not found");
 

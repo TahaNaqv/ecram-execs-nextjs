@@ -41,6 +41,7 @@ const ALLOW_IDENTICAL = new Set([
   // The booking's own page: "Route" is the Dutch word too, and the team signs as the brand
   "guestBooking.labelRoute",
   "corporatePartner.invoiceColRoute",
+  "corporatePartner.invoiceColRideStatus", // "Status" is Dutch too
   "guestBooking.team",
   // The terms are in English only (lib/legal/terms.ts), so their article headings stay English on the Dutch page too
   "terms.article",

@@ -21,7 +21,7 @@ export function InvoicePayForm({
     setSubmitting(true);
   };
   return (
-    <form method="post" action={action} onSubmit={onSubmit}>
+    <form method="post" action={action} onSubmit={onSubmit} className="m-0 inline-flex">
       <button type="submit" className={className} disabled={submitting} aria-busy={submitting}>
         {label}
       </button>
