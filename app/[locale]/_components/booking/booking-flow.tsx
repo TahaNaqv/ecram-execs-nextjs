@@ -2659,7 +2659,6 @@ import { CountryCode } from "./country-code";
 import { Check, pretty, SeatIcon } from "./parts";
 import { dayLabel, segmentOf } from "./price";
 import { bookingVehicleName, CarMixPreview, previewCars, ReviewStep, RouteOutline, selectionLabel } from "./review-step";
-import { buildReceiptPdf, downloadReceiptPdf } from "./receipt-pdf";
 import { bookingsSent } from "./sent";
 import { VehicleDetails, type FleetDictionary } from "./vehicle-details";
 import { ExtrasStep } from "./extras-step";
@@ -4776,18 +4775,23 @@ export function DownloadableReceiptCard({
   copy: t,
   locale,
   reference,
-  status,
   name,
   receipt,
   price,
+  downloadHref,
 }: {
   copy: BookingCopy;
   locale: Locale;
   reference: string;
-  status: string;
   name: string;
   receipt: RideReceipt | null;
   price?: { total: number; exact: boolean } | null;
+  /**
+   * Where the ride receipt (ritbewijs) PDF is downloaded from. It is drawn on the server with the brand fonts
+   * (lib/receipt), for whoever may see the booking: /api/booking/receipt with the booking's private key, or
+   * /api/portal/booking/receipt for a signed-in company. Without it there is no download, only this summary.
+   */
+  downloadHref?: string | null;
 }) {
   const [isOpen, setIsOpen] = useState(false);
 
@@ -4807,7 +4811,6 @@ export function DownloadableReceiptCard({
 
   const quoted = receipt?.price ?? null;
   const isOnRequest = Boolean(quoted?.onRequest);
-  const effectiveStatus = isOnRequest && status !== t.payLivePaid ? t.receiptManualStatus : status;
   const totalAmount = price?.total ?? quoted?.total ?? 0;
   const euro = (cents: number) => formatCents(cents, locale);
   const settlement = readSettlement(receipt?.settlement);
@@ -4828,36 +4831,6 @@ export function DownloadableReceiptCard({
   const total = quoted && !quoted.exact ? `${receipt?.fromPrefix ?? t.priceFromWord} ${euro(totalAmount)}` : euro(totalAmount);
   const clientName = receipt?.passengerName || name;
   const route = receipt ? `${receipt.pickup} → ${receipt.dropoff}` : "";
-
-  const onDownload = () => {
-    const safe = reference.replace(/[^\w.-]+/g, "") || "receipt";
-    const pdfLines = [
-      ...lines,
-      ...settlementLines.map((line) => ({ label: line.label, value: line.value || "—" })),
-      ...(isOnRequest && settlementLines.length === 0
-        ? [{ label: t.receiptStatus, value: t.receiptManualStatus }]
-        : []),
-    ];
-    downloadReceiptPdf(
-      `ecram-execs-receipt-${safe}.pdf`,
-      buildReceiptPdf({
-        reference,
-        status: effectiveStatus,
-        clientName,
-        clientEmail: receipt?.passengerEmail ?? "",
-        clientPhone: receipt?.passengerPhone ?? "",
-        route,
-        when: receipt?.when ?? "",
-        pickup: receipt?.pickup ? `${t.reviewPickup}: ${receipt.pickup}` : undefined,
-        stops: receipt?.stops.map((stop, index) => `${interpolate(t.reviewStop, { number: index + 1 })}: ${stop}`),
-        dropoff: receipt?.dropoff ? `${t.reviewDropoff}: ${receipt.dropoff}` : undefined,
-        vehicle: receipt?.vehicle,
-        passengers: receipt?.passengers,
-        lines: pdfLines,
-        total,
-      }),
-    );
-  };
 
   return (
     <>
@@ -4964,19 +4937,21 @@ export function DownloadableReceiptCard({
                 </p>
               )}
 
-              <p className="m-0 mt-3 text-center text-[11px] text-zinc-400">Ecram Execs · Amsterdam, Netherlands</p>
+              <p className="m-0 mt-3 text-center text-[11px] text-zinc-400">Ecram Execs B.V. · Heemraad, 2064 SJ Spaarndam</p>
             </div>
 
-            <div className="flex shrink-0 border-t border-zinc-400/30 px-5 py-3">
-              <button
-                type="button"
-                onClick={onDownload}
-                className="receipt-contrast flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-0 bg-[#f8fafc] text-[13px] font-semibold text-[#0f172a] hover:bg-[#e2e8f0]"
-              >
-                <DownloadIcon />
-                {t.receiptDownload}
-              </button>
-            </div>
+            {downloadHref ? (
+              <div className="flex shrink-0 border-t border-zinc-400/30 px-5 py-3">
+                <a
+                  href={downloadHref}
+                  download
+                  className="receipt-contrast flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-0 bg-[#f8fafc] text-[13px] font-semibold text-[#0f172a] no-underline hover:bg-[#e2e8f0]"
+                >
+                  <DownloadIcon />
+                  {t.receiptDownload}
+                </a>
+              </div>
+            ) : null}
           </div>
         </div>
       )}
@@ -5124,10 +5099,14 @@ export function BookingDone({
           copy={t}
           locale={locale}
           reference={reference || t.receiptReference}
-          status={paid ? t.payLivePaid : t.doneEyebrow}
           name={name}
           receipt={receipt}
           price={price}
+          downloadHref={
+            guestKey && /^EE-[A-Z0-9]{6}$/.test(reference.trim())
+              ? `/api/booking/receipt?ref=${encodeURIComponent(reference.trim())}&k=${encodeURIComponent(guestKey)}`
+              : null
+          }
         />
       </div>
 

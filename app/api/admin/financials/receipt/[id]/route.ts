@@ -1,12 +1,10 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { buildBookingReceipt } from "@/lib/admin/financial-receipt";
 import { can } from "@/lib/admin/access";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
-import { getDictionary } from "@/lib/i18n/get-dictionary";
-import type { Locale } from "@/lib/i18n/config";
 import { moneybirdConfig } from "@/lib/moneybird/config";
+import { rideReceiptResponse } from "@/lib/receipt/booking";
 
 const NO_STORE = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
 
@@ -42,7 +40,11 @@ async function fetchMoneybirdPdf(moneybirdId: string): Promise<ArrayBuffer | nul
   }
 }
 
-/** The booking confirmation PDF (or official Moneybird invoice PDF when `?source=moneybird`). */
+/**
+ * The booking's ride receipt (ritbewijs) as a PDF, for the team: financials or bookings staff only. `?source=moneybird`
+ * answers with the official Moneybird invoice PDF instead, and falls back to the ride receipt when there is none.
+ * Runs on the Node.js runtime (the default): the receipt's fonts and logo are read from the project folder.
+ */
 export async function GET(request: Request, ctx: RouteContext<"/api/admin/financials/receipt/[id]">) {
   const admin = await requireAdmin();
   if (!can(admin.role, admin.permissions, "financials") && !can(admin.role, admin.permissions, "bookings")) return new Response("Forbidden", { status: 403, headers: NO_STORE });
@@ -89,57 +91,5 @@ export async function GET(request: Request, ctx: RouteContext<"/api/admin/financ
       }
     }
   }
-  const charges = await db
-    .select({
-      description: schema.bookingCharges.description,
-      amountCents: schema.bookingCharges.amountCents,
-      vatBasisPoints: schema.bookingCharges.vatBasisPoints,
-      billing: schema.bookingCharges.billing,
-    })
-    .from(schema.bookingCharges)
-    .where(and(eq(schema.bookingCharges.requestId, row.id), eq(schema.bookingCharges.status, "active")));
-
-  const receiptLocale: Locale = row.locale === "nl" ? "nl" : "en";
-  const dict = await getDictionary(receiptLocale);
-  const bytes = buildBookingReceipt(
-    { ...row, charges },
-    {
-      status: dict.admin.statuses[row.status],
-      service: dict.services[row.service],
-      hourly: dict.admin.requestDetail.durationValue,
-      net: dict.admin.financials.receiptNet,
-      vatLow: dict.booking.priceVat,
-      vatHigh: dict.booking.priceVatHigh,
-      words: {
-        receiptRides: dict.booking.receiptRides,
-        receiptKm: dict.booking.receiptKm,
-        priceServiceFee: dict.booking.priceServiceFee,
-        priceVat: dict.booking.priceVat,
-        priceVatHigh: dict.booking.priceVatHigh,
-        priceFeeVat: dict.booking.priceFeeVat,
-      },
-      extras: dict.addOns,
-      stopLabel: dict.booking.stopLabel,
-      bookingWords: {
-        guestOne: dict.booking.guestOne,
-        guestMany: dict.booking.guestMany,
-        bagOne: dict.booking.bagOne,
-        bagMany: dict.booking.bagMany,
-        bagSplit: dict.booking.bagSplit,
-      },
-    },
-    receiptLocale,
-  );
-
-  const filename = `${row.reference.replace(/[^A-Za-z0-9-]/g, "") || "receipt"}.pdf`;
-  const disposition = inline ? "inline" : "attachment";
-  return new Response(Buffer.from(bytes), {
-    headers: {
-      "Content-Type": "application/pdf",
-      "Content-Disposition": `${disposition}; filename="${filename}"`,
-      "Content-Length": String(bytes.byteLength),
-      "X-Content-Type-Options": "nosniff",
-      ...NO_STORE,
-    },
-  });
+  return rideReceiptResponse(row, { inline });
 }

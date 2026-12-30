@@ -131,6 +131,14 @@ export const quoteRequests = pgTable(
     paidNotifiedAt: timestamp("paid_notified_at", { withTimezone: true }),
     /** Set by "Decline and refund": the team could not take the booking, so everything paid goes back. */
     declinedAt: timestamp("declined_at", { withTimezone: true }),
+    /**
+     * The team's corrections to the ride receipt (lib/receipt/rules.ts): the plate of the car that drove, when the ride
+     * started and ended (Dutch wall clock, like pickupAt) and its distance. Null: the automatic value is printed.
+     */
+    receiptPlate: text("receipt_plate"),
+    receiptStartAt: timestamp("receipt_start_at", { mode: "string" }),
+    receiptEndAt: timestamp("receipt_end_at", { mode: "string" }),
+    receiptDistanceKm: numeric("receipt_distance_km", { precision: 7, scale: 1 }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -154,6 +162,7 @@ export const quoteRequests = pgTable(
     check("quote_requests_vehicle_count_positive", sql`${t.vehicleCount} >= 1`),
     check("quote_requests_quoted_nonneg", sql`${t.quotedAmount} is null or ${t.quotedAmount} >= 0`),
     check("quote_requests_invoice_terms", sql`${t.invoiceTermsDays} is null or ${t.invoiceTermsDays} in (3, 7)`),
+    check("quote_requests_receipt_distance", sql`${t.receiptDistanceKm} is null or ${t.receiptDistanceKm} >= 0`),
     check(
       "quote_requests_journey_required",
       sql`${t.service} = 'bespoke' OR (${t.collection} IS NOT NULL AND ${t.pickupAt} IS NOT NULL AND (${t.destination} IS NOT NULL OR (${t.service} = 'hourly' AND ${t.durationHours} IS NOT NULL)))`,

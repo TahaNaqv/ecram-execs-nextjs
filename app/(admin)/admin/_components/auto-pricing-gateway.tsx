@@ -928,7 +928,7 @@ export function AutoPricingGateway({
     ${fare.map((row) => `<tr${row.divider ? ' class="split"' : ""}><td>${esc(row.label)}</td><td class="amt">${esc(formatEuro(row.amount))}</td></tr>`).join("")}
     <tr class="total"><td>${esc(copy.finalAmount)}</td><td class="amt">${esc(formatEuro(grandTotal))}</td></tr>
   </table>
-  <footer>Ecram Execs Chauffeur Services · Amsterdam, Netherlands</footer>
+  <footer>Ecram Execs B.V. · Heemraad, 2064 SJ Spaarndam</footer>
 </body>
 </html>`;
 
@@ -1140,7 +1140,7 @@ export function AutoPricingGateway({
                 </div>
 
                 <p className="mt-12 border-t border-zinc-200 pt-4 text-center text-[11px] text-zinc-500">
-                  Ecram Execs Chauffeur Services · Amsterdam, Netherlands
+                  Ecram Execs B.V. · Heemraad, 2064 SJ Spaarndam
                 </p>
 
                 <div className="quote-chrome mt-6 flex justify-end gap-3 border-t border-zinc-200 pt-4">

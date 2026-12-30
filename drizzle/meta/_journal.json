@@ -372,6 +372,13 @@
       "when": 1797160000000,
       "tag": "0050c_invoice_parts",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797170000000,
+      "tag": "0050d_ride_receipt",
+      "breakpoints": true
     }
   ]
 }

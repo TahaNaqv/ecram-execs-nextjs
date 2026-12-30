@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Ecram Execs — Ride Receipt / Ritbewijs <span class="ph">[booking reference]</span></title>
+<!--
+  Ecram Execs ride receipt (ritbewijs / ritbon) template, v1, 24 Dec 2026.
+  Styling matches the Ecram Execs self-billing invoice template v2 (/workspace/legal/self_billing/).
+  Fields in [square brackets] are filled in per ride by the system that generates the receipt.
+  Place the fonts/ and assets/ folders next to this file.
+-->
+<style>
+  @font-face { font-family: 'Cinzel'; font-weight: 400; src: url('fonts/Cinzel-400.ttf'); }
+  @font-face { font-family: 'Cinzel'; font-weight: 500; src: url('fonts/Cinzel-500.ttf'); }
+  @font-face { font-family: 'Cinzel'; font-weight: 600; src: url('fonts/Cinzel-600.ttf'); }
+  @font-face { font-family: 'Cormorant Garamond'; font-weight: 400; src: url('fonts/CormorantGaramond-400.ttf'); }
+  @font-face { font-family: 'Cormorant Garamond'; font-weight: 500; src: url('fonts/CormorantGaramond-500.ttf'); }
+  @font-face { font-family: 'Cormorant Garamond'; font-weight: 600; src: url('fonts/CormorantGaramond-600.ttf'); }
+  @font-face { font-family: 'Manrope'; font-weight: 400; src: url('fonts/Manrope-400.ttf'); }
+  @font-face { font-family: 'Manrope'; font-weight: 500; src: url('fonts/Manrope-500.ttf'); }
+  @font-face { font-family: 'Manrope'; font-weight: 600; src: url('fonts/Manrope-600.ttf'); }
+
+  :root {
+    --navy: #000F4D;
+    --deep-navy: #000B38;
+    --white: #FFFFFF;
+    --paper: #F3F4F6;
+    --paper-alt: #F8F9FB;
+    --chrome-light: #D7DAE2;
+    --chrome-mid: #B0B4C7;
+    --chrome-shade: #858DB1;
+    --ink: #111A3D;
+    --ink-soft: #2E3B63;
+    --ink-muted: #556080;
+  }
+
+  @page { size: A4 portrait; margin: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 210mm;
+    height: 296.5mm;
+    background: var(--white);
+    font-family: 'Manrope', Arial, sans-serif;
+    font-weight: 400;
+    color: var(--ink);
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .page {
+    width: 210mm;
+    height: 296.5mm;
+    display: flex;
+    flex-direction: column;
+    background: var(--white);
+    overflow: hidden;
+  }
+
+  /* ── Navy header band (as on the self-billing invoice) ── */
+  .header-band {
+    background: linear-gradient(160deg, var(--navy) 0%, var(--deep-navy) 100%);
+    color: var(--white);
+    padding: 4.2mm 15mm 4.6mm 15mm;
+    border-bottom: 0.6mm solid var(--chrome-mid);
+  }
+  .running-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 2.4mm;
+    margin-bottom: 3.0mm;
+    border-bottom: 0.2mm solid rgba(176, 180, 199, 0.35);
+    font-family: 'Cinzel', Georgia, serif;
+    font-size: 6.3pt;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--chrome-mid);
+  }
+  .header-main { display: flex; align-items: center; justify-content: space-between; gap: 6mm; }
+  .header-title-block { flex: 1; }
+  .statutory-pill {
+    display: inline-block;
+    border: 0.3mm solid var(--chrome-mid);
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--white);
+    font-family: 'Cinzel', Georgia, serif;
+    font-weight: 600;
+    font-size: 7.2pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 1.1mm 3.0mm;
+    margin-bottom: 2.0mm;
+  }
+  .doc-title {
+    font-family: 'Cormorant Garamond', Georgia, serif;
+    font-weight: 500;
+    font-size: 21pt;
+    line-height: 1.08;
+    color: var(--white);
+    letter-spacing: 0.01em;
+    margin-bottom: 1.2mm;
+  }
+  .doc-subtitle {
+    font-family: 'Cinzel', Georgia, serif;
+    font-weight: 400;
+    font-size: 6.6pt;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--chrome-light);
+  }
+  .header-logo { flex: none; }
+  .header-logo img { width: 32mm; height: auto; display: block; }
+
+  /* Sample banner (remove for live receipts) */
+  .sample-banner {
+    background: var(--paper);
+    border-bottom: 0.35mm solid var(--chrome-mid);
+    padding: 1.6mm 15mm;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 7.2pt;
+    color: var(--navy);
+  }
+  .sample-banner-badge {
+    font-family: 'Cinzel', Georgia, serif;
+    font-weight: 600;
+    font-size: 6.6pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    background: var(--navy);
+    color: var(--white);
+    padding: 0.7mm 2.4mm;
+  }
+  .sample-banner-text { font-weight: 500; color: var(--ink-soft); }
+
+  .content {
+    flex: 1;
+    padding: 4.4mm 15mm 2.5mm 15mm;
+    display: flex;
+    flex-direction: column;
+    gap: 3.8mm;
+  }
+
+  /* Metadata strip */
+  .meta-strip { width: 100%; border-collapse: collapse; border: 0.3mm solid var(--chrome-mid); }
+  .meta-strip th {
+    background: var(--navy);
+    color: var(--chrome-light);
+    font-family: 'Cinzel', Georgia, serif;
+    font-weight: 500;
+    font-size: 6.4pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    text-align: left;
+    padding: 1.8mm 3.0mm;
+    border-right: 0.2mm solid rgba(176, 180, 199, 0.3);
+  }
+  .meta-strip th:last-child { border-right: none; }
+  .meta-strip td {
+    background: var(--paper-alt);
+    color: var(--navy);
+    font-size: 8.6pt;
+    font-weight: 600;
+    padding: 2.1mm 3.0mm;
+    border-right: 0.25mm solid var(--chrome-light);
+    font-variant-numeric: tabular-nums;
+  }
+  .meta-strip td:last-child { border-right: none; }
+  .meta-strip td.pnum { font-size: 9.6pt; font-weight: 700; letter-spacing: 0.04em; }
+
+  /* Cards */
+  .parties-grid { display: flex; gap: 4.5mm; }
+  .party-card {
+    flex: 1;
+    border: 0.3mm solid var(--chrome-light);
+    background: var(--white);
+    display: flex;
+    flex-direction: column;
+  }
+  .party-header {
+    background: var(--paper);
+    border-bottom: 0.3mm solid var(--chrome-mid);
+    padding: 1.8mm 3.2mm;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .party-role {
+    font-family: 'Cinzel', Georgia, serif;
+    font-weight: 600;
+    font-size: 7.0pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--navy);
+  }
+  .party-subrole { font-size: 6.6pt; font-weight: 500; color: var(--ink-muted); }
+  .party-body { padding: 2.6mm 3.2mm 2.8mm 3.2mm; font-size: 8.0pt; line-height: 1.44; color: var(--ink); }
+  .party-name { font-size: 9.2pt; font-weight: 600; color: var(--navy); margin-bottom: 0.5mm; }
+  .party-subname { font-size: 8.0pt; font-weight: 600; color: var(--ink-soft); margin-bottom: 1.0mm; }
+  .party-address { color: var(--ink-soft); margin-bottom: 1.8mm; }
+  .party-kv { width: 100%; border-collapse: collapse; margin-top: 0.6mm; }
+  .party-kv td { padding: 0.55mm 0; font-size: 7.7pt; vertical-align: top; }
+  .party-kv td.k { width: 30mm; color: var(--ink-muted); font-weight: 500; white-space: nowrap; padding-right: 2mm; }
+  .party-kv td.v { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .ride-kv td.k { width: 34mm; }
+
+  /* Section headings */
+  .sec-head {
+    font-family: 'Cinzel', Georgia, serif;
+    font-weight: 500;
+    font-size: 7.4pt;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--navy);
+    padding-bottom: 1.1mm;
+    margin-bottom: 1.8mm;
+    border-bottom: 0.3mm solid var(--chrome-mid);
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .sec-head-note {
+    font-family: 'Manrope', sans-serif;
+    font-size: 6.8pt;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    text-transform: none;
+    color: var(--ink-muted);
+  }
+
+  /* Ride details table */
+  .ride-table { width: 100%; border-collapse: collapse; border: 0.3mm solid var(--chrome-mid); }
+  .ride-table th {
+    background: var(--navy);
+    color: var(--white);
+    font-family: 'Cinzel', Georgia, serif;
+    font-weight: 500;
+    font-size: 6.4pt;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    padding: 2.0mm 2.8mm;
+    text-align: left;
+    border-right: 0.2mm solid rgba(176, 180, 199, 0.25);
+  }
+  .ride-table td {
+    padding: 2.4mm 2.8mm;
+    font-size: 8.4pt;
+    font-weight: 600;
+    color: var(--navy);
+    background: var(--paper-alt);
+    border-right: 0.2mm solid var(--chrome-light);
+    font-variant-numeric: tabular-nums;
+    vertical-align: middle;
+  }
+  .ride-table th:last-child, .ride-table td:last-child { border-right: none; }
+
+  /* Fare table */
+  .fare-table { width: 100%; border-collapse: collapse; border: 0.3mm solid var(--chrome-mid); }
+  .fare-table thead th {
+    background: var(--navy);
+    color: var(--white);
+    font-family: 'Cinzel', Georgia, serif;
+    font-weight: 500;
+    font-size: 6.4pt;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    padding: 2.2mm 2.8mm;
+    text-align: left;
+  }
+  .fare-table th.num, .fare-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .fare-table tbody td {
+    padding: 1.9mm 2.8mm;
+    font-size: 8.1pt;
+    color: var(--ink);
+    border-bottom: 0.25mm solid var(--chrome-light);
+    vertical-align: middle;
+  }
+  .fare-table tbody tr:nth-child(even) td { background: var(--paper-alt); }
+  .fare-table tbody td.desc { font-weight: 500; }
+  .fare-table tbody td.num { color: var(--navy); font-weight: 600; }
+  .fare-table tr.total-row td {
+    background: var(--navy) !important;
+    color: var(--white);
+    font-weight: 700;
+    padding: 3.0mm 2.8mm;
+    border-bottom: none;
+  }
+  .fare-table tr.total-row td.desc {
+    font-family: 'Cinzel', Georgia, serif;
+    font-size: 7.6pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .fare-table tr.total-row td.num { color: var(--white); font-size: 10.8pt; }
+
+  /* Complaints box */
+  .notes-box { border: 0.25mm solid var(--chrome-light); background: var(--paper-alt); padding: 2.8mm 3.4mm; }
+  .notes-grid { display: flex; gap: 6mm; }
+  .notes-grid > div { flex: 1; }
+  .notes-list { list-style: none; display: flex; flex-direction: column; gap: 1.2mm; font-size: 7.5pt; line-height: 1.44; color: var(--ink-soft); }
+  .notes-list li strong { color: var(--navy); font-weight: 600; }
+
+  .ph { color: var(--ink-muted); font-weight: 600; font-style: italic; }
+
+  /* ── Footer (as on the self-billing invoice) ── */
+  .footer-wrap { padding: 0 15mm 4.8mm 15mm; margin-top: auto; }
+  .footer-tagline-block { border-top: 0.3mm solid var(--chrome-mid); padding-top: 2.0mm; text-align: center; margin-bottom: 2.0mm; }
+  .footer-motto {
+    font-family: 'Cinzel', Georgia, serif;
+    font-weight: 500;
+    font-size: 6.7pt;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--navy);
+    margin-bottom: 0.7mm;
+  }
+  .footer-locations { font-size: 7.1pt; color: var(--chrome-shade); letter-spacing: 0.02em; }
+  .footer-running {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-top: 0.25mm solid var(--chrome-light);
+    padding-top: 1.5mm;
+    font-family: 'Cinzel', Georgia, serif;
+    font-size: 6.2pt;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--chrome-shade);
+  }
+  .footer-running .left { color: var(--navy); font-weight: 500; }
+</style>
+</head>
+<body>
+  <div class="page">
+
+    <!-- Navy header band -->
+    <header class="header-band">
+      <div class="running-top">
+        <span>Ecram Execs B.V. &middot; Ride Receipt</span>
+        <span>ecramexecs.com &nbsp;|&nbsp; Page 1 of 1</span>
+      </div>
+      <div class="header-main">
+        <div class="header-title-block">
+          <div class="statutory-pill">Ritbewijs &middot; Ritbon</div>
+          <h1 class="doc-title">Ride Receipt &mdash; Ritbewijs</h1>
+          <div class="doc-subtitle">Booking reference <span class="ph">[booking reference]</span> &middot; <span class="ph">[status]</span> &middot; Taxi operator licence P141324</div>
+        </div>
+        <div class="header-logo">
+          <img src="assets/ecram_execs_logo.png" alt="Ecram Execs">
+        </div>
+      </div>
+    </header>
+
+    
+
+    <main class="content">
+
+      <!-- Key receipt metadata -->
+      <table class="meta-strip">
+        <thead>
+          <tr>
+            <th style="width: 24%;">Booking Reference</th>
+            <th style="width: 22%;">Date of Ride</th>
+            <th style="width: 29%; white-space: nowrap;">Taxi Operator Licence (P No.)</th>
+            <th style="width: 25%;">Licence Plate &middot; Kenteken</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="ph">[booking reference]</span></td>
+            <td><span class="ph">[dd-mm-yyyy]</span></td>
+            <td class="pnum">P141324</td>
+            <td><span class="ph">[licence plate]</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <!-- Client & operator -->
+      <div class="parties-grid">
+        <section class="party-card">
+          <div class="party-header">
+            <span class="party-role">Client &middot; Klant</span>
+            <span class="party-subrole">Passenger</span>
+          </div>
+          <div class="party-body">
+            <div class="party-name"><span class="ph">[client name]</span></div>
+            <table class="party-kv">
+              <tr><td class="k">Email:</td><td class="v"><span class="ph">[client email]</span></td></tr>
+              <tr><td class="k">Phone:</td><td class="v"><span class="ph">[client phone]</span></td></tr>
+              <tr><td class="k">Passengers:</td><td class="v"><span class="ph">[guests / bags]</span></td></tr>
+            </table>
+          </div>
+        </section>
+
+        <section class="party-card">
+          <div class="party-header">
+            <span class="party-role">Taxi Operator &middot; Vervoerder</span>
+            <span class="party-subrole">Issued By</span>
+          </div>
+          <div class="party-body">
+            <div class="party-name">Ecram Execs B.V.</div>
+            <div class="party-subname">Executive Electric Transport Services</div>
+            <div class="party-address">Heemraad, 2064 SJ Spaarndam, The Netherlands</div>
+            <table class="party-kv">
+              <tr><td class="k">Phone:</td><td class="v">+31 6 27 13 37 00</td></tr>
+              <tr><td class="k">Email:</td><td class="v">enquiries@ecramexecs.com</td></tr>
+              <tr><td class="k">P No.:</td><td class="v">P141324</td></tr>
+              <tr><td class="k">KvK No.:</td><td class="v">42217077</td></tr>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- Ride details -->
+      <section>
+        <div class="sec-head">
+          <span>Ride Details &middot; Ritgegevens</span>
+          <span class="sec-head-note">Date shown is the date of the ride start</span>
+        </div>
+        <div class="parties-grid" style="margin-bottom: 3mm;">
+          <section class="party-card" style="flex: 1.25;">
+            <div class="party-body">
+              <table class="party-kv ride-kv">
+                <tr><td class="k">Pick-up:</td><td class="v"><span class="ph">[pick-up address]</span></td></tr>
+                <tr><td class="k">Destination:</td><td class="v"><span class="ph">[destination address]</span></td></tr>
+                <tr><td class="k">Vehicle:</td><td class="v"><span class="ph">[vehicle]</span></td></tr>
+              </table>
+            </div>
+          </section>
+          <section class="party-card" style="flex: 0.75;">
+            <div class="party-body">
+              <table class="party-kv ride-kv">
+                <tr><td class="k">Licence plate:</td><td class="v"><span class="ph">[licence plate]</span></td></tr>
+                <tr><td class="k">P number:</td><td class="v">P141324</td></tr>
+              </table>
+            </div>
+          </section>
+        </div>
+        <table class="ride-table">
+          <thead>
+            <tr>
+              <th style="width: 25%;">Date &middot; Datum</th>
+              <th style="width: 25%;">Start Time &middot; Begintijd</th>
+              <th style="width: 25%;">End Time &middot; Eindtijd</th>
+              <th style="width: 25%;">Distance &middot; Afstand (km)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="ph">[dd-mm-yyyy]</span></td>
+              <td><span class="ph">[hh:mm]</span></td>
+              <td><span class="ph">[hh:mm]</span></td>
+              <td><span class="ph">[00,0 km]</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- Fare -->
+      <section>
+        <div class="sec-head">
+          <span>Fare Applied &middot; Toegepast Tarief</span>
+          <span class="sec-head-note">Currency: EUR</span>
+        </div>
+        <table class="fare-table">
+          <thead>
+            <tr>
+              <th>Description &middot; Omschrijving</th>
+              <th class="num" style="width: 32%;">Amount &middot; Bedrag</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td class="desc"><span class="ph">[fare line description]</span></td><td class="num"><span class="ph">[amount]</span></td></tr>
+            <tr><td class="desc"><span class="ph">[fare line description]</span></td><td class="num"><span class="ph">[amount]</span></td></tr>
+            <tr><td class="desc"><span class="ph">[fare line description]</span></td><td class="num"><span class="ph">[amount]</span></td></tr>
+            <tr class="total-row">
+              <td class="desc">Total Price (incl. tax) &middot; Totaalprijs</td>
+              <td class="num"><span class="ph">[total]</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- Complaints -->
+      <section class="notes-box">
+        <div class="sec-head" style="margin-bottom: 1.5mm;">
+          <span>Complaints &middot; Klachten</span>
+        </div>
+        <div class="notes-grid">
+          <ul class="notes-list">
+            <li><strong>Contact for complaints:</strong> Ecram Execs B.V., Heemraad, 2064 SJ Spaarndam, The Netherlands.</li>
+            <li><strong>Phone:</strong> +31 6 27 13 37 00 &nbsp;&middot;&nbsp; <strong>Email:</strong> enquiries@ecramexecs.com</li>
+          </ul>
+          <ul class="notes-list">
+            <li>Please quote booking reference <span class="ph">[booking reference]</span>, the P number P141324 and the licence plate when contacting us.</li>
+          </ul>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Branded footer -->
+    <footer class="footer-wrap">
+      <div class="footer-tagline-block">
+        <div class="footer-motto">Ecram Execs &nbsp;|&nbsp; Premium Experience &nbsp;|&nbsp; Exceptional Service</div>
+        <div class="footer-locations">Locations: Spaarndam, The Netherlands &nbsp;|&nbsp; Mayfair, London, UK</div>
+      </div>
+      <div class="footer-running">
+        <span class="left">Ecram Execs B.V. &middot; KvK 42217077 &middot; P141324</span>
+        <span>ecramexecs.com</span>
+        <span>Page 1 of 1</span>
+      </div>
+    </footer>
+
+  </div>
+</body>
+</html>

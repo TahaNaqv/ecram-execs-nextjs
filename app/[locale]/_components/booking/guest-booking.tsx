@@ -206,20 +206,23 @@ export function GuestBookingView({
     heading.current?.focus({ preventScroll: true });
   }, [displayStatus]);
 
+  const approved = {
+    eyebrow: t.approvedEyebrow,
+    heading: t.approvedHeading,
+    note: `${t.approvedNote} ${invoice ? interpolate(invoice.emailed ? t.invoiceSent : t.invoiceReady, { number: invoice.number }) : payment ? "" : t.paymentFollows}`.trim(),
+  };
   const view = {
     new: { eyebrow: t.reviewEyebrow, heading: interpolate(t.reviewHeading, { name }), note: t.reviewNote },
     quoted: { eyebrow: t.reviewEyebrow, heading: interpolate(t.reviewHeading, { name }), note: t.reviewNote },
     contacted: { eyebrow: t.discussEyebrow, heading: t.discussHeading, note: t.discussNote },
-    confirmed: {
-      eyebrow: t.approvedEyebrow,
-      heading: t.approvedHeading,
-      note: `${t.approvedNote} ${invoice ? interpolate(invoice.emailed ? t.invoiceSent : t.invoiceReady, { number: invoice.number }) : payment ? "" : t.paymentFollows}`.trim(),
-    },
+    confirmed: approved,
+    // A booking whose payment has come in is an approved one: the same page, not the "being reviewed" one
+    paid: approved,
     completed: { eyebrow: t.completedEyebrow, heading: t.completedHeading, note: "" },
     cancelled: { eyebrow: t.cancelledEyebrow, heading: t.cancelledHeading, note: t.cancelledNote },
   }[displayStatus] ?? { eyebrow: t.reviewEyebrow, heading: interpolate(t.reviewHeading, { name }), note: t.reviewNote };
   const reviewing = displayStatus === "new" || displayStatus === "quoted";
-  const confirmedLook = displayStatus === "confirmed" || displayStatus === "completed";
+  const confirmedLook = displayStatus === "confirmed" || displayStatus === "paid" || displayStatus === "completed";
   const settled = payment?.state === "paid" || livePaymentStatus === "paid";
 
   const paying = Boolean(
@@ -249,6 +252,16 @@ export function GuestBookingView({
           {!paying && view.note ? <p className="m-0 max-w-[640px] text-[15px] text-ink-700">{view.note}</p> : null}
           {newsletterPendingConfirmation ? <p className="m-0 max-w-[640px] text-[15px] text-ink-700">{bookingCopy.newsletterPendingNote}</p> : null}
           {payment?.awaitingConfirmation && !settled && !confirmedLook ? <p className="m-0 max-w-[640px] text-[15px] text-ink-700">{bookingCopy.payAwaitConfirm}</p> : null}
+          {/* The ride receipt (ritbewijs), drawn on the server for this booking's private link (app/api/booking/receipt) */}
+          {confirmedLook && reference && linkKey ? (
+            <a
+              href={`/api/booking/receipt?ref=${encodeURIComponent(reference)}&k=${encodeURIComponent(linkKey)}`}
+              download
+              className="self-start text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4"
+            >
+              {t.downloadRideReceipt}
+            </a>
+          ) : null}
         </div>
         {paying && payment && (
           <div className="flex flex-col items-start gap-3">

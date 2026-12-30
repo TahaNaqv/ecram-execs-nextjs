@@ -23,7 +23,12 @@ export type RequestEventChange =
   /** Close protection added after booking (or cancelled), euros, and how it is collected (lib/payments/charges.ts) */
   | { kind: "closeProtection"; amount: string; billing: "balance" | "separate"; cancelled?: boolean }
   /** The close protection company put on or taken off the booking (28 Nov 2026). No name: the history is seen by all bookings staff */
-  | { kind: "cpCompany"; assigned: boolean };
+  | { kind: "cpCompany"; assigned: boolean }
+  /** The team corrected the ride receipt's plate, times or distance, or put them back to automatic (30 Dec 2026) */
+  | { kind: "receipt"; cleared?: boolean; from?: ReceiptValues; to?: ReceiptValues };
+
+/** The ride receipt's corrections as stored: plate, wall-clock start and end ("2026-12-27 10:21:00"), km to one decimal. Null: automatic. */
+export type ReceiptValues = { plate: string | null; startAt: string | null; endAt: string | null; km: string | null };
 
 export type RequestEventParams = {
   /** For `event: "changes"` — several fields can change in one save. */
@@ -121,6 +126,8 @@ export type EventLabels = {
   cpCancelled: string;
   cpCompanyAssigned: string;
   cpCompanyRemoved: string;
+  receiptCorrected: string;
+  receiptCleared: string;
   /** Interpolates {reference}: a partner accepted a quote for a car that another confirmed booking already holds */
   carClash: string;
   /** Interpolates {number}: the Moneybird invoice was sent */
@@ -242,6 +249,13 @@ export function renderEvent(
         return fill(template, { amount: formatAmount(change.amount) });
       }
       if (change.kind === "cpCompany") return change.assigned ? labels.cpCompanyAssigned : labels.cpCompanyRemoved;
+      if (change.kind === "receipt") {
+        if (change.cleared) return labels.receiptCleared;
+        // What was set, as the receipt prints it; older events kept no values
+        const moment = (value: string | null) => (value ? value.slice(0, 16).replace("T", " ") : null);
+        const set = change.to ? [change.to.plate, moment(change.to.startAt), moment(change.to.endAt), change.to.km ? `${change.to.km.replace(".", ",")} km` : null].filter(Boolean) : [];
+        return set.length > 0 ? `${labels.receiptCorrected}: ${set.join(" · ")}` : labels.receiptCorrected;
+      }
       return labels.notesUpdated;
     });
     return parts.join(" · ");
