@@ -5,21 +5,66 @@ import { parseInstant } from "@/lib/drivers/time";
 import { carKey } from "@/lib/fleet/held";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
+import { mollieConfig } from "@/lib/mollie/config";
 import { getCorporateContact } from "./access";
 import { partnerOwns } from "./bookings";
 import { corporatePaymentTerms, corporatePortalAccount, getCorporatePortalUser } from "./portal-session";
 
 const q = schema.quoteRequests;
+const pay = schema.payments;
+const mb = schema.moneybirdInvoices;
 
-export const PORTAL_TABS = ["new", "confirmed", "upcoming", "past"] as const;
+export const PORTAL_TABS = ["new", "confirmed", "paid", "upcoming", "past"] as const;
 export type CorporatePortalTab = (typeof PORTAL_TABS)[number];
 export const isCorporatePortalTab = (value: unknown): value is CorporatePortalTab => PORTAL_TABS.includes(value as CorporatePortalTab);
 
 const amsterdamNow = sql`(now() at time zone 'Europe/Amsterdam')`;
 
+/** Booking total in cents: the team's quoted amount, otherwise the rate-card total (already cents). */
+function bookingCentsSql() {
+  return sql`case
+    when ${q.quotedAmount} is not null then round(${q.quotedAmount} * 100)::bigint
+    else round(coalesce(nullif(${q.priceEstimate}->>'total', '')::numeric, 0))::bigint
+  end`;
+}
+
+/** Received cents: the larger of the live Moneybird settlement and Mollie/manual paid net. */
+function receivedCentsSql() {
+  const mode = mollieConfig()?.mode ?? "live";
+  return sql`greatest(
+    coalesce((
+      select greatest(coalesce(${mb.totalCents}, 0) - coalesce(${mb.unpaidCents}, coalesce(${mb.totalCents}, 0)), 0)
+      from ${mb}
+      where ${mb.requestId} = ${q.id} and ${mb.kind} = 'invoice' and ${mb.creditedAt} is null
+      order by ${mb.createdAt} desc
+      limit 1
+    ), 0),
+    coalesce((
+      select sum(${pay.amountCents} - ${pay.refundedCents} - ${pay.chargedBackCents})
+      from ${pay}
+      where ${pay.requestId} = ${q.id} and ${pay.status} = 'paid' and ${pay.mode} = ${mode}
+    ), 0)
+  )`;
+}
+
+/** Paid in full, excluding cancelled rides: status Paid, payment status PAID, or nothing left to pay on a confirmed or completed ride. */
+const paidInFull = sql`(
+  ${q.status} <> 'cancelled'
+  and (
+    ${q.status} = 'paid'
+    or upper(coalesce(${q.paymentStatus}, '')) = 'PAID'
+    or (
+      ${q.status} in ('confirmed', 'completed')
+      and ${bookingCentsSql()} > 0
+      and ${receivedCentsSql()} >= ${bookingCentsSql()}
+    )
+  )
+)`;
+
 const tabFilter: Record<CorporatePortalTab, SQL> = {
   new: inArray(q.status, ["new", "contacted", "quoted"]),
-  confirmed: inArray(q.status, ["confirmed", "paid"]),
+  confirmed: and(eq(q.status, "confirmed"), sql`not (${paidInFull})`)!,
+  paid: paidInFull,
   upcoming: and(inArray(q.status, ["confirmed", "paid"]), sql`${q.pickupAt} >= ${amsterdamNow}`)!,
   past: or(inArray(q.status, ["completed", "cancelled"]), and(inArray(q.status, ["confirmed", "paid"]), sql`${q.pickupAt} < ${amsterdamNow}`))!,
 };
@@ -46,6 +91,7 @@ const bookingColumns = {
   invoiceTermsDays: q.invoiceTermsDays,
   name: q.name,
   createdAt: q.createdAt,
+  paidInFull: sql<boolean>`${paidInFull}`.mapWith((value) => value === true || value === "t"),
 };
 
 export type CorporatePortalBooking = {
@@ -68,6 +114,7 @@ export type CorporatePortalBooking = {
   total: string | null;
   invoiceTermsDays: number | null;
   name: string;
+  paidInFull: boolean;
   chauffeur: { name: string; phone: string | null; vehicle: string; plate: string | null } | null;
 };
 
@@ -137,11 +184,13 @@ function present(row: {
   priceEstimate: { total?: unknown } | null;
   invoiceTermsDays: number | null;
   name: string;
+  paidInFull: boolean;
 }, links: Awaited<ReturnType<typeof chauffeursFor>>): CorporatePortalBooking {
+  const paid = row.paidInFull && (row.status === "confirmed" || row.status === "paid");
   return {
     id: row.id,
     reference: row.reference,
-    status: row.status,
+    status: paid ? "paid" : row.status,
     service: row.service,
     collection: row.collection,
     destination: row.destination,
@@ -158,6 +207,7 @@ function present(row: {
     total: bookingTotalEuros(row),
     invoiceTermsDays: row.invoiceTermsDays,
     name: row.name,
+    paidInFull: row.paidInFull,
     chauffeur: chauffeurOf(row, links),
   };
 }
@@ -180,12 +230,13 @@ export async function corporatePortalTabCounts() {
     .select({
       new: sql<number>`count(*) filter (where ${tabFilter.new})`.mapWith(Number),
       confirmed: sql<number>`count(*) filter (where ${tabFilter.confirmed})`.mapWith(Number),
+      paid: sql<number>`count(*) filter (where ${tabFilter.paid})`.mapWith(Number),
       upcoming: sql<number>`count(*) filter (where ${tabFilter.upcoming})`.mapWith(Number),
       past: sql<number>`count(*) filter (where ${tabFilter.past})`.mapWith(Number),
     })
     .from(q)
     .where(owns(accountId));
-  return row ?? { new: 0, confirmed: 0, upcoming: 0, past: 0 };
+  return row ?? { new: 0, confirmed: 0, paid: 0, upcoming: 0, past: 0 };
 }
 
 export async function getCorporatePortalBooking(reference: string) {

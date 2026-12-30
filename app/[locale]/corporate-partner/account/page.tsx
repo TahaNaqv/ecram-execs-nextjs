@@ -14,7 +14,7 @@ import { PortalPage } from "../../_components/portal-shell";
 import { PortalStatus } from "../../_components/portal-status";
 
 /**
- * The partner's bookings, split into new, confirmed, upcoming, and past. The list only ever holds this company's bookings.
+ * The partner's bookings, split into new, confirmed, paid, upcoming, and past. The list only ever holds this company's bookings.
  */
 async function Bookings({ searchParams }: Pick<PageProps<"/[locale]/corporate-partner/account">, "searchParams">) {
   const { tab: rawTab } = await searchParams;
@@ -26,8 +26,8 @@ async function Bookings({ searchParams }: Pick<PageProps<"/[locale]/corporate-pa
   const rows = await listCorporatePortalBookings(tab);
   const base = localizedPath("/corporate-partner/account", locale);
   const detail = (reference: string) => `${localizedPath("/corporate-partner/account/booking", locale)}?ref=${reference}`;
-  const tabLabel: Record<CorporatePortalTab, string> = { new: p.tabNew, confirmed: p.tabConfirmed, upcoming: p.tabUpcoming, past: p.tabPast };
-  const empty: Record<CorporatePortalTab, string> = { new: p.emptyNew, confirmed: p.emptyConfirmed, upcoming: p.emptyUpcoming, past: p.emptyPast };
+  const tabLabel: Record<CorporatePortalTab, string> = { new: p.tabNew, confirmed: p.tabConfirmed, paid: p.tabPaid, upcoming: p.tabUpcoming, past: p.tabPast };
+  const empty: Record<CorporatePortalTab, string> = { new: p.emptyNew, confirmed: p.emptyConfirmed, paid: p.emptyPaid, upcoming: p.emptyUpcoming, past: p.emptyPast };
 
   return (
     <div className="flex flex-col gap-6">
