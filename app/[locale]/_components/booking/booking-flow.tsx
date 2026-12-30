@@ -4937,7 +4937,7 @@ export function DownloadableReceiptCard({
                 </p>
               )}
 
-              <p className="m-0 mt-3 text-center text-[11px] text-zinc-400">Ecram Execs · Amsterdam, Netherlands</p>
+              <p className="m-0 mt-3 text-center text-[11px] text-zinc-400">Ecram Execs B.V. · Heemraad, 2064 SJ Spaarndam</p>
             </div>
 
             {downloadHref ? (

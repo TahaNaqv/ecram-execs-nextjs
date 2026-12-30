@@ -7,7 +7,8 @@ import { can } from "@/lib/admin/access";
 import { requireAdmin } from "@/lib/auth/session";
 import { db, schema } from "@/lib/db";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
-import { wallMinutes } from "@/lib/receipt/rules";
+import { automaticRideTimes } from "@/lib/receipt/booking";
+import { rideTimes, wallMinutes } from "@/lib/receipt/rules";
 
 export type ReceiptDetailsState = { ok?: boolean; cleared?: boolean; error?: string };
 
@@ -59,16 +60,30 @@ export async function saveReceiptDetails(_prev: ReceiptDetailsState, formData: F
   const q = schema.quoteRequests;
   const result = await db.transaction(async (tx) => {
     const [before] = await tx
-      .select({ pickupAt: q.pickupAt, plate: q.receiptPlate, startAt: q.receiptStartAt, endAt: q.receiptEndAt, km: q.receiptDistanceKm })
+      .select({
+        service: q.service,
+        pickupAt: q.pickupAt,
+        returnAt: q.returnAt,
+        durationHours: q.durationHours,
+        blockMinutes: q.blockMinutes,
+        priceEstimate: q.priceEstimate,
+        destinationWaits: q.destinationWaits,
+        plate: q.receiptPlate,
+        startAt: q.receiptStartAt,
+        endAt: q.receiptEndAt,
+        km: q.receiptDistanceKm,
+      })
       .from(q)
       .where(eq(q.id, id))
       .for("update")
       .limit(1);
     if (!before) return { error: t.notFound } as const;
-    // The ride cannot end before it starts: the corrected start, else the booking's pick-up
-    const start = wallMinutes(next.receiptStartAt) ?? wallMinutes(before.pickupAt);
-    const end = wallMinutes(next.receiptEndAt);
-    if (start !== null && end !== null && end <= start) return { error: t.endBeforeStart } as const;
+    // The ride cannot end before it starts, as the receipt will print them: each one the correction, else the automatic
+    // value (so a start moved past the planned end of a return journey, or an end before the pick-up, is refused too)
+    const times = rideTimes(automaticRideTimes(before), { startAt: next.receiptStartAt, endAt: next.receiptEndAt });
+    const start = wallMinutes(times.start);
+    const end = wallMinutes(times.end);
+    if (!clear && start !== null && end !== null && end <= start) return { error: t.endBeforeStart } as const;
     const same =
       (before.plate ?? null) === next.receiptPlate &&
       wallMinutes(before.startAt) === wallMinutes(next.receiptStartAt) &&
@@ -81,7 +96,16 @@ export async function saveReceiptDetails(_prev: ReceiptDetailsState, formData: F
       requestId: id,
       adminId: admin.id,
       event: "changes",
-      params: { changes: [{ kind: "receipt", ...(cleared ? { cleared: true } : {}) }] },
+      params: {
+        changes: [
+          {
+            kind: "receipt",
+            ...(cleared ? { cleared: true } : {}),
+            from: { plate: before.plate, startAt: before.startAt, endAt: before.endAt, km: before.km === null ? null : Number(before.km).toFixed(1) },
+            to: { plate: next.receiptPlate, startAt: next.receiptStartAt, endAt: next.receiptEndAt, km: next.receiptDistanceKm },
+          },
+        ],
+      },
     });
     return { ok: true } as const;
   });

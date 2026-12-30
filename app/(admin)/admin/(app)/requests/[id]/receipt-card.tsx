@@ -1,7 +1,7 @@
 import type { QuoteRequest } from "@/lib/db/schema";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { automaticRideValues } from "@/lib/receipt/booking";
-import { BLANK, receiptDate, receiptKm, receiptTime, wallMinutes, wallText } from "@/lib/receipt/rules";
+import { BLANK, receiptDate, receiptKm, receiptTime, rideTimes, wallMinutes, wallText } from "@/lib/receipt/rules";
 import { btn, Card, CardHeader } from "../../../_components/ui";
 import { ReceiptDetailsForm } from "./receipt-form";
 
@@ -44,7 +44,8 @@ export async function RideReceiptCard({ r }: { r: QuoteRequest }) {
           shown={{
             plate: auto.plate ?? BLANK,
             startAt: moment(auto.pickupAt),
-            endAt: moment(auto.endAt),
+            // With a corrected start and no corrected end, the end moves with the start
+            endAt: moment(rideTimes(auto, { startAt: r.receiptStartAt, endAt: null }).end),
             km: auto.km === null ? BLANK : receiptKm(auto.km).replace(" km", ""),
           }}
         />

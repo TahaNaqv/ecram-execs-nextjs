@@ -11,7 +11,7 @@ import {
   type ReceiptCopy,
   type ReceiptPayment,
 } from "@/lib/admin/financial-receipt";
-import { receiptCopy as fareCopy, rideReceiptResponse } from "@/lib/receipt/booking";
+import { receiptCopy as fareCopy, receiptDictionary, rideReceiptResponse } from "@/lib/receipt/booking";
 import { receiptCents } from "@/lib/receipt/rules";
 import { formatEuro } from "@/lib/admin/format";
 import type { Locale } from "@/lib/i18n/config";
@@ -266,13 +266,12 @@ export async function GET(request: NextRequest) {
     if (wantPdf) {
       // The ride receipt (ritbewijs). For a payment that is not the whole fare (the booking fee alone, a payment since
       // refunded) its lines and total are that payment's, as on the page above, and the total row says so.
-      if (!paymentInfo) return rideReceiptResponse(booking, { inline: true });
-      const paid = paymentReceiptBreakdown(receiptInput, paymentInfo, receiptCopy);
+      // Only a payment that went through has an amount paid: an open, failed or expired one gets the booking's own receipt.
+      // The receipt is in English whatever language the booking was made in, so its lines are too.
+      if (!paymentInfo || paymentInfo.status !== "paid") return rideReceiptResponse(booking, { inline: true });
+      const paid = paymentReceiptBreakdown(receiptInput, paymentInfo, fareCopy(await receiptDictionary()));
       const whole = paid.isFullPayment && !(paymentInfo.refundedCents || paymentInfo.chargedBackCents);
-      return rideReceiptResponse(booking, {
-        inline: true,
-        fare: { lines: paid.lines, total: receiptCents(paid.totalCents), totalLabel: whole ? undefined : "Amount Paid (incl. tax) · Betaald bedrag" },
-      });
+      return rideReceiptResponse(booking, { inline: true, fare: { lines: paid.lines, total: receiptCents(paid.totalCents), paid: !whole } });
     }
 
     const breakdown = paymentInfo

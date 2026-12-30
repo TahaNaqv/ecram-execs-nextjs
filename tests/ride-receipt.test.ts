@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PDFDocument } from "pdf-lib";
 import { rideReceiptAssets } from "../lib/receipt/assets.ts";
-import { renderRideReceipt, type RideReceiptData } from "../lib/receipt/layout.ts";
+import { plain, renderRideReceipt, type RideReceiptData } from "../lib/receipt/layout.ts";
 import {
   automaticPlate,
   BLANK,
@@ -12,12 +12,14 @@ import {
   receiptCents,
   receiptDate,
   receiptFilename,
+  receiptIssued,
   receiptKm,
   receiptMoney,
   receiptParty,
   receiptStatus,
   receiptTime,
   rideFigures,
+  rideTimes,
   type TripFacts,
 } from "../lib/receipt/rules.ts";
 
@@ -193,7 +195,7 @@ const sample = (lines: number, long = false): RideReceiptData => ({
 
 test("the receipt is drawn as one A4 page, also with a long fare list, long addresses and characters the fonts lack", async () => {
   const assets = await rideReceiptAssets();
-  for (const data of [sample(6), sample(40, true), { ...sample(0), plate: "", end: "", distance: "" }]) {
+  for (const data of [sample(6), sample(40, true), { ...sample(0), plate: "", end: "", distance: "" }, { ...sample(6), plate: "AB-111-C, AB-222-C, RR-001-X, X-123-YZ, ZZ-999-Z", end: "29-12-2026 17:25", paidTotal: true }]) {
     const bytes = await renderRideReceipt(data, assets);
     assert.equal(Buffer.from(bytes.subarray(0, 5)).toString("latin1"), "%PDF-");
     const pdf = await PDFDocument.load(bytes);
@@ -202,4 +204,56 @@ test("the receipt is drawn as one A4 page, also with a long fare list, long addr
     assert.ok(Math.abs(width - 595.28) < 0.1 && Math.abs(height - 841.89) < 0.1);
     assert.equal(pdf.getTitle(), "Ride Receipt / Ritbewijs EE-QNV7HN");
   }
+});
+
+test("a return booking: the distance is both journeys', the end is the return journey's planned end, printed with its day", () => {
+  const back = trip({ blockMinutes: 85, distanceMeters: 57_312, driveSeconds: 3_120, returnAt: "2026-12-29 16:00:00", legs: 2 });
+  assert.equal(plannedKm(back), 114.6);
+  assert.equal(plannedEnd(back), "2026-12-29T17:25");
+  // Without the price's legs, a return pick-up alone says there are two journeys
+  assert.equal(plannedKm(trip({ distanceMeters: 57_312, returnAt: "2026-12-29 16:00:00" })), 114.6);
+  assert.equal(plannedKm(trip({ distanceMeters: 57_312, legs: 1 })), 57.3);
+  const figures = rideFigures({ pickupAt: back.pickupAt, endAt: plannedEnd(back), returning: true, km: plannedKm(back), plate: null }, { plate: null, startAt: null, endAt: null, km: null });
+  assert.equal(figures.date, "27-12-2026");
+  assert.equal(figures.start, "10:21");
+  assert.equal(figures.end, "29-12-2026 17:25");
+  assert.equal(figures.distance, "114,6 km");
+});
+
+test("a corrected start with no corrected end moves the end with it; a return journey's end stays", () => {
+  const auto = { pickupAt: "2026-12-27 10:21:00", endAt: "2026-12-27T11:46" };
+  assert.deepEqual(rideTimes(auto, { startAt: "2026-12-27 10:40:00", endAt: null }), { start: "2026-12-27 10:40:00", end: "2026-12-27T12:05" });
+  assert.deepEqual(rideTimes(auto, { startAt: "2026-12-27 10:40:00", endAt: "2026-12-27 11:30:00" }), { start: "2026-12-27 10:40:00", end: "2026-12-27 11:30:00" });
+  assert.deepEqual(rideTimes(auto, { startAt: null, endAt: null }), { start: auto.pickupAt, end: auto.endAt });
+  assert.deepEqual(rideTimes({ ...auto, endAt: null }, { startAt: "2026-12-27 10:40:00", endAt: null }), { start: "2026-12-27 10:40:00", end: null });
+  const returning = { pickupAt: "2026-12-27 10:21:00", endAt: "2026-12-29T17:25", returning: true };
+  assert.equal(rideTimes(returning, { startAt: "2026-12-27 10:40:00", endAt: null }).end, "2026-12-29T17:25");
+});
+
+test("plate: a driver's link is not used when another booking of the model overlaps; cars out of service do not count", () => {
+  const fleet = [
+    { id: "a", modelKey: "audi", plate: "A-001-AA" },
+    { id: "b", modelKey: "audi", plate: "B-002-BB", inService: false },
+    { id: "c", modelKey: "escalade", plate: "C-003-CC" },
+  ];
+  const base = { bookedModels: ["escalade"], carCount: 1, units: [...fleet, { id: "d", modelKey: "escalade", plate: "D-004-DD" }], assignedAtPickup: [{ vehicleId: "c" }] };
+  assert.equal(automaticPlate(base), "C-003-CC");
+  assert.equal(automaticPlate({ ...base, contested: true }), null);
+  // The only car of the model in service: the overlap does not matter, there is no other car it could be
+  assert.equal(automaticPlate({ bookedModels: ["audi"], carCount: 1, units: fleet, assignedAtPickup: [], contested: true }), "A-001-AA");
+  assert.equal(automaticPlate({ bookedModels: ["audi"], carCount: 1, units: fleet.map((unit) => ({ ...unit, inService: true })), assignedAtPickup: [] }), null);
+});
+
+test("customers get a receipt once the booking is confirmed, paid or completed", () => {
+  for (const status of ["confirmed", "paid", "completed"]) assert.equal(receiptIssued(status), true);
+  for (const status of ["new", "contacted", "quoted", "cancelled", "", null]) assert.equal(receiptIssued(status), false);
+});
+
+test("characters the fonts lack lose their accents before they become a question mark", () => {
+  const latin1 = (ch: string) => (ch.codePointAt(0) ?? 0) < 0x100;
+  const print = (text: string) => [...text.normalize("NFC")].map((ch) => (latin1(ch) ? ch : plain(ch, latin1))).join("");
+  assert.equal(print("Ștefan Łukasz Nguyễn Çelik"), "Stefan Lukasz Nguyen Çelik");
+  assert.equal(print("Dvořák ﬁnd Ｅ"), "Dvorák find E");
+  assert.equal(print("Zoe\u0308"), "Zoë");
+  assert.equal(print("Ло 李"), "?? ?");
 });

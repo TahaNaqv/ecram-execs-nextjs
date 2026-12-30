@@ -67,6 +67,11 @@ const STATUS: Record<string, string> = {
   cancelled: "CANCELLED",
 };
 
+/** Whether a booking has a ride receipt for its customer: once the team has accepted it (confirmed, paid or completed). */
+export function receiptIssued(status: string | null | undefined): boolean {
+  return status === "confirmed" || status === "paid" || status === "completed";
+}
+
 /** The booking's status in plain English capitals, for the line under the title. */
 export function receiptStatus(status: string | null | undefined): string {
   const key = (status ?? "").trim().toLowerCase();
@@ -105,6 +110,10 @@ export type TripFacts = {
   driveSeconds: number | null;
   /** Minutes the chauffeur waits at the stops on the way */
   waitMinutes?: number | null;
+  /** Wall-clock pick-up of the return journey, when the booking has one */
+  returnAt?: string | null;
+  /** How many journeys the price covers: 2 when it has a return leg. The route kept on the price is ONE way. */
+  legs?: number | null;
 };
 
 const positive = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
@@ -123,9 +132,13 @@ export function plannedTripMinutes(trip: TripFacts): number | null {
   return null;
 }
 
-/** The planned end of the trip as wall-clock text: the pick-up plus the planned trip length. Null when either is unknown. */
+/**
+ * The planned end of the ride as wall-clock text: the pick-up plus the planned trip length. A booking with a return journey
+ * ends when the return journey does (its pick-up plus the same length: the return runs the route back). Null when unknown.
+ */
 export function plannedEnd(trip: TripFacts): string | null {
-  const start = wallMinutes(trip.pickupAt);
+  const back = wallMinutes(trip.returnAt);
+  const start = back ?? wallMinutes(trip.pickupAt);
   const length = plannedTripMinutes(trip);
   return start === null || length === null ? null : wallText(start + length);
 }
@@ -136,10 +149,13 @@ export function plannedEnd(trip: TripFacts): string | null {
  */
 export function plannedKm(trip: TripFacts): number | null {
   if (trip.service === "hourly" || !positive(trip.distanceMeters)) return null;
-  return Math.round(trip.distanceMeters / 100) / 10;
+  // The price keeps the route one way and charges every journey: the receipt's distance is all of them together
+  const legs = positive(trip.legs) ? Math.floor(trip.legs) : wallMinutes(trip.returnAt) !== null ? 2 : 1;
+  return Math.round((trip.distanceMeters * Math.max(1, legs)) / 100) / 10;
 }
 
-export type FleetUnit = { id: string; modelKey: string; plate: string | null };
+/** `inService` false: a car that is not in the fleet's working stock (set unavailable, or not delivered yet). */
+export type FleetUnit = { id: string; modelKey: string; plate: string | null; inService?: boolean };
 export type AssignedUnit = { vehicleId: string };
 
 const cleanPlate = (plate: string | null | undefined) => (plate ?? "").trim().toUpperCase();
@@ -147,21 +163,29 @@ const cleanPlate = (plate: string | null | undefined) => (plate ?? "").trim().to
 /**
  * The licence plate of the car that does the job, or null when it cannot be told:
  * 1. the cars a driver is linked to at the pick-up (driver_assignments covering that moment) whose model is one the booking
- *    holds: their plates, when there are no more of them than the booking has cars;
- * 2. else, for a booking of one car: the plate of the booked model's only car with a plate on record;
+ *    holds: their plates, when there are no more of them than the booking has cars. A driver's link to a car names no
+ *    booking, so this rule is skipped (`contested`) when another confirmed booking holding one of the same models overlaps
+ *    this one: the linked car may be doing that job;
+ * 2. else, for a booking of one car: the plate of the booked model's only car in service with a plate on record;
  * 3. else nothing (several cars of the model, no plate on record, or no particular car chosen).
  *
  * `bookedModels` are the fleet model keys the booking holds, `carCount` how many cars it is for; `units` is the register
  * with each car's model key already worked out (fleetModelKey).
  */
-export function automaticPlate(input: { bookedModels: string[]; carCount: number; units: FleetUnit[]; assignedAtPickup: AssignedUnit[] }): string | null {
+export function automaticPlate(input: {
+  bookedModels: string[];
+  carCount: number;
+  units: FleetUnit[];
+  assignedAtPickup: AssignedUnit[];
+  contested?: boolean;
+}): string | null {
   const models = new Set(input.bookedModels.filter(Boolean));
   if (models.size === 0) return null;
   const cars = Math.max(1, Math.floor(input.carCount) || 1);
   const byId = new Map(input.units.map((unit) => [unit.id, unit]));
 
   const assigned = new Set<string>();
-  for (const link of input.assignedAtPickup) {
+  for (const link of input.contested ? [] : input.assignedAtPickup) {
     const unit = byId.get(link.vehicleId);
     const plate = cleanPlate(unit?.plate);
     if (unit && plate && models.has(unit.modelKey)) assigned.add(plate);
@@ -169,7 +193,7 @@ export function automaticPlate(input: { bookedModels: string[]; carCount: number
   if (assigned.size > 0 && assigned.size <= cars) return [...assigned].sort().join(", ");
 
   if (cars === 1 && models.size === 1) {
-    const plates = new Set(input.units.filter((unit) => models.has(unit.modelKey)).map((unit) => cleanPlate(unit.plate)).filter(Boolean));
+    const plates = new Set(input.units.filter((unit) => unit.inService !== false && models.has(unit.modelKey)).map((unit) => cleanPlate(unit.plate)).filter(Boolean));
     if (plates.size === 1) return [...plates][0];
   }
   return null;
@@ -186,17 +210,35 @@ export type ReceiptCorrections = {
 
 export type RideFigures = { date: string; start: string; end: string; distance: string; plate: string };
 
+export type AutomaticTimes = { pickupAt: string | null; endAt: string | null; returning?: boolean };
+
+/**
+ * The ride's start and end as wall-clock text: the team's corrections over the automatic ones. A corrected start with no
+ * corrected end moves the end with it (the corrected start plus the planned length); the end of a return journey is not
+ * moved, as it hangs on the return's own pick-up.
+ */
+export function rideTimes(auto: AutomaticTimes, fixed: Pick<ReceiptCorrections, "startAt" | "endAt">): { start: string | null; end: string | null } {
+  const fixedStart = wallMinutes(fixed.startAt);
+  const start = fixedStart !== null ? fixed.startAt : auto.pickupAt;
+  if (wallMinutes(fixed.endAt) !== null) return { start, end: fixed.endAt };
+  const planStart = wallMinutes(auto.pickupAt);
+  const planEnd = wallMinutes(auto.endAt);
+  if (fixedStart !== null && !auto.returning && planStart !== null && planEnd !== null) return { start, end: wallText(fixedStart + (planEnd - planStart)) };
+  return { start, end: auto.endAt };
+}
+
 /** What the receipt prints for the date, the times, the distance and the plate: the team's correction when set, else automatic. */
-export function rideFigures(auto: { pickupAt: string | null; endAt: string | null; km: number | null; plate: string | null }, fixed: ReceiptCorrections): RideFigures {
-  const start = wallMinutes(fixed.startAt) !== null ? fixed.startAt : auto.pickupAt;
-  const end = wallMinutes(fixed.endAt) !== null ? fixed.endAt : auto.endAt;
+export function rideFigures(auto: AutomaticTimes & { km: number | null; plate: string | null }, fixed: ReceiptCorrections): RideFigures {
+  const { start, end } = rideTimes(auto, fixed);
+  // An end on another day than the start (a return journey, a ride past midnight) is printed with its day
+  const otherDay = wallMinutes(start) !== null && wallMinutes(end) !== null && receiptDate(start) !== receiptDate(end);
   const typedKm = fixed.km === null || fixed.km === "" ? null : Number(fixed.km);
   const km = typedKm !== null && Number.isFinite(typedKm) && typedKm >= 0 ? typedKm : auto.km;
   const plate = cleanPlate(fixed.plate) || cleanPlate(auto.plate);
   return {
     date: receiptDate(start),
     start: receiptTime(start),
-    end: receiptTime(end),
+    end: otherDay ? `${receiptDate(end)} ${receiptTime(end)}` : receiptTime(end),
     distance: receiptKm(km),
     plate: plate || BLANK,
   };

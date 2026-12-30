@@ -19,6 +19,7 @@ import { extraName } from "@/lib/pricing/extras";
 import { bookingTotalEuros, formatCents, priceNet } from "@/lib/pricing/rates";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { extrasLine } from "@/lib/pricing/extras";
+import { receiptIssued } from "@/lib/receipt/rules";
 import { DownloadableReceiptCard, RouteMap, type RideReceipt } from "../../../_components/booking/booking-flow";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
 import { outlineButton, submitClass } from "../../../_components/corporate-styles";
@@ -168,7 +169,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
           name={booking.name}
           receipt={savedReceipt}
           price={receiptPrice}
-          downloadHref={`/api/portal/booking/receipt?ref=${encodeURIComponent(booking.reference)}`}
+          downloadHref={receiptIssued(booking.status) ? `/api/portal/booking/receipt?ref=${encodeURIComponent(booking.reference)}` : null}
         />
       </div>
 

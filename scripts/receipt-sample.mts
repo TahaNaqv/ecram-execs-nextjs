@@ -1,7 +1,8 @@
 /**
  * Draws a sample ride receipt from fixture data, to look at the layout without a booking or a database:
- *   node --experimental-strip-types scripts/receipt-sample.mts [out.pdf] [many]
- * "many" adds a long fare list and long addresses, to see the page tighten and wrap.
+ *   node --experimental-strip-types scripts/receipt-sample.mts [out.pdf] [many|blank]
+ * "many" adds a long fare list and long addresses, to see the page tighten and wrap; "blank" is a booking with nothing
+ * automatic to print (no end, distance or plate), long names in other scripts and one payment's amount.
  */
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -41,6 +42,29 @@ const data: RideReceiptData = {
   total: receiptMoney("€ 2.026,91"),
 };
 
-const bytes = await renderRideReceipt(data, await rideReceiptAssets());
+const blank: RideReceiptData = {
+  reference: "EE-AB12CD",
+  status: receiptStatus("confirmed"),
+  ...rideFigures({ pickupAt: "2027-07-03 18:00:00", endAt: null, km: null, plate: null }, { plate: null, startAt: null, endAt: null, km: null }),
+  client: {
+    name: "Société Générale Événements & Zoë Çelik-Ångström, Ștefan Łukasz Nguyễn",
+    email: "a.very.long.mailbox.name.for.the.events.department@subsidiary.example-corporation.com",
+    phone: "+33 1 23 45 67 89",
+    passengers: receiptParty(7, 4, 3),
+  },
+  pickup: "Hotel De L'Europe, Nieuwe Doelenstraat 2-14, 1012 CP Amsterdam",
+  destination: "As directed (4 hours)",
+  returnPickup: "04-07-2027 09:30",
+  vehicle: "2 x Hongqi E-HS9, Audi E-Tron GT",
+  lines: [
+    { label: "Service fee", value: "EUR 12,50" },
+    { label: "BTW / VAT 21% (service fee)", value: "EUR 2,63" },
+    { label: "Refunded", value: "-EUR 5,00" },
+  ],
+  total: "EUR 10,13",
+  paidTotal: true,
+};
+
+const bytes = await renderRideReceipt(process.argv[3] === "blank" ? blank : data, await rideReceiptAssets());
 await writeFile(out, bytes);
 console.log(`${out} (${bytes.byteLength} bytes)`);

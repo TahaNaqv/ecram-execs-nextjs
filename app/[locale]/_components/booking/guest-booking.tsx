@@ -206,20 +206,23 @@ export function GuestBookingView({
     heading.current?.focus({ preventScroll: true });
   }, [displayStatus]);
 
+  const approved = {
+    eyebrow: t.approvedEyebrow,
+    heading: t.approvedHeading,
+    note: `${t.approvedNote} ${invoice ? interpolate(invoice.emailed ? t.invoiceSent : t.invoiceReady, { number: invoice.number }) : payment ? "" : t.paymentFollows}`.trim(),
+  };
   const view = {
     new: { eyebrow: t.reviewEyebrow, heading: interpolate(t.reviewHeading, { name }), note: t.reviewNote },
     quoted: { eyebrow: t.reviewEyebrow, heading: interpolate(t.reviewHeading, { name }), note: t.reviewNote },
     contacted: { eyebrow: t.discussEyebrow, heading: t.discussHeading, note: t.discussNote },
-    confirmed: {
-      eyebrow: t.approvedEyebrow,
-      heading: t.approvedHeading,
-      note: `${t.approvedNote} ${invoice ? interpolate(invoice.emailed ? t.invoiceSent : t.invoiceReady, { number: invoice.number }) : payment ? "" : t.paymentFollows}`.trim(),
-    },
+    confirmed: approved,
+    // A booking whose payment has come in is an approved one: the same page, not the "being reviewed" one
+    paid: approved,
     completed: { eyebrow: t.completedEyebrow, heading: t.completedHeading, note: "" },
     cancelled: { eyebrow: t.cancelledEyebrow, heading: t.cancelledHeading, note: t.cancelledNote },
   }[displayStatus] ?? { eyebrow: t.reviewEyebrow, heading: interpolate(t.reviewHeading, { name }), note: t.reviewNote };
   const reviewing = displayStatus === "new" || displayStatus === "quoted";
-  const confirmedLook = displayStatus === "confirmed" || displayStatus === "completed";
+  const confirmedLook = displayStatus === "confirmed" || displayStatus === "paid" || displayStatus === "completed";
   const settled = payment?.state === "paid" || livePaymentStatus === "paid";
 
   const paying = Boolean(

@@ -30,8 +30,8 @@ export type RideReceiptData = {
   /** The fare lines above the total, already formatted */
   lines: { label: string; value: string }[];
   total: string;
-  /** Replaces "Total Price (incl. tax) · Totaalprijs", e.g. on a receipt for one payment */
-  totalLabel?: string;
+  /** The total is one payment's amount, not the fare: the row reads "Amount Paid" in place of "Total Price" */
+  paidTotal?: boolean;
 };
 
 export type RideReceiptAssets = {
@@ -114,9 +114,30 @@ function clean(face: Face, value: string | null | undefined): string {
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\s\u00a0\u202f\u2009]+/g, " ")
     .trim();
+  const has = (ch: string) => face.has.has(ch.codePointAt(0) ?? 0);
   let out = "";
-  for (const ch of text) out += face.has.has(ch.codePointAt(0) ?? 0) ? ch : "?";
+  for (const ch of text) out += has(ch) ? ch : plain(ch, has);
   return out;
+}
+
+/** Letters with no decomposition that still have a plain Latin reading */
+const PLAIN: Record<string, string> = {
+  ß: "ss", ẞ: "SS", ø: "o", Ø: "O", ł: "l", Ł: "L", đ: "d", Đ: "D", ð: "d", Ð: "D", þ: "th", Þ: "Th", æ: "ae", Æ: "AE", œ: "oe", Œ: "OE",
+  ı: "i", ħ: "h", Ħ: "H", ŋ: "n", Ŋ: "N", "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2015": "-", "\u2022": "·", "\u2026": "...",
+};
+
+/**
+ * A character the font lacks, as near as the font can print it: its base letter without the accents (NFKD: "ș" → "s",
+ * "ế" → "e", "ﬁ" → "fi", full-width "Ａ" → "A"), else a plain Latin reading; "?" only for scripts with neither (Arabic,
+ * Chinese, emoji). A mark that follows a letter on its own (already decomposed text) is dropped.
+ */
+export function plain(ch: string, has: (ch: string) => boolean): string {
+  if (/^\p{M}$/u.test(ch) || /^[\u200b-\u200f\u2060\ufe00-\ufe0f\ufeff]$/.test(ch)) return "";
+  const base = [...ch.normalize("NFKD")].filter((part) => !/^\p{M}$/u.test(part));
+  if (base.length > 0 && base.every(has)) return base.join("");
+  const known = PLAIN[ch];
+  if (known !== undefined && [...known].every(has)) return known;
+  return "?";
 }
 
 const shown = (style: Style, value: string) => {
@@ -349,6 +370,8 @@ function compose(sheet: Sheet, f: Faces, logo: PDFImage, data: RideReceiptData, 
   y += lineOf(title) + 1.2;
   sheet.text(subtitleFit, subtitleText, SIDE, y);
 
+  const dry = new Sheet(sheet.page, true);
+
   /* ── Content ── */
   const contentTop = CONTENT_TOP;
   y = contentTop;
@@ -375,7 +398,13 @@ function compose(sheet: Sheet, f: Faces, logo: PDFImage, data: RideReceiptData, 
       { text: plate, style: metaCell },
     ];
     const headH = lineOf(th) + t(3.6);
-    const cellH = lineOf(metaCell) + t(4.2);
+    // Several plates (a booking of several cars) shrink to the cell first; a list still too long is set on more lines
+    const plateW = widths[3] - 6.0;
+    const plateText = shown(metaCell, plate);
+    const plateFit = fitted(metaCell, plateText, plateW, 6.6);
+    const plateWraps = widthOf(plateFit, plateText) > plateW;
+    const plateWrap: Style = { ...plateFit, lineHeight: 1.3 };
+    const cellH = Math.max(lineOf(metaCell), plateWraps ? dry.block(plateWrap, plateText, 0, 0, plateW) : 0) + t(4.2);
     sheet.rect(SIDE, y, INNER, headH, NAVY);
     sheet.rect(SIDE, y + headH, INNER, cellH, PAPER_ALT);
     let x = SIDE;
@@ -384,7 +413,8 @@ function compose(sheet: Sheet, f: Faces, logo: PDFImage, data: RideReceiptData, 
       sheet.text(fitted(th, head, w - 6.0), head, x + 3.0, y + t(1.8));
       const value = shown(cells[i].style, cells[i].text);
       const style = fitted(cells[i].style, value, w - 6.0);
-      sheet.text(style, value, x + 3.0, y + headH + (cellH - lineOf(style)) / 2);
+      if (i === 3 && plateWraps) sheet.block(plateWrap, plateText, x + 3.0, y + headH + t(2.1), plateW);
+      else sheet.text(style, value, x + 3.0, y + headH + (cellH - lineOf(style)) / 2);
       if (i > 0) {
         sheet.vline(x, y, headH, 0.2, CHROME_MID, 0.3);
         sheet.vline(x, y + headH, cellH, 0.25, CHROME_LIGHT);
@@ -410,7 +440,6 @@ function compose(sheet: Sheet, f: Faces, logo: PDFImage, data: RideReceiptData, 
     }
     return at - top;
   };
-  const dry = new Sheet(sheet.page, true);
 
   // Client and taxi operator
   {
@@ -547,7 +576,7 @@ function compose(sheet: Sheet, f: Faces, logo: PDFImage, data: RideReceiptData, 
     const totalH = lineOf(totalNum) + 2 * totalPad;
     const totalValue = shown(totalNum, dash(data.total));
     const totalStyle = fitted(totalNum, totalValue, INNER * 0.55);
-    const totalText = shown(totalDesc, data.totalLabel?.trim() || "Total Price (incl. tax) · Totaalprijs");
+    const totalText = shown(totalDesc, data.paidTotal ? "Amount Paid (incl. tax) · Betaald bedrag" : "Total Price (incl. tax) · Totaalprijs");
     sheet.rect(SIDE, y, INNER, totalH, NAVY);
     sheet.text(fitted(totalDesc, totalText, INNER - 5.6 - widthOf(totalStyle, totalValue) - 6), totalText, SIDE + 2.8, y + (totalH - lineOf(totalDesc)) / 2);
     sheet.text(totalStyle, totalValue, SIDE + INNER - 2.8, y + (totalH - lineOf(totalStyle)) / 2, "right");
