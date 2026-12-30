@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import type { CorporatePeriodSettlement } from "@/lib/db/schema";
 import { amountOf, mollie, MollieError, type MolliePayment } from "@/lib/mollie/client";
@@ -515,7 +515,7 @@ export async function refreshCorporatePeriodInvoice(accountId: string, period: s
   return periodRow(accountId, month);
 }
 
-/** Stamp monthly terms on corporate bookings that were left unset, unless the company is explicitly Immediate. */
+/** Stamp the company's 3-day or 7-day terms on corporate bookings left unset or saved as retail Immediate. */
 async function stampCorporateMonthlyTerms(accountId: string, requestId?: string) {
   const [contact] = await db
     .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays })
@@ -530,7 +530,7 @@ async function stampCorporateMonthlyTerms(accountId: string, requestId?: string)
     .where(
       and(
         eq(schema.quoteRequests.corporateContactId, accountId),
-        isNull(schema.quoteRequests.invoiceTermsDays),
+        or(isNull(schema.quoteRequests.invoiceTermsDays), eq(schema.quoteRequests.invoiceTermsDays, 0), sql`${schema.quoteRequests.paymentPlan} is not null`),
         ...(requestId ? [eq(schema.quoteRequests.id, requestId)] : []),
       ),
     );

@@ -32,15 +32,17 @@ export function corporateMonthlyTerms(value: unknown): CorporatePaymentTerms {
 }
 
 /**
- * Corporate rides settle on the monthly invoice unless the booking or the account is explicitly Immediate.
- * Unset booking terms follow the company, and an unset company uses the 7-day monthly default.
+ * Corporate rides settle on the monthly invoice unless the company itself is explicitly Immediate.
+ * A booking saved as Immediate by the retail lead-time rules still follows the company's 3-day or 7-day terms.
+ * Unset company terms use the 7-day monthly default.
  */
 export function corporateBookingOnMonthlyInvoice(bookingTerms: unknown, accountTerms: unknown, corporate: boolean) {
   if (!corporate) return creditTerms(bookingTerms as number | string | null | undefined);
-  const days = invoiceTerms(bookingTerms as number | string | null | undefined);
-  if (days === 0) return false;
-  if (typeof days === "number" && days > 0) return true;
-  return corporatePaymentTerms(accountTerms) !== 0;
+  if (corporatePaymentTerms(accountTerms) === 0) {
+    const days = invoiceTerms(bookingTerms as number | string | null | undefined);
+    return typeof days === "number" && days > 0;
+  }
+  return true;
 }
 
 /** True when this booking belongs on the company's monthly invoice rather than a card checkout. */

@@ -186,10 +186,21 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
         </div>
       </div>
 
-      {paid ? (
+      {creditAccount && (paid || confirmed) ? (
+        <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">
+          {p.confirmedNoticeCredit}{" "}
+          {canSeeInvoices ? (
+            <Link href={localizedPath("/corporate-partner/account/billing", locale)} className="text-ink-950 underline underline-offset-4">
+              {p.confirmedNoticeCreditLink}
+            </Link>
+          ) : (
+            p.confirmedNoticeCreditLink
+          )}
+        </p>
+      ) : paid ? (
         <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.paidNotice}</p>
       ) : confirmed ? (
-        <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{creditAccount ? p.confirmedNoticeCredit : p.confirmedNotice}</p>
+        <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.confirmedNotice}</p>
       ) : awaitingConfirmation ? (
         <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">{p.createdNotice}</p>
       ) : null}
