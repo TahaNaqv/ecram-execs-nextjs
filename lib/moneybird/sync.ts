@@ -1058,11 +1058,12 @@ export async function sweepMoneybird(limit = 40): Promise<{ retried: number; pic
   const missing = await db.execute<{ id: string }>(sql`
     select q.id
     from ${schema.quoteRequests} q
-    where q.status in ('confirmed', 'completed')
+    where q.status in ('confirmed', 'paid', 'completed')
       and (
-        not exists (select 1 from ${t} m where m.request_id = q.id and m.kind = 'invoice' and m.credited_at is null)
+        (q.status <> 'paid' and not exists (select 1 from ${t} m where m.request_id = q.id and m.kind = 'invoice' and m.credited_at is null))
         -- A company on a payment window: the booking fee's invoice is out, and the trip is now six months away or nearer,
-        -- so the rest of the fare is invoiced (the client, 30 Dec 2026). This is the job that sends that second invoice.
+        -- so the rest of the fare is invoiced (the client, 30 Dec 2026). This is the job that sends that second invoice, also once
+        -- the team has marked the booking Paid (a Paid booking with no invoice at all is left as before).
         or (
           exists (select 1 from ${t} m where m.request_id = q.id and m.kind = 'invoice' and m.credited_at is null and m.part = 'booking_fee')
           and not exists (select 1 from ${t} m where m.request_id = q.id and m.kind = 'invoice' and m.credited_at is null and m.part <> 'booking_fee')

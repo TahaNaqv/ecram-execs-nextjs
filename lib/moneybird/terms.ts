@@ -185,7 +185,7 @@ export const workflowKind = (term: PaymentWindow | null): WorkflowKind => (term 
  * The workflow for an invoice: the id the server names (MONEYBIRD_WORKFLOW_CORPORATE_3 / _CORPORATE_7 / _PUBLIC) when
  * Moneybird still has it as an active invoice workflow; else one found by its name ("… (3 days)", "… (7 days)",
  * "… Receipt"); a 7-day invoice without a 7-day workflow uses the 3-day one (its due date is set on the invoice itself);
- * else the default invoice workflow. Never an estimate workflow. Undefined: Moneybird's own choice.
+ * else an English one (the default if it is English: invoices go out in English, client 30 Dec 2026); else the default. Never an estimate workflow. Undefined: Moneybird's own choice.
  */
 export function pickWorkflow(list: readonly WorkflowLike[] | null | undefined, kind: WorkflowKind, env: WorkflowEnv = {}): string | undefined {
   if (!Array.isArray(list)) return env[kind]?.trim() || undefined;
@@ -193,6 +193,12 @@ export function pickWorkflow(list: readonly WorkflowLike[] | null | undefined, k
   const wanted = env[kind]?.trim();
   if (wanted && usable.some((w) => String(w.id) === wanted)) return wanted;
   const byName = (k: WorkflowKind) => usable.find((w) => NAMES[k].test(w.name ?? ""));
-  const found = byName(kind) ?? (kind === "corporate7" ? byName("corporate3") : undefined) ?? usable.find((w) => w.default === true);
+  const english = (w: WorkflowLike) => String(w.language ?? "").toLowerCase().startsWith("en");
+  const found =
+    byName(kind) ??
+    (kind === "corporate7" ? byName("corporate3") : undefined) ??
+    usable.find((w) => w.default === true && english(w)) ??
+    usable.find(english) ??
+    usable.find((w) => w.default === true);
   return found ? String(found.id) : undefined;
 }

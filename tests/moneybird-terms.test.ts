@@ -145,6 +145,14 @@ test("workflow: found by name, never an estimate workflow", () => {
   assert.equal(pickWorkflow([{ ...workflows[1], active: false }, workflows[0]], "corporate3"), "1");
 });
 
+test("workflow: names not recognised: an English one before a Dutch default", () => {
+  const dutchDefault = { id: "6", name: "Standaard", type: "InvoiceWorkflow", language: "nl", active: true, default: true };
+  const english = { id: "7", name: "Corporate NET3", type: "InvoiceWorkflow", language: "en", active: true };
+  assert.equal(pickWorkflow([dutchDefault, english], "public"), "7");
+  assert.equal(pickWorkflow([dutchDefault, english, { ...english, id: "8", default: true }], "corporate3"), "8");
+  assert.equal(pickWorkflow([dutchDefault], "corporate7"), "6"); // nothing English: still the default
+});
+
 test("workflow: the server's id wins while Moneybird still has it", () => {
   assert.equal(pickWorkflow(workflows, "public", { public: "1" }), "1");
   assert.equal(pickWorkflow(workflows, "corporate7", { corporate7: " 3 " }), "3");

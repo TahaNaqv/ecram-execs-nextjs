@@ -87,11 +87,18 @@ lower_priority() {
   { echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null || true
 }
 
-# The commit to deploy: the newest main by default; DEPLOY_REF=staging is the commit staging runs now; any other DEPLOY_REF
-# is a commit, which must be on main and must not be older than what this folder runs (going back is --rollback's job).
+# The commit to deploy: the newest main by default; DEPLOY_REF=staging is the commit staging runs now; DEPLOY_REF=hotfix/<name>
+# is that branch's newest commit (fetched first, see main), for a fix that has to go live before main can (30 Dec 2026: main
+# holds work not ready for live); any other DEPLOY_REF is a commit, which must be on main. Whatever it is, it must not be older
+# than what this folder runs (going back is --rollback's job), so after a hotfix the newest main is refused until the hotfix is
+# merged into main, instead of quietly taking the fix off the site.
+is_hotfix_ref() { case "${1:-}" in hotfix/?*) [[ "$1" =~ ^hotfix/[A-Za-z0-9._/-]+$ && "$1" != *..* ]] ;; *) return 1 ;; esac; }
+
 deploy_target() {
   local ref=${DEPLOY_REF:-}
-  if [ -z "$ref" ]; then git rev-parse origin/main; return; fi
+  local hotfix=0
+  if [ -z "$ref" ]; then ref=origin/main; fi
+  if is_hotfix_ref "$ref"; then hotfix=1; ref="origin/$ref"; fi
   if [ "$ref" = "staging" ]; then
     if [ ! -s "$STAGING_DIR/$DEPLOYED_FILE" ]; then
       echo "✗ Staging has no deployed commit on record ($STAGING_DIR/$DEPLOYED_FILE)." >&2
@@ -104,7 +111,7 @@ deploy_target() {
     echo "✗ $ref is not a commit this folder knows (after fetching main)." >&2
     return 1
   fi
-  if ! git merge-base --is-ancestor "$sha" origin/main; then
+  if [ "$hotfix" = 0 ] && ! git merge-base --is-ancestor "$sha" origin/main; then
     echo "✗ $ref is not on main." >&2
     return 1
   fi
@@ -114,7 +121,12 @@ deploy_target() {
   if [ -s "$DEPLOYED_FILE" ]; then running=$(tr -d '[:space:]' < "$DEPLOYED_FILE"); fi
   if [ -z "$running" ] || ! git rev-parse --verify --quiet "${running}^{commit}" >/dev/null; then running=$(git rev-parse HEAD); fi
   if ! git merge-base --is-ancestor "$running" "$sha"; then
-    echo "✗ $ref is older than what runs here ($(git rev-parse --short "$running")). To go back, use --rollback." >&2
+    if git merge-base --is-ancestor "$sha" "$running"; then
+      echo "✗ $ref is older than what runs here ($(git rev-parse --short "$running")). To go back, use --rollback." >&2
+    else
+      echo "✗ $ref does not contain what runs here ($(git rev-parse --short "$running"), a hotfix?)." >&2
+      echo "  Merge that commit into $ref first, or it would be taken off the site. Nothing was changed." >&2
+    fi
     return 1
   fi
   printf '%s\n' "$sha"
@@ -251,6 +263,13 @@ main() {
 
   echo "→ Fetching main"
   git fetch origin main
+  if is_hotfix_ref "${DEPLOY_REF:-}"; then
+    echo "→ Fetching $DEPLOY_REF"
+    git fetch origin "+refs/heads/$DEPLOY_REF:refs/remotes/origin/$DEPLOY_REF"
+  elif [[ "${DEPLOY_REF:-}" == hotfix/* ]]; then
+    echo "✗ $DEPLOY_REF is not a usable branch name. Nothing was changed." >&2
+    exit 1
+  fi
   git checkout main
   local target
   target=$(deploy_target) || exit 1
