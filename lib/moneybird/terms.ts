@@ -193,7 +193,9 @@ export function pickWorkflow(list: readonly WorkflowLike[] | null | undefined, k
   const wanted = env[kind]?.trim();
   if (wanted && usable.some((w) => String(w.id) === wanted)) return wanted;
   const byName = (k: WorkflowKind) => usable.find((w) => NAMES[k].test(w.name ?? ""));
-  const english = (w: WorkflowLike) => String(w.language ?? "").toLowerCase().startsWith("en");
+  // An English workflow named for another kind ("… (3 days)" for a private client) is not taken as a stand-in
+  const otherKind = (w: WorkflowLike) => (Object.keys(NAMES) as WorkflowKind[]).some((k) => k !== kind && NAMES[k].test(w.name ?? ""));
+  const english = (w: WorkflowLike) => String(w.language ?? "").toLowerCase().startsWith("en") && !otherKind(w);
   const found =
     byName(kind) ??
     (kind === "corporate7" ? byName("corporate3") : undefined) ??

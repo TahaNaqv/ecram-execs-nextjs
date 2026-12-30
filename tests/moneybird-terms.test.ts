@@ -151,6 +151,8 @@ test("workflow: names not recognised: an English one before a Dutch default", ()
   assert.equal(pickWorkflow([dutchDefault, english], "public"), "7");
   assert.equal(pickWorkflow([dutchDefault, english, { ...english, id: "8", default: true }], "corporate3"), "8");
   assert.equal(pickWorkflow([dutchDefault], "corporate7"), "6"); // nothing English: still the default
+  // An English workflow named for companies is not a private client's
+  assert.equal(pickWorkflow([dutchDefault, { ...english, id: "9", name: "Corporate (3 days)" }], "public"), "6");
 });
 
 test("workflow: the server's id wins while Moneybird still has it", () => {

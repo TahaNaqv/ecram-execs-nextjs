@@ -6,6 +6,10 @@
 #   ./scripts/deploy.sh --rollback           # put the previous build back (the one before the last deploy)
 #   DEPLOY_REF=staging ./scripts/deploy.sh   # deploy the commit staging runs now, not the newest main (see below)
 #   DEPLOY_REF=<commit> ./scripts/deploy.sh  # deploy that commit of main
+#   DEPLOY_REF=hotfix/<name> ./scripts/deploy.sh  # deploy that branch, not on main (a fix main cannot carry yet)
+#
+# After a hotfix, every deploy that does not contain it is refused, the newest main included: merge the hotfix into main
+# with a true merge (not squash or rebase, which make new commits), or main can never be deployed here again.
 #
 # Staging (/srv/ecram-staging) runs this same script. Its own .deploy.env (not in git) names its service, port and
 # priority, so the script there can only ever restart staging; the live folder has no such file and keeps the defaults.
@@ -108,11 +112,20 @@ deploy_target() {
   fi
   local sha
   if ! sha=$(git rev-parse --verify --quiet "${ref}^{commit}"); then
-    echo "✗ $ref is not a commit this folder knows (after fetching main)." >&2
+    echo "✗ $ref is not a commit this folder knows (after fetching)." >&2
     return 1
   fi
   if [ "$hotfix" = 0 ] && ! git merge-base --is-ancestor "$sha" origin/main; then
     echo "✗ $ref is not on main." >&2
+    return 1
+  fi
+  # A hotfix deploy that stopped early (before the build, or with a failed build) leaves the checkout on the hotfix while the
+  # deployed commit on record is still the one before it: that checkout is not on main, so only a target containing it goes.
+  local head
+  head=$(git rev-parse HEAD)
+  if [ "$hotfix" = 0 ] && ! git merge-base --is-ancestor "$head" origin/main && ! git merge-base --is-ancestor "$head" "$sha"; then
+    echo "✗ This folder is checked out at $(git rev-parse --short "$head"), which is not on main (a hotfix deploy that stopped early?)." >&2
+    echo "  Run the same hotfix again (DEPLOY_REF=hotfix/<name>), or merge it into main first. Nothing was changed." >&2
     return 1
   fi
   # What runs here is the deployed commit on record; the checkout may be ahead of it after a deploy that stopped early
