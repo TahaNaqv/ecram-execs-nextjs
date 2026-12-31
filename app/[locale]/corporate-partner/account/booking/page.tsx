@@ -17,12 +17,10 @@ import { localizedPath } from "@/lib/i18n/pathnames";
 import { serviceLabel } from "@/lib/quotes/constants";
 import { routePointLabel } from "@/lib/quotes/route-labels";
 import { stopsWithWaits } from "@/lib/quotes/stops";
-import { extraName } from "@/lib/pricing/extras";
-import { bookingTotalEuros, formatCents, priceNet } from "@/lib/pricing/rates";
+import { formatCents, priceNet } from "@/lib/pricing/rates";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { extrasLine } from "@/lib/pricing/extras";
-import { receiptIssued } from "@/lib/receipt/rules";
-import { DownloadableReceiptCard, RouteMap, type RideReceipt } from "../../../_components/booking/booking-flow";
+import { RouteMap } from "../../../_components/booking/booking-flow";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
 import { outlineButton } from "../../../_components/corporate-styles";
 
@@ -131,25 +129,6 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
     booking.luggage == null || booking.luggage === 0 ? "" : booking.luggage === 1 ? d.booking.largeOne : interpolate(d.booking.largeMany, { count: booking.luggage }),
     booking.handLuggage == null || booking.handLuggage === 0 ? "" : booking.handLuggage === 1 ? d.booking.smallOne : interpolate(d.booking.smallMany, { count: booking.handLuggage }),
   ].filter(Boolean).join(", ");
-  const euros = bookingTotalEuros(booking);
-  const receiptPrice = euros ? { total: Math.round(Number(euros) * 100), exact: booking.priceEstimate?.exact ?? true } : null;
-  const savedReceipt: RideReceipt = {
-    passengerName: booking.name,
-    passengerEmail: booking.email,
-    passengerPhone: booking.phone,
-    leadPassenger: booking.passengerName
-      ? [booking.passengerName, booking.passengerPhone].filter(Boolean).join(" · ")
-      : d.booking.reviewSameAsBooker,
-    pickup: booking.collection ?? "",
-    dropoff: booking.destination ?? (hourly && booking.durationHours ? interpolate(d.booking.asDirected, { hours: booking.durationHours }) : ""),
-    when: booking.pickupAt ? formatPickup(booking.pickupAt, locale) : "",
-    hourly,
-    stops: intermediates.map((s) => s.place),
-    price: booking.priceEstimate,
-    extraNames: (booking.priceEstimate?.extras ?? booking.extras ?? []).map((pick) => extraName(d.addOns, pick)),
-    vehicle: cars ?? "",
-    passengers: party,
-  };
   const paid = booking.status === "paid" || booking.paymentStatus === "PAID";
   const confirmed = booking.status === "confirmed" || booking.status === "completed" || paid;
   const awaitingConfirmation = booking.status === "new" || booking.status === "contacted";
@@ -174,15 +153,6 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
         <Link href={localizedPath("/corporate-partner/account", locale)} className="self-start text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4">
           ← {p.backToBookings}
         </Link>
-        <DownloadableReceiptCard
-          copy={d.booking}
-          locale={locale}
-          reference={booking.reference}
-          name={booking.name}
-          receipt={savedReceipt}
-          price={receiptPrice}
-          downloadHref={receiptIssued(booking.status) ? `/api/portal/booking/receipt?ref=${encodeURIComponent(booking.reference)}` : null}
-        />
       </div>
 
       {justCreated ? (

@@ -59,6 +59,7 @@ export type InvoiceItem = {
   when: string;
   reference: string;
   passengerPo: string;
+  poReference: string;
   description: string;
   payment: string;
   vatPct: 9 | 21;
@@ -202,6 +203,7 @@ export async function invoiceItems(invoice: ConsolidatedInvoice): Promise<Invoic
     const passenger = booking?.passengerName?.trim() || booking?.name?.trim() || "NA";
     const po = booking?.poReference?.trim();
     const passengerPo = po ? `${passenger} / ${po}` : passenger;
+    const poReference = po || "";
     const priced = invoiceLines(
       {
         reference: line.reference,
@@ -232,6 +234,7 @@ export async function invoiceItems(invoice: ConsolidatedInvoice): Promise<Invoic
         when: whenOf(booking?.pickupAt ?? line.pickupAt),
         reference: line.reference,
         passengerPo,
+        poReference,
         description: `${kind}: ${route}`,
         payment: line.paid ? "Paid" : "To be paid",
         vatPct: pricedLine.rate === "low" ? 9 : 21,
@@ -278,23 +281,56 @@ function footer(doc: PdfDoc, note: string) {
   doc.line(RULE, 36, doc.y, 559, doc.y);
   doc.y -= 16;
   doc.paragraph("F1", 8, 36, MUTED, note, 523, 11);
-  doc.text("F1", 8, 36, 28, MUTED, "Ecram Execs B.V.  |  KvK 42217077  |  VAT: NL870223653B01");
+  doc.text("F1", 8, 36, 28, MUTED, "Ecram Execs B.V.  |  KvK 42217077  |  VAT: NL870223653B01  |  Taxi Licence: P141324");
 }
 
+const SUPPLIER_LINES = [
+  "Ecram Execs B.V.",
+  "KvK: 42217077",
+  "VAT: NL870223653B01",
+  "Taxi Licence: P141324",
+  "Amsterdam, Netherlands",
+];
+
+function drawPartyBlocks(doc: PdfDoc, party: InvoiceParty, terms: string) {
+  doc.text("F2", 9, 36, doc.y, MUTED, "BILLED TO");
+  doc.text("F2", 9, 320, doc.y, MUTED, "SUPPLIER");
+  const billed = [
+    party.companyName,
+    `KvK: ${party.kvkNumber}`,
+    `VAT / BTW: ${party.vatNumber}`,
+    party.address,
+    party.billingEmail,
+    `Payment terms: ${terms}`,
+  ];
+  let billedY = doc.y - 14;
+  for (const [index, line] of billed.entries()) {
+    const wrapped = wrapPdfText(line, 260, 9, index === 0);
+    for (const part of wrapped) {
+      doc.text(index === 0 ? "F2" : "F1", 9, 36, billedY, INK, part);
+      billedY -= 12;
+    }
+  }
+  let supplierY = doc.y - 14;
+  for (const [index, line] of SUPPLIER_LINES.entries()) {
+    doc.text(index === 0 ? "F2" : "F1", 9, 320, supplierY, INK, line);
+    supplierY -= 12;
+  }
+  doc.y = Math.min(billedY, supplierY) - 10;
+}
+
+export type StatementPeriod = {
+  period: string;
+  invoiceNumber: string;
+  items: InvoiceItem[];
+};
+
 /** Statement of every consolidated invoice for the signed-in company. */
-export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow[]) {
+export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow[], periods: StatementPeriod[] = []) {
   const doc = new PdfDoc();
   header(doc, "CONSOLIDATED INVOICES STATEMENT", party.companyName);
-  const meta = [
-    `Company: ${party.companyName}`,
-    `KvK: ${party.kvkNumber}    VAT / BTW: ${party.vatNumber}`,
-    `Billing address: ${party.address}`,
-    `Payment terms: ${termsLabel(party.paymentTermsDays ?? (rows[0] ? termsFromDates(rows[0].invoiceDate, rows[0].dueDate === "NA" ? null : rows[0].dueDate) : null))}`,
-  ];
-  for (const line of meta) {
-    doc.paragraph("F1", 9, 36, INK, line, 523, 13);
-  }
-  doc.y -= 8;
+  const terms = termsLabel(party.paymentTermsDays ?? (rows[0] ? termsFromDates(rows[0].invoiceDate, rows[0].dueDate === "NA" ? null : rows[0].dueDate) : null));
+  drawPartyBlocks(doc, party, terms);
 
   const cols = [
     { title: "Period", x: 36, w: 52 },
@@ -352,7 +388,74 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
   doc.text("F2", 8, 44, doc.y, WHITE, `Total Paid  ${eurosNl(paid)}`);
   doc.text("F2", 8, 210, doc.y, WHITE, `Total Open  ${eurosNl(open)}`);
   doc.text("F2", 8, 380, doc.y, WHITE, `Grand Total  ${eurosNl(paid + open)}`);
-  footer(doc, "This statement lists every monthly consolidated corporate invoice for the company.");
+
+  const rideCols = [
+    { title: "Pickup", x: 36, w: 72 },
+    { title: "Booking Ref", x: 108, w: 62 },
+    { title: "PO Ref", x: 170, w: 58 },
+    { title: "Route / Service", x: 228, w: 168 },
+    { title: "VAT", x: 396, w: 58 },
+    { title: "Net", x: 454, w: 50 },
+    { title: "Total", x: 504, w: 55 },
+  ];
+  const drawRideHead = () => {
+    doc.fill(NAVY, 36, doc.y - 4, 523, 16);
+    for (const col of rideCols) doc.text("F2", 6.5, col.x + 2, doc.y, WHITE, col.title);
+    doc.y -= 18;
+  };
+
+  doc.y -= 22;
+  doc.ensure(48);
+  doc.text("F2", 11, 36, doc.y, NAVY, "BOOKING BREAKDOWN");
+  doc.y -= 16;
+
+  if (periods.length === 0) {
+    doc.paragraph("F1", 9, 36, MUTED, "No bookings on these invoices.", 523);
+  }
+  for (const period of periods) {
+    doc.ensure(56);
+    doc.text("F2", 9, 36, doc.y, INK, `${period.period}  |  ${period.invoiceNumber}`);
+    doc.y -= 16;
+    drawRideHead();
+    if (period.items.length === 0) {
+      doc.paragraph("F1", 8, 36, MUTED, "No bookings on this invoice.", 523);
+      doc.y -= 8;
+      continue;
+    }
+    period.items.forEach((item, index) => {
+      const vatCents = Math.max(0, item.totalCents - item.netCents);
+      const values = [
+        item.when,
+        item.reference,
+        item.poReference || "NA",
+        item.description,
+        `${item.vatPct}% ${eurosNl(vatCents)}`,
+        eurosNl(item.netCents),
+        eurosNl(item.totalCents),
+      ];
+      const wrapped = values.map((value, i) => wrapPdfText(value, rideCols[i].w - 4, 7));
+      const height = Math.max(...wrapped.map((lines) => lines.length)) * 10 + 6;
+      if (doc.y - height < 56) {
+        doc.addPage();
+        header(doc, "CONSOLIDATED INVOICES STATEMENT", party.companyName);
+        doc.text("F2", 9, 36, doc.y, INK, `${period.period}  |  ${period.invoiceNumber}`);
+        doc.y -= 16;
+        drawRideHead();
+      }
+      if (index % 2 === 0) doc.fill(ROW, 36, doc.y - height + 10, 523, height);
+      doc.stroke(RULE, 36, doc.y - height + 10, 523, height);
+      wrapped.forEach((lines, i) => {
+        lines.forEach((line, lineIndex) => {
+          if (i >= 5) doc.textRight("F1", 7, rideCols[i].x + rideCols[i].w - 3, doc.y - lineIndex * 10, INK, line);
+          else doc.text("F1", 7, rideCols[i].x + 2, doc.y - lineIndex * 10, INK, line);
+        });
+      });
+      doc.y -= height;
+    });
+    doc.y -= 12;
+  }
+
+  footer(doc, "This statement lists every monthly consolidated corporate invoice and the bookings on each invoice.");
   return doc.bytes();
 }
 
@@ -381,29 +484,7 @@ export function buildCorporateInvoicePdf(
     doc.text("F2", 9, 130, y, INK, value);
   });
   doc.y = 620;
-  doc.text("F2", 9, 36, doc.y, MUTED, "BILLED TO");
-  doc.text("F2", 9, 320, doc.y, MUTED, "SUPPLIER");
-  const billed = [party.companyName, `KvK ${party.kvkNumber}`, `VAT / BTW ${party.vatNumber}`, party.address, party.billingEmail];
-  const supplier = [
-    "Ecram Execs B.V.",
-    "KvK 42217077",
-    "VAT: NL870223653B01",
-    "Amsterdam, Netherlands",
-  ];
-  let billedY = doc.y - 14;
-  for (const [index, line] of billed.entries()) {
-    const wrapped = wrapPdfText(line, 260, 9, index === 0);
-    for (const part of wrapped) {
-      doc.text(index === 0 ? "F2" : "F1", 9, 36, billedY, INK, part);
-      billedY -= 12;
-    }
-  }
-  let supplierY = doc.y - 14;
-  for (const [index, line] of supplier.entries()) {
-    doc.text(index === 0 ? "F2" : "F1", 9, 320, supplierY, INK, line);
-    supplierY -= 12;
-  }
-  doc.y = Math.min(billedY, supplierY) - 8;
+  drawPartyBlocks(doc, party, termsLabel(party.paymentTermsDays ?? termsFromDates(invoice.invoiceDate, invoice.dueDate)));
 
   const cols = [
     { title: "Date & Time", x: 36, w: 72 },
@@ -487,6 +568,14 @@ export async function renderInvoiceStatementPdf(
   paymentTermsDays: CorporatePaymentTerms | null,
   invoices: ConsolidatedInvoice[],
 ): Promise<Uint8Array> {
-  const [party, rows] = await Promise.all([invoiceParty(accountId, paymentTermsDays), statementRows(invoices)]);
-  return buildInvoiceStatementPdf(party, rows);
+  const [party, rows, periods] = await Promise.all([
+    invoiceParty(accountId, paymentTermsDays),
+    statementRows(invoices),
+    Promise.all(invoices.map(async (invoice) => ({
+      period: invoice.period,
+      invoiceNumber: invoice.invoiceNumber,
+      items: await invoiceItems(invoice),
+    }))),
+  ]);
+  return buildInvoiceStatementPdf(party, rows, periods);
 }
