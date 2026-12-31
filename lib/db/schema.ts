@@ -122,7 +122,7 @@ export const quoteRequests = pgTable(
     // 30 days before, approved by itself), B = fee now, the rest 30 days before, C = 30 days or less (everything now).
     // Null for a booking made before these rules, or one with no date or price yet: it is paid in full after approval.
     paymentPlan: text("payment_plan", { enum: ["A", "B", "C"] }),
-    /** Corporate invoice terms for the balance: 3 or 7 days. Null: pay at booking (the earlier Immediate value 0 is stored as null). */
+    /** Corporate invoice terms: 3 or 7 days. Null on a retail booking means pay at booking. */
     invoiceTermsDays: integer("invoice_terms_days"),
     /** How the guest said they found Ecram Execs. */
     hearAbout: text("hear_about"),
@@ -862,8 +862,8 @@ export const corporateContacts = pgTable(
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     marketingConsent: boolean("marketing_consent").notNull().default(false),
     preferredContact: text("preferred_contact"),
-    /** Days after the invoice date (fee) or after the trip (rest) that a corporate invoice is due: 3 or 7. Null: no credit terms, pays at booking. New accounts start on 3. */
-    paymentTermsDays: integer("payment_terms_days").default(3),
+    /** Days after the invoice date that a corporate invoice is due: 3 or 7. New accounts start on 3. */
+    paymentTermsDays: integer("payment_terms_days").notNull().default(3),
     /** The payment window the partner asked for when signing up (28 Nov 2026). Nothing until the team sets paymentTermsDays. */
     requestedPaymentTermsDays: integer("requested_payment_terms_days"),
     /** Fleet vehicle key the partner prefers, or null when none is assigned. */
@@ -892,7 +892,7 @@ export const corporateContacts = pgTable(
     index("corporate_contacts_domain_idx").on(t.emailDomain),
     index("corporate_contacts_company_trgm").using("gin", sql`${t.companyName} gin_trgm_ops`),
     index("corporate_contacts_name_trgm").using("gin", sql`${t.name} gin_trgm_ops`),
-    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (3, 7)`),
+    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} in (3, 7)`),
     check("corporate_contacts_preferred", sql`${t.preferredContact} is null or ${t.preferredContact} in ('email', 'phone', 'whatsapp')`),
     check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (3, 7)`),
   ],

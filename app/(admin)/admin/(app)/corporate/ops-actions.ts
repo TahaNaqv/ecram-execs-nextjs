@@ -50,9 +50,9 @@ export async function savePartnerOps(formData: FormData) {
   const preferredRaw = String(formData.get("preferredContact") ?? "");
   const preferred = preferredRaw === "email" || preferredRaw === "phone" || preferredRaw === "whatsapp" ? preferredRaw : null;
   const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
-  const terms = formData.has("paymentTermsDays") ? paymentTermsDaysFrom(termsRaw) : null;
+  const terms = formData.has("paymentTermsDays") ? paymentTermsDaysFrom(termsRaw) : current.paymentTermsDays === 7 ? 7 : 3;
   if (formData.has("paymentTermsDays") && !paymentTermsAccepted(termsRaw)) {
-    return { error: "Payment terms must be pay at booking, 3 days, or 7 days.", fields: { paymentTermsDays: "Payment terms must be pay at booking, 3 days, or 7 days." } };
+    return { error: "Payment terms must be 3 days or 7 days.", fields: { paymentTermsDays: "Payment terms must be 3 days or 7 days." } };
   }
   if (formData.has("preferredContact")) {
     await db.update(schema.corporateContacts).set({ preferredContact: preferred, paymentTermsDays: terms }).where(eq(schema.corporateContacts.id, id));

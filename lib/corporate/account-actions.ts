@@ -33,7 +33,7 @@ import { endSession, startSession } from "./session";
 import { createCorporatePortalSession, destroyCorporatePortalSession } from "./portal-session";
 import { syncCompanyAdmin } from "./users";
 import type { CorporateState } from "./state";
-import { CONTACT_METHODS, PASSWORD_MAX, PAYMENT_WINDOWS, SIGNUP_VEHICLE_KEYS, codeSchema, completeSchema, normalizePassword, type CodeField, type CompleteField } from "./validation";
+import { CONTACT_METHODS, PASSWORD_MAX, SIGNUP_VEHICLE_KEYS, codeSchema, completeSchema, normalizePassword, type CodeField, type CompleteField } from "./validation";
 
 const formLocale = (formData: FormData): Locale => {
   const value = String(formData.get("locale") ?? "");
@@ -214,7 +214,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
     const choices = {
       preferredVehicle: (SIGNUP_VEHICLE_KEYS as readonly string[]).includes(signup?.preferredVehicle ?? "") ? signup!.preferredVehicle! : null,
       preferredContact: (CONTACT_METHODS as readonly string[]).includes(signup?.preferredContact ?? "") ? signup!.preferredContact! : null,
-      requestedPaymentTermsDays: (PAYMENT_WINDOWS as readonly number[]).includes(Number(signup?.requestedPaymentTermsDays)) ? Number(signup!.requestedPaymentTermsDays) : null,
+      requestedPaymentTermsDays: Number(signup?.requestedPaymentTermsDays) === 7 ? 7 : 3,
     };
     const [linkedContact] = challengeRow.contactId
       ? await db

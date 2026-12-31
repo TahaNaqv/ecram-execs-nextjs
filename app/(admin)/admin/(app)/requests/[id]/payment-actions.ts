@@ -60,14 +60,22 @@ export async function refundAction(_prev: PaymentActionState, formData: FormData
   return { error: result.error === "mollie" && result.detail ? `${t.refundMollie} (${result.detail})` : (messages[result.error] ?? t.failed) };
 }
 
-/** Corporate invoice terms: 3 or 7 days, or pay at booking when the value is empty. */
+/** Corporate invoice terms are 3 or 7 days. A retail booking may stay empty and pay at booking. */
 export async function setInvoiceTerms(_prev: PaymentActionState, formData: FormData): Promise<PaymentActionState> {
   await requireAdmin();
   const t = (await adminDictionary()).admin.review;
   const id = z.uuid().safeParse(formData.get("requestId"));
   const raw = String(formData.get("terms") ?? "");
-  const terms = raw === "3" || raw === "7" ? Number(raw) : null;
-  if (!id.success || (raw !== "" && terms === null)) return { error: t.failed };
+  if (!id.success) return { error: t.failed };
+  const [booking] = await db
+    .select({ corporateContactId: schema.quoteRequests.corporateContactId })
+    .from(schema.quoteRequests)
+    .where(eq(schema.quoteRequests.id, id.data))
+    .limit(1);
+  if (!booking) return { error: t.failed };
+  const terms = raw === "3" || raw === "7" ? Number(raw) : booking.corporateContactId ? 3 : null;
+  if (booking.corporateContactId && raw !== "3" && raw !== "7" && raw !== "") return { error: t.failed };
+  if (!booking.corporateContactId && raw !== "" && terms === null) return { error: t.failed };
   await db.update(schema.quoteRequests).set({ invoiceTermsDays: terms, updatedAt: new Date() }).where(eq(schema.quoteRequests.id, id.data));
   const { refreshCorporateInvoiceForRequest } = await import("@/lib/corporate/mollie-invoice");
   await refreshCorporateInvoiceForRequest(id.data).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));

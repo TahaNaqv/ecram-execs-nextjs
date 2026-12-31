@@ -74,7 +74,8 @@ function Pill({ children, emphasis }: { children: React.ReactNode; emphasis?: bo
 
 /** One booking, and only if it is this partner's: anyone else's reference, or one that doesn't exist, is simply not found. */
 async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-partner/account/booking">, "searchParams">) {
-  const { ref, pay } = await searchParams;
+  const { ref, pay, created: createdQuery } = await searchParams;
+  const justCreated = createdQuery === "1";
   const reference = typeof ref === "string" ? ref : "";
   const { locale, contact } = await requirePartner("/corporate-partner/account/booking", reference ? `?ref=${encodeURIComponent(reference)}` : "");
   if (!reference) redirect(localizedPath("/corporate-partner/account", locale));
@@ -183,6 +184,17 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
           downloadHref={receiptIssued(booking.status) ? `/api/portal/booking/receipt?ref=${encodeURIComponent(booking.reference)}` : null}
         />
       </div>
+
+      {justCreated ? (
+        <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">
+          {interpolate(p.createdReceiptNotice, { ref: booking.reference })}{" "}
+          {creditAccount && canSeeInvoices ? (
+            <Link href={localizedPath("/corporate-partner/account/billing", locale)} className="text-ink-950 underline underline-offset-4">
+              {p.confirmedNoticeCreditLink}
+            </Link>
+          ) : null}
+        </p>
+      ) : null}
 
       {creditAccount && (paid || confirmed) ? (
         <p className="m-0 border-l-4 border-emerald-500 bg-emerald-50 px-4 py-3 text-[15px] text-ink-950">

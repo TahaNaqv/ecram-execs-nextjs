@@ -43,6 +43,11 @@ export function termFor(accountDays: number | null | undefined, bookingDays: num
   return paymentWindow(accountDays) ?? paymentWindow(bookingDays) ?? DEFAULT_WINDOW;
 }
 
+/** A corporate account invoices on 3 or 7 days. A missing window defaults to 3. */
+export function corporateTerm(accountDays: number | null | undefined, bookingDays: number | null | undefined): PaymentWindow {
+  return paymentWindow(accountDays) ?? paymentWindow(bookingDays) ?? DEFAULT_WINDOW;
+}
+
 /** The day the trip has taken place: the return journey's day when there is one, else the pick-up's. */
 export function tripEndDay(pickupAt: string | null | undefined, returnAt: string | null | undefined): string | null {
   if (isDay(returnAt) && (!isDay(pickupAt) || returnAt.slice(0, 10) >= pickupAt.slice(0, 10))) return returnAt.slice(0, 10);

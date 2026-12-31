@@ -144,11 +144,17 @@ export function upfrontCents(plan: PaymentPlan, totalCents: number, price: Pick<
   return upfrontRule(plan, totalCents, serviceFeeCents(price), legacy);
 }
 
-/** A corporate partner's invoice window, or null when they pay at booking. The earlier Immediate value 0 is treated as null. 14 and 30 remain readable on older bookings. */
+/** A booking invoice window. Null means the retail booking pays at booking. 14 and 30 remain readable on older bookings. */
 export function invoiceTerms(days: number | string | null | undefined): 3 | 7 | 14 | 30 | null {
   const value = typeof days === "string" && days.trim() !== "" ? Number(days) : days;
   if (value === 0 || value == null || value === "") return null;
   return value === 3 || value === 7 || value === 14 || value === 30 ? value : null;
+}
+
+/** Corporate partners invoice on 3 or 7 days. A missing, 0, or Immediate window defaults to 3. */
+export function corporateInvoiceTerms(days: number | string | null | undefined): 3 | 7 {
+  const value = typeof days === "string" && days.trim() !== "" ? Number(days) : days;
+  return value === 7 ? 7 : 3;
 }
 
 /** Credit windows stay on the monthly invoice. Pay-at-booking (null) pays by card, including the service fee. */

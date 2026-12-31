@@ -9,10 +9,9 @@ import type { ConsolidatedInvoice } from "./portal-invoices";
 
 type CorporatePaymentTerms = 3 | 7;
 
-function corporatePaymentTerms(value: unknown): CorporatePaymentTerms | null {
-  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return null;
+function corporatePaymentTerms(value: unknown): CorporatePaymentTerms {
   const days = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
-  return days === 3 || days === 7 ? days : null;
+  return days === 7 ? 7 : 3;
 }
 
 const NAVY = "0.039 0.086 0.220";
@@ -82,14 +81,13 @@ export type StatementRow = {
 };
 
 function termsLabel(days: CorporatePaymentTerms | null) {
-  if (days === 3 || days === 7) return `${days} days`;
-  return "Pay at booking";
+  return `${days === 7 ? 7 : 3} days`;
 }
 
 function termsFromDates(issueDate: string, dueDate: string | null): CorporatePaymentTerms | null {
   if (!dueDate) return null;
   const days = Math.round((Date.parse(`${dueDate}T00:00:00Z`) - Date.parse(`${issueDate}T00:00:00Z`)) / 86_400_000);
-  return days === 3 || days === 7 ? days : null;
+  return days === 7 ? 7 : days === 3 ? 3 : null;
 }
 
 function day(value: string | null | undefined) {
@@ -145,7 +143,7 @@ export async function invoiceParty(accountId: string, paymentTermsDays: Corporat
     billingEmail: row?.billingEmail?.trim() || row?.invoiceEmail?.trim() || row?.email || "NA",
     address: address || "NA",
     paymentTermsDays: (() => {
-      const days = corporatePaymentTerms(paymentTermsDays) ?? corporatePaymentTerms(row?.paymentTermsDays);
+      const days = corporatePaymentTerms(paymentTermsDays ?? row?.paymentTermsDays);
       return days;
     })(),
   };

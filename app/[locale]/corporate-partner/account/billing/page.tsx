@@ -29,10 +29,11 @@ function euros(cents: number, locale: string) {
 }
 
 /** Invoices for the company admin. Authorised bookers receive 403. */
-async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string }> }) {
+async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string; receipt?: string }> }) {
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing");
   const payQuery = await searchParams;
   const payState = payQuery.pay;
+  const receiptPeriod = typeof payQuery.receipt === "string" ? payQuery.receipt : "";
   const admin = await requireCompanyAdmin();
   await connection();
   const d = await getDict();
@@ -60,7 +61,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <article className="border border-solid border-[#ffffff]/15 bg-[#ffffff]/[0.04] p-5">
           <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.paymentTerms}</p>
-          <p className={summaryValue}>{terms == null ? p.paymentTermsImmediate : interpolate(p.paymentTermsNet, { days: terms })}</p>
+          <p className={summaryValue}>{interpolate(p.paymentTermsNet, { days: terms })}</p>
         </article>
         <article className="border border-solid border-[#ffffff]/15 bg-[#ffffff]/[0.04] p-5">
           <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.billingEmail}</p>
@@ -92,6 +93,14 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
           </div>
         </div>
         {payState === "failed" ? <p className="mt-4 mb-0 text-[14px] text-[#ffffff]">{copy.invoicePayFailed}</p> : null}
+        {receiptPeriod ? (
+          <p id={`invoice-receipt-${receiptPeriod}`} className="mt-4 mb-0 border-l-4 border-[#d4bc7d] bg-[#ffffff]/10 px-4 py-3 text-[15px] text-[#ffffff]">
+            {interpolate(copy.invoiceReceiptReturned, { period: receiptPeriod })}{" "}
+            <a href={`${localizedPath("/corporate-partner/account/billing/receipt", locale)}/${receiptPeriod}`} className="text-[#ffffff] underline underline-offset-4">
+              {copy.invoiceViewReceipt}
+            </a>
+          </p>
+        ) : null}
         {invoices.length === 0 ? <p className="mt-4 mb-0 text-[14px] text-slate-300">{copy.invoicesEmpty}</p> : null}
         {invoices.length > 0 ? (
           <div className="mt-5 min-w-0 overflow-x-auto">
@@ -111,7 +120,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
               </thead>
               <tbody>
                 {invoices.map((invoice) => (
-                  <tr key={invoice.period} className="border-b border-[#ffffff]/10 text-[#ffffff]">
+                  <tr key={invoice.period} id={`invoice-${invoice.period}`} className={`border-b border-[#ffffff]/10 text-[#ffffff] ${receiptPeriod === invoice.period ? "bg-[#d4bc7d]/20" : ""}`}>
                     <td className="px-3 py-3 whitespace-nowrap">{invoice.period}</td>
                     <td className="px-3 py-3 whitespace-nowrap">{invoice.invoiceNumber}</td>
                     <td className="px-3 py-3 whitespace-nowrap">{invoice.invoiceDate}</td>

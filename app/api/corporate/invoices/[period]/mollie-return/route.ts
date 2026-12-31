@@ -1,4 +1,4 @@
-import { receiptPath, refreshMonthPayments } from "@/lib/corporate/mollie-invoice";
+import { refreshMonthPayments } from "@/lib/corporate/mollie-invoice";
 import { isBillingPeriod } from "@/lib/corporate/period-invoice";
 import { corporateApiAccount } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
@@ -12,7 +12,8 @@ export async function GET(request: Request, ctx: { params: Promise<{ period: str
   const localeParam = new URL(request.url).searchParams.get("locale") ?? "en";
   const locale = isLocale(localeParam) ? localeParam : "en";
   const { period } = await ctx.params;
-  const receipt = new URL(receiptPath(locale, period), origin);
+  const receipt = new URL(localizedPath("/corporate-partner/account/billing", locale), origin);
+  if (isBillingPeriod(period)) receipt.searchParams.set("receipt", period);
   try {
     const gate = await corporateApiAccount();
     if ("status" in gate) {

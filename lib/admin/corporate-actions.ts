@@ -48,7 +48,7 @@ export async function addCorporatePartner(formData: FormData) {
   const vatRaw = (formData.get("vatNumber") as string)?.trim() ?? "";
   const invoiceEmail = ((formData.get("billingEmail") as string)?.trim() || (formData.get("invoiceEmail") as string)?.trim() || "").toLowerCase();
   const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
-  if (!paymentTermsAccepted(termsRaw)) return { ok: false, error: "Payment terms must be pay at booking, 3 days, or 7 days." };
+  if (!paymentTermsAccepted(termsRaw)) return { ok: false, error: "Payment terms must be 3 days or 7 days." };
   const paymentTermsDays = paymentTermsDaysFrom(termsRaw);
   if (billingStreet.length < 2 || billingPostcode.length < 2 || !billingCity) {
     return { ok: false, error: "Street, postcode and city are required for billing." };
@@ -232,9 +232,9 @@ export async function updateCorporatePartner(formData: FormData) {
   const preferredRaw = String(formData.get("preferredContact") ?? "");
   const preferredContact = preferredRaw === "email" || preferredRaw === "phone" || preferredRaw === "whatsapp" ? preferredRaw : null;
   const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
-  const paymentTermsDays = formData.has("paymentTermsDays") ? paymentTermsDaysFrom(termsRaw) : null;
+  const paymentTermsDays = formData.has("paymentTermsDays") ? paymentTermsDaysFrom(termsRaw) : undefined;
   if (formData.has("paymentTermsDays") && !paymentTermsAccepted(termsRaw)) {
-    return { ok: false, error: "Payment terms must be pay at booking, 3 days, or 7 days." };
+    return { ok: false, error: "Payment terms must be 3 days or 7 days." };
   }
   const vehicleRaw = String(formData.get("preferredVehicle") ?? "");
   const preferredVehicle = vehicleByKey(vehicleRaw) ? vehicleRaw : null;

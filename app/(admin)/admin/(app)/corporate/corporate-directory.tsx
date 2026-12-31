@@ -190,7 +190,7 @@ export function CorporateDirectoryHub({
     }
     const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), selectedPartner?.billing.country || "NL");
     const terms = String(formData.get("paymentTermsDays") ?? "").trim().toLowerCase();
-    const termsOk = terms === "" || terms === "0" || terms === "immediate" || terms === "3" || terms === "7";
+    const termsOk = terms === "3" || terms === "7";
     const billingEmail = String(formData.get("billingEmail") ?? "").trim().toLowerCase();
     formData.set("billingEmail", billingEmail);
     const billingIssue = billingEmailSchema.safeParse(billingEmail);
@@ -198,10 +198,10 @@ export function CorporateDirectoryHub({
       const billingError = billingIssue.success ? "" : "Enter a valid billing email.";
       setFieldErrors({
         kvk: kvkIssue,
-        paymentTermsDays: termsOk ? "" : "Payment terms must be pay at booking, 3 days, or 7 days.",
+        paymentTermsDays: termsOk ? "" : "Payment terms must be 3 days or 7 days.",
         billingEmail: billingError,
       });
-      pushToast(kvkIssue || billingError || "Payment terms must be pay at booking, 3 days, or 7 days.", false);
+      pushToast(kvkIssue || billingError || "Payment terms must be 3 days or 7 days.", false);
       return;
     }
     startTransition(async () => {
@@ -528,12 +528,11 @@ export function CorporateDirectoryHub({
                       <label className="mb-1.5 block font-medium text-zinc-800">{copy.paymentWindow}</label>
                       <select
                         name="paymentTermsDays"
-                        defaultValue={selectedPartner.paymentTermsDays === 3 || selectedPartner.paymentTermsDays === 7 ? String(selectedPartner.paymentTermsDays) : ""}
+                        defaultValue={selectedPartner.paymentTermsDays === 7 ? "7" : "3"}
                         className="h-10 w-full cursor-pointer rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
                       >
                         <option value="3">{copy.days3}</option>
                         <option value="7">{copy.days7}</option>
-                        <option value="">{copy.payAtBooking}</option>
                       </select>
                       {selectedPartner.requestedPaymentTermsDays && selectedPartner.requestedPaymentTermsDays !== Number(selectedPartner.paymentTermsDays) ? (
                         <p className="m-0 mt-1.5 text-xs font-medium text-amber-800">{interpolate(copy.requestedWindow, { days: selectedPartner.requestedPaymentTermsDays })}</p>
@@ -669,7 +668,7 @@ export function CorporateDirectoryHub({
                       <div className="flex justify-between gap-4">
                         <span className="text-zinc-500">{copy.paymentWindow}</span>
                         <span className="font-semibold text-zinc-900">
-                          {selectedPartner.paymentTermsDays === 3 ? copy.days3 : selectedPartner.paymentTermsDays === 7 ? copy.days7 : copy.payAtBooking}
+                          {selectedPartner.paymentTermsDays === 7 ? copy.days7 : copy.days3}
                         </span>
                       </div>
                       <div className="flex justify-between gap-4">
@@ -837,7 +836,6 @@ export function CorporateDirectoryHub({
                   <select name="paymentTermsDays" defaultValue="3" required className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900">
                     <option value="3">{copy.days3}</option>
                     <option value="7">{copy.days7}</option>
-                    <option value="">{copy.payAtBooking}</option>
                   </select>
                 </div>
                 <div className="sm:col-span-2">

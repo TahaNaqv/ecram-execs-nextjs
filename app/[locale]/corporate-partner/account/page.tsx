@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
 import { corporatePortalTabCounts, isCorporatePortalTab, listCorporatePortalBookings, PORTAL_TABS, type CorporatePortalTab } from "@/lib/corporate/portal-data";
+import { refreshCorporateAccountInvoices } from "@/lib/corporate/mollie-invoice";
 import { corporatePortalRole } from "@/lib/corporate/portal-session";
 import { formatPickup } from "@/lib/corporate/format";
 import { getDict } from "@/lib/i18n/get-dictionary";
@@ -19,6 +20,7 @@ import { PortalStatus } from "../../_components/portal-status";
 async function Bookings({ searchParams }: Pick<PageProps<"/[locale]/corporate-partner/account">, "searchParams">) {
   const { tab: rawTab } = await searchParams;
   const { locale, contact } = await requirePartner("/corporate-partner/account");
+  await refreshCorporateAccountInvoices(contact.id).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
   const [d, billing, role, counts] = await Promise.all([getDict(), billingDetails(contact.id), corporatePortalRole(), corporatePortalTabCounts()]);
   const p = d.portal;
 

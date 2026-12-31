@@ -266,30 +266,27 @@ export const discrepancyNoteSchema = z
 
 export const billingEmailSchema = emailField;
 
-const PAYMENT_TERMS_MESSAGE = "Payment terms must be pay at booking, 3 days, or 7 days.";
+const PAYMENT_TERMS_MESSAGE = "Payment terms must be 3 days or 7 days.";
 
-/** Pay-at-booking is null. The earlier Immediate values 0 and "immediate" are stored as null. */
-export function paymentTermsDaysFrom(value: unknown): 3 | 7 | null {
-  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return null;
+/** Corporate payment terms are 3 or 7 days. A missing value defaults to 3. */
+export function paymentTermsDaysFrom(value: unknown): 3 | 7 {
   const raw = typeof value === "string" ? value.trim() : value;
-  if (raw === "" || raw == null) return null;
   const days = typeof raw === "string" ? Number(raw) : raw;
-  return days === 3 || days === 7 ? days : null;
+  return days === 7 ? 7 : 3;
 }
 
 export function paymentTermsAccepted(value: unknown): boolean {
-  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return true;
   const raw = typeof value === "string" ? value.trim() : value;
   if (raw === "" || raw == null) return true;
   const days = typeof raw === "string" ? Number(raw) : raw;
-  return days === 0 || days === 3 || days === 7;
+  return days === 3 || days === 7;
 }
 
 export const paymentTermsSchema = z.union([z.literal(3), z.literal(7)], { error: PAYMENT_TERMS_MESSAGE });
 
 export const paymentTermsFieldSchema = z
-  .union([z.literal(""), z.literal("0"), z.literal("3"), z.literal("7"), z.literal("immediate"), z.literal(0), z.literal(3), z.literal(7)], { error: PAYMENT_TERMS_MESSAGE })
-  .transform((value) => (value === "" || value === 0 || value === "0" || value === "immediate" ? null : value === 3 || value === "3" ? 3 : 7) as 3 | 7 | null);
+  .union([z.literal(""), z.literal("3"), z.literal("7"), z.literal(3), z.literal(7)], { error: PAYMENT_TERMS_MESSAGE })
+  .transform((value) => (value === 7 || value === "7" ? 7 : 3) as 3 | 7);
 
 export const dutchKvkSchema = z
   .string()

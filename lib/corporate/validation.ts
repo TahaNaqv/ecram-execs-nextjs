@@ -140,7 +140,7 @@ export const requestSchema = (f: FormMessages, c: CorporateMessages) =>
     requestedPaymentTermsDays: z
       .string()
       .trim()
-      .transform((v) => (PAYMENT_WINDOWS as readonly number[]).includes(Number(v)) ? Number(v) : null),
+      .transform((v) => (Number(v) === 7 ? 7 : 3)),
   }).superRefine((v, ctx) => {
     const digits = v.phone.replace(/\D/g, "");
     if (!/^\d{8,15}$/.test(digits) || !phoneLengthOk(v.phoneCountryCode, digits)) {

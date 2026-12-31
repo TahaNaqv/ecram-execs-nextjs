@@ -3,12 +3,14 @@ import { notFound } from "next/navigation";
 import { formatPickup } from "@/lib/admin/format";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { getCorporatePartnerDetail } from "@/lib/admin/live-queries";
+import { refreshCorporateAccountInvoices } from "@/lib/corporate/mollie-invoice";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
 import { PartnerBookingsClient } from "./partner-bookings-client";
 
 export default async function PartnerBookingsPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  await refreshCorporateAccountInvoices(id).catch((err) => console.error("[corporate] monthly invoice refresh failed", err));
   const detail = await getCorporatePartnerDetail(id);
   if (!detail) notFound();
 

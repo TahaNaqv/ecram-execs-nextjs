@@ -27,7 +27,7 @@ import {
 import { INVOICE_MAIL, INVOICE_WORDS } from "./words";
 import { amsterdamDay, bookingBalanceDueOn, daysBetween, serviceFeeCents } from "@/lib/payments/schedule";
 import { hasOnlinePayment, hasUnrecordedPayment, recordingOn } from "./recording";
-import { dueInterval, paymentWindow, restInvoiceDue, restLines, termFor, tripEndDay, workflowKind, type InvoicePart, type PaymentWindow } from "./terms";
+import { corporateTerm, dueInterval, paymentWindow, restInvoiceDue, restLines, tripEndDay, workflowKind, type InvoicePart, type PaymentWindow } from "./terms";
 
 /**
  * Keeps a booking's Moneybird invoice in step with the booking (the client's choice, 13 Nov 2026):
@@ -373,8 +373,8 @@ export async function deleteDraft(id: string): Promise<void> {
  * window reaches the invoices made after it and no others.
  */
 export function invoiceTerm(r: Pick<Booking, "invoiceTermsDays">, partner: Pick<Partner, "paymentTermsDays"> | null): PaymentWindow | null {
-  if (!partner || !paymentWindow(r.invoiceTermsDays)) return null;
-  return termFor(partner.paymentTermsDays, r.invoiceTermsDays);
+  if (!partner) return null;
+  return corporateTerm(partner.paymentTermsDays, r.invoiceTermsDays);
 }
 
 /**
@@ -384,8 +384,8 @@ export function invoiceTerm(r: Pick<Booking, "invoiceTermsDays">, partner: Pick<
  */
 function rowTerm(r: Pick<Booking, "invoiceTermsDays">, partner: Pick<Partner, "paymentTermsDays"> | null, row: Pick<Row, "part" | "termDays">): PaymentWindow | null {
   const term = invoiceTerm(r, partner);
-  if (term != null || row.part === "full" || !partner || !paymentWindow(row.termDays)) return term;
-  return termFor(partner.paymentTermsDays, row.termDays);
+  if (term != null || row.part === "full" || !partner) return term;
+  return corporateTerm(partner.paymentTermsDays, row.termDays ?? r.invoiceTermsDays);
 }
 
 /**

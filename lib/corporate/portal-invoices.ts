@@ -14,8 +14,7 @@ import { corporateBookingOnMonthlyInvoice, corporateMonthlyTerms, corporatePayme
 export { isBillingPeriod };
 
 /**
- * A corporate booking belongs on the monthly invoice unless it was explicitly Immediate.
- * Unset booking terms follow the company: Immediate companies stay off the month, every other company is included.
+ * Every corporate booking belongs on the monthly invoice, including a booking whose stored terms were left unset.
  * Business and private occasions are treated the same.
  */
 function monthlyBooking(invoiceTermsDays: number | string | null | undefined, accountTerms: unknown) {
@@ -40,11 +39,9 @@ export type ConsolidatedInvoice = {
   lines: { requestId: string; reference: string; pickupAt: string | null; route: string; amountCents: number; unpaidCents: number; paid: boolean; status: string }[];
 };
 
-/** Credit invoices are due 3 or 7 days after issue. Pay-at-booking is due on the invoice date. */
+/** Corporate invoices are due 3 or 7 days after issue. A missing window defaults to 3 days. */
 export function invoiceDueDate(issueDate: string, paymentTermsDays: number | string | null | undefined) {
-  const days = corporatePaymentTerms(paymentTermsDays);
-  if (days == null) return issueDate;
-  return addDays(issueDate, days);
+  return addDays(issueDate, corporatePaymentTerms(paymentTermsDays));
 }
 
 /** A payment page the partner may open. Anything else stays off the billing table. */
@@ -98,6 +95,53 @@ function wholeCents(value: unknown) {
   return Number.isFinite(cents) ? cents : 0;
 }
 
+type InvoiceMoneyRow = {
+  requestId: string | null;
+  state: string;
+  sentAt: Date | null;
+  paidAt: Date | null;
+  totalCents: number | null;
+  unpaidCents: number | null;
+  number?: string | null;
+  url?: string | null;
+  paymentUrl?: string | null;
+  moneybirdId?: string | null;
+};
+
+/**
+ * A payment-window booking can have a booking-fee invoice and a rest invoice.
+ * The monthly line uses both: one paid part must not hide the unpaid part.
+ */
+function combineInvoiceRows(rows: InvoiceMoneyRow[]) {
+  const combined = new Map<string, InvoiceMoneyRow>();
+  for (const row of rows) {
+    if (!row.requestId) continue;
+    const current = combined.get(row.requestId);
+    if (!current) {
+      combined.set(row.requestId, { ...row });
+      continue;
+    }
+    const totalCents = (current.totalCents ?? 0) + (row.totalCents ?? 0);
+    const unpaidCents = (current.unpaidCents ?? current.totalCents ?? 0) + (row.unpaidCents ?? row.totalCents ?? 0);
+    const paid = unpaidCents <= 0 && (current.state === "paid" || Boolean(current.paidAt) || current.unpaidCents === 0) && (row.state === "paid" || Boolean(row.paidAt) || row.unpaidCents === 0);
+    combined.set(row.requestId, {
+      requestId: row.requestId,
+      state: paid ? "paid" : "open",
+      sentAt: [current.sentAt, row.sentAt].filter((value): value is Date => value instanceof Date).sort((a, b) => b.getTime() - a.getTime())[0] ?? null,
+      paidAt: paid
+        ? [current.paidAt, row.paidAt].filter((value): value is Date => value instanceof Date).sort((a, b) => b.getTime() - a.getTime())[0] ?? null
+        : null,
+      totalCents,
+      unpaidCents,
+      number: current.number ?? row.number ?? null,
+      url: current.url ?? row.url ?? null,
+      paymentUrl: current.paymentUrl ?? row.paymentUrl ?? null,
+      moneybirdId: current.moneybirdId ?? row.moneybirdId ?? null,
+    });
+  }
+  return combined;
+}
+
 /**
  * Moneybird publishes the hosted receipt when the invoice is sent. Older rows, and the local stand-in, can be missing it.
  * Fill the link in before the billing table is built, without rewriting totals from a stand-in that forgot the invoice.
@@ -122,7 +166,15 @@ async function attachHostedReceipts(invoices: { requestId: string | null; url: s
       if (patch.url) invoice.url = patch.url;
       if (patch.paymentUrl) invoice.paymentUrl = patch.paymentUrl;
       if (patch.url || patch.paymentUrl) {
-        await db.update(schema.moneybirdInvoices).set({ ...patch, updatedAt: new Date() }).where(eq(schema.moneybirdInvoices.moneybirdId, invoice.moneybirdId));
+        // Only the hosted link. The rest of the Moneybird patch includes columns this database may not have yet.
+        await db
+          .update(schema.moneybirdInvoices)
+          .set({
+            ...(patch.url ? { url: patch.url } : {}),
+            ...(patch.paymentUrl ? { paymentUrl: patch.paymentUrl } : {}),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.moneybirdInvoices.moneybirdId, invoice.moneybirdId));
       }
     } catch (err) {
       rethrowControlFlow(err);
@@ -237,7 +289,7 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
   }
 
   await attachHostedReceipts(invoices);
-  const byRequest = new Map(invoices.flatMap((row) => (row.requestId ? [[row.requestId, row] as const] : [])));
+  const byRequest = combineInvoiceRows(invoices);
   const paidAtByRequest = new Map<string, Date>();
   const paidCentsByRequest = new Map<string, number>();
   try {
@@ -463,7 +515,7 @@ export async function unpaidCreditLinesInPeriod(contactId: string, period: strin
     })
     .from(schema.moneybirdInvoices)
     .where(and(inArray(schema.moneybirdInvoices.requestId, credit.map((row) => row.id)), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)));
-  const byRequest = new Map(invoices.flatMap((row) => (row.requestId ? [[row.requestId, row] as const] : [])));
+  const byRequest = combineInvoiceRows(invoices);
   const paidRows = await db
     .select({
       requestId: schema.payments.requestId,

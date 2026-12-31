@@ -34,7 +34,7 @@ async function Profile() {
           billingHeading={p.billingAddressHeading}
           billingIntro={!details?.complete ? t.introMissing : t.intro}
           na={na}
-          paymentTerms={terms == null ? p.paymentTermsImmediate : interpolate(p.paymentTermsShort, { days: terms })}
+          paymentTerms={interpolate(p.paymentTermsShort, { days: terms })}
           initial={{
             companyName: profile?.companyName ?? "",
             kvkNumber: profile?.kvkNumber ?? "",

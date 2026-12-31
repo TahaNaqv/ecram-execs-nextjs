@@ -515,7 +515,7 @@ export async function refreshCorporatePeriodInvoice(accountId: string, period: s
   return periodRow(accountId, month);
 }
 
-/** Stamp the company's 3-day or 7-day terms on corporate bookings left unset or saved as retail Immediate. */
+/** Stamp the company's 3-day or 7-day terms on corporate bookings left unset or saved outside 3 and 7. */
 async function stampCorporateMonthlyTerms(accountId: string, requestId?: string) {
   const [contact] = await db
     .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays })
@@ -530,7 +530,12 @@ async function stampCorporateMonthlyTerms(accountId: string, requestId?: string)
     .where(
       and(
         eq(schema.quoteRequests.corporateContactId, accountId),
-        or(isNull(schema.quoteRequests.invoiceTermsDays), eq(schema.quoteRequests.invoiceTermsDays, 0), sql`${schema.quoteRequests.paymentPlan} is not null`),
+        or(
+          isNull(schema.quoteRequests.invoiceTermsDays),
+          eq(schema.quoteRequests.invoiceTermsDays, 0),
+          sql`${schema.quoteRequests.invoiceTermsDays} not in (3, 7)`,
+          sql`${schema.quoteRequests.paymentPlan} is not null`,
+        ),
         ...(requestId ? [eq(schema.quoteRequests.id, requestId)] : []),
       ),
     );
@@ -551,8 +556,8 @@ export async function refreshCorporateInvoiceForRequest(requestId: string) {
     .limit(1);
   if (!booking?.corporateContactId) return;
   await stampCorporateMonthlyTerms(booking.corporateContactId, booking.id);
-  const period = billingMonthOf(booking.pickupAt ?? booking.createdAt);
-  if (period) await refreshCorporatePeriodInvoice(booking.corporateContactId, period);
+  // A confirmed ride can land in a month whose invoice is already paid, and a changed pick-up can leave the old month.
+  await refreshCorporateAccountInvoices(booking.corporateContactId);
 }
 
 /** Refresh every stored month for one company from the live booking totals. */
@@ -566,6 +571,18 @@ export async function refreshCorporateAccountInvoices(accountId: string) {
     .where(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId));
   for (const row of stored) periods.add(canonicalPeriod(row.period));
   for (const period of periods) await refreshCorporatePeriodInvoice(accountId, period);
+}
+
+/** Pick up confirmed corporate rides that are not yet on their month's invoice. */
+export async function refreshAllCorporateAccountInvoices() {
+  const accounts = await db
+    .selectDistinct({ id: schema.quoteRequests.corporateContactId })
+    .from(schema.quoteRequests)
+    .where(sql`${schema.quoteRequests.corporateContactId} is not null and ${schema.quoteRequests.status} in ('confirmed', 'paid', 'completed')`);
+  for (const account of accounts) {
+    if (!account.id) continue;
+    await refreshCorporateAccountInvoices(account.id).catch((err) => console.error("[corporate] monthly invoice backfill failed", account.id, err));
+  }
 }
 
 export async function refreshConsolidatedPayments(accountId: string) {
