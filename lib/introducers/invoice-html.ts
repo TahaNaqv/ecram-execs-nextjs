@@ -69,7 +69,7 @@ export async function renderInvoiceHtml(input: {
     introducer_address: esc(input.introducer.legalBillingAddress ?? ""),
     introducer_kvk: esc(input.introducer.registrationNumber ?? "—"),
     introducer_vat_number: esc(input.introducer.vatNumber ?? "—"),
-    ecram_vat_number: esc(process.env.ECRAM_BTW_NUMBER?.trim() || "[TO BE FILLED — ECRAM EXECS BTW NO.]"),
+    ecram_vat_number: esc(process.env.ECRAM_BTW_NUMBER?.trim() || "NL870223653B01"),
     line_items_rows: input.invoice.lineItems.map(lineRow).join("\n") || `<tr><td colspan="4">No commission in this period.</td></tr>`,
     adjustment_row: "",
     introducer_bank_account_holder: esc(input.introducer.accountHolderName ?? ""),

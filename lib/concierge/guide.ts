@@ -14,14 +14,14 @@ export const fleetNames = () => FLEET.map((vehicle) => vehicle.name).join(", ");
 const quote = (label: string) => `"${label}"`;
 
 const PAY_AT_BOOKING =
-  "Payment is by card on the secure payment page of Mollie, our payment provider, and nothing is taken when the booking is submitted. Lead time is the ride date minus today. Under 6 days, and any ride 30 days or less ahead: a person confirms the booking, then the full price is charged. From 31 to 179 days ahead: a person confirms it, then the €12.50 service fee is charged, and the rest is charged to the same card 30 days before the ride. 180 days or more ahead: the booking is confirmed automatically and the €12.50 service fee is charged then; the rest is charged 30 days before the ride. The visitor is emailed 5 days before that later charge. The service fee is not refundable. Paying only the service fee does not make the booking paid. If the team cannot take a booking, everything paid is refunded, the service fee too.";
+  "Payment is online, by card or iDEAL, on the secure payment page of Mollie, our payment provider, and nothing is taken when the booking is submitted. Every booking is paid in full once it is confirmed, however far ahead the ride is. Lead time is the ride date minus today. Under 180 days ahead: a person confirms the booking, then the full price is due on the booking's page. 180 days or more ahead: the booking is confirmed automatically and the full price is due then. There is no later charge and no card is kept. The €12.50 service fee included in the price is not refundable. If the team cannot take a booking, everything paid is refunded, the service fee too.";
 const PAY_AFTER_APPROVAL =
   "Payment comes after approval: the details follow once the booking is approved. There is no payment before the booking manager has reviewed it.";
 
 export function siteGuide(dict: Dictionary, rules?: BookingRules): string {
   const payNow = mollieConfigured();
   const line7Paid =
-    "7. What follows: the visitor lands on their booking's page, and gets an email with a link back to it. A booking made 180 days or more ahead is confirmed automatically, and the service fee is charged then. Every other booking is reviewed by hand by the booking manager, who confirms it before any charge, or opens a conversation on that page to discuss it (for example to offer other cars).";
+    "7. What follows: the visitor lands on their booking's page, and gets an email with a link back to it. A booking made 180 days or more ahead is confirmed automatically, and the full price is due then. Every other booking is reviewed by hand by the booking manager, who confirms it before any charge, or opens a conversation on that page to discuss it (for example to offer other cars).";
   const b = dict.booking;
   const p = dict.portal;
   const c = dict.corporatePartner;

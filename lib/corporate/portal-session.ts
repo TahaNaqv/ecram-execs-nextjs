@@ -14,31 +14,31 @@ import { creditTerms, invoiceTerms } from "@/lib/payments/schedule";
 import { getCorporateContact } from "./access";
 import { ACCESS_COOKIE, hashToken } from "./otp";
 
-export type CorporatePaymentTerms = 0 | 3 | 7;
+export type CorporatePaymentTerms = 3 | 7;
 
-/** Company payment windows are Immediate (0), 3, or 7 days. Coerce driver values so a numeric string still counts. */
+/** Company payment windows are 3 or 7 days. Null, and the earlier Immediate value 0, mean pay at booking. */
 export function corporatePaymentTerms(value: unknown): CorporatePaymentTerms | null {
-  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return 0;
+  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return null;
   const days = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
-  return days === 0 || days === 3 || days === 7 ? days : null;
+  return days === 3 || days === 7 ? days : null;
 }
 
 /**
- * Invoice window stored on a corporate booking. Explicit Immediate stays Immediate.
- * Unset account terms use the 7-day monthly default, so a portal booking is not treated as pay-at-booking.
+ * Invoice window stored on a corporate booking. A company with no window pays at booking.
+ * New accounts start on 3 days.
  */
-export function corporateMonthlyTerms(value: unknown): CorporatePaymentTerms {
-  return corporatePaymentTerms(value) ?? 7;
+export function corporateMonthlyTerms(value: unknown): CorporatePaymentTerms | null {
+  return corporatePaymentTerms(value);
 }
 
 /**
- * Corporate rides settle on the monthly invoice unless the company itself is explicitly Immediate.
- * A booking saved as Immediate by the retail lead-time rules still follows the company's 3-day or 7-day terms.
- * Unset company terms use the 7-day monthly default.
+ * Corporate rides settle on the monthly invoice when the company is on a 3-day or 7-day window.
+ * A booking saved as pay-at-booking by the retail lead-time rules still follows the company's window.
+ * A company with no window pays at booking.
  */
 export function corporateBookingOnMonthlyInvoice(bookingTerms: unknown, accountTerms: unknown, corporate: boolean) {
   if (!corporate) return creditTerms(bookingTerms as number | string | null | undefined);
-  if (corporatePaymentTerms(accountTerms) === 0) {
+  if (corporatePaymentTerms(accountTerms) == null) {
     const days = invoiceTerms(bookingTerms as number | string | null | undefined);
     return typeof days === "number" && days > 0;
   }

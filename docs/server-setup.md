@@ -274,6 +274,11 @@ MONEYBIRD_LEDGER_RIDES=…          # revenue account (ledger_account id) for th
 MONEYBIRD_LEDGER_EXTRAS=…         # revenue account for the add-ons and the service fee
 CRON_SECRET=…                     # openssl rand -hex 24; protects the sweep below
 # MONEYBIRD_SINCE=2026-12-01T00:00:00+01:00   # optional: invoice bookings confirmed from this moment on
+# Optional: the invoice workflow per kind of invoice, by id (GET …/workflows.json). Without these the workflow is found
+# by its name ("3 days", "7 days", "receipt"), else Moneybird's default invoice workflow is used.
+# MONEYBIRD_WORKFLOW_CORPORATE_3=…  # companies on a 3-day payment window
+# MONEYBIRD_WORKFLOW_CORPORATE_7=…  # companies on a 7-day payment window
+# MONEYBIRD_WORKFLOW_PUBLIC=…       # everyone who pays in full on confirmation (due on the invoice date)
 ```
 
 Ledger ids: `curl -s -H "Authorization: Bearer $MONEYBIRD_TOKEN" https://moneybird.com/api/v2/$MONEYBIRD_ADMINISTRATION_ID/ledger_accounts.json`
@@ -300,6 +305,8 @@ payment is recorded on the booking's Moneybird invoice, and the team can refund 
 ```bash
 MOLLIE_API_KEY=live_…             # Mollie dashboard → Developers → API keys. A test_ key is refused on the live site.
 # MOLLIE_MONEYBIRD_RECORD=off     # only if the accountant connects Mollie in Moneybird (Moneybird then matches payments itself)
+# MOLLIE_MONEYBIRD_RECORD=test    # only for an acceptance test with a test_ key: test payments are then written onto the REAL
+#                                 # Moneybird invoices (marked paid). Off by default; remove it again when the test is over.
 ```
 
 `SITE_URL` must be the site's https address (Mollie sends the customer back there, and calls `/api/mollie/webhook`).

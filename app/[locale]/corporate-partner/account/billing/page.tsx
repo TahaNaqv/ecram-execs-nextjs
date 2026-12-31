@@ -60,7 +60,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <article className="border border-solid border-[#ffffff]/15 bg-[#ffffff]/[0.04] p-5">
           <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.paymentTerms}</p>
-          <p className={summaryValue}>{terms === 0 || terms == null ? p.paymentTermsImmediate : interpolate(p.paymentTermsNet, { days: terms })}</p>
+          <p className={summaryValue}>{terms == null ? p.paymentTermsImmediate : interpolate(p.paymentTermsNet, { days: terms })}</p>
         </article>
         <article className="border border-solid border-[#ffffff]/15 bg-[#ffffff]/[0.04] p-5">
           <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.billingEmail}</p>

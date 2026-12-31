@@ -1,21 +1,23 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { CORPORATE_TERM_DAYS, amsterdamToday } from "@/lib/admin/financials-shared";
+import { amsterdamToday } from "@/lib/admin/financials-shared";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
 import { spokenLocale, type Locale } from "@/lib/i18n/config";
-import { isCorporateBooking } from "@/lib/quotes/audience";
-import { formatCurrency } from "@/lib/pricing/rates";
-import { centsFromMoney, invoiceWorkflows, moneybird, moneyFromCents, MoneybirdError, salesTaxRates, type MoneybirdContact, type MoneybirdSalesInvoice } from "./client";
+import { localizedPath } from "@/lib/i18n/pathnames";
+import { mollieConfigured } from "@/lib/mollie/config";
+import { guestUrl } from "@/lib/quotes/guest-link";
+import { centsOf, formatCurrency } from "@/lib/pricing/rates";
+import { centsFromMoney, invoiceWorkflowFor, moneybird, moneyFromCents, MoneybirdError, salesTaxRates, type MoneybirdContact, type MoneybirdSalesInvoice } from "./client";
 import { externalInvoiceUrl, getInvoiceUrl, moneybirdConfig, publicInvoiceUrl } from "./config";
 export { getInvoiceUrl };
 import {
   creditSplit,
-  dueInDays,
   guestCustomerId,
   invoiceCents,
   invoiceLines,
   invoiceReference,
+  type InvoiceLine,
   lineGrossCents,
   netFromInclusive,
   partnerCustomerId,
@@ -23,8 +25,9 @@ import {
   type Rate,
 } from "./invoice";
 import { INVOICE_MAIL, INVOICE_WORDS } from "./words";
-import { balanceDueOn, daysBetween, serviceFeeCents } from "@/lib/payments/schedule";
+import { amsterdamDay, bookingBalanceDueOn, daysBetween, serviceFeeCents } from "@/lib/payments/schedule";
 import { hasOnlinePayment, hasUnrecordedPayment, recordingOn } from "./recording";
+import { dueInterval, paymentWindow, restInvoiceDue, restLines, termFor, tripEndDay, workflowKind, type InvoicePart, type PaymentWindow } from "./terms";
 
 /**
  * Keeps a booking's Moneybird invoice in step with the booking (the client's choice, 13 Nov 2026):
@@ -50,8 +53,10 @@ const SENT_STATES = ["open", "scheduled", "pending_payment", "reminded", "late",
 /** Sent but not settled: the sweeper asks Moneybird about these. */
 const OPEN_STATES = ["open", "scheduled", "pending_payment", "reminded", "late"] as const;
 /** Errors that a retry cannot fix until something changes; the sweeper leaves them to the team. */
-export const LASTING_ERRORS = ["billing_missing", "no_amount", "total_mismatch", "rejected", "fee_too_high"] as const;
+export const LASTING_ERRORS = ["billing_missing", "no_amount", "total_mismatch", "rejected", "fee_too_high", "fee_not_separable"] as const;
 const SINCE_KEY = "moneybird_since";
+/** Every invoice the portal makes is in English (the client, 30 Dec 2026: the Moneybird workflows are English too). */
+export const INVOICE_LOCALE: Locale = "en";
 
 export type Delivery = "Email" | "Manual";
 type Row = typeof t.$inferSelect;
@@ -85,6 +90,17 @@ const leaseFreeSql = () => sql`(${t.claimedAt} is null or ${t.claimedAt} < now()
 /** A kept service fee's invoice (the customer cancelled a booking paid at booking): reference EE-XXXXXX-FEE. */
 const FEE_SUFFIX = "-FEE";
 const isFeeRow = (row: Pick<Row, "reference">) => row.reference.endsWith(FEE_SUFFIX);
+
+/**
+ * A company on a payment window gets two invoices per booking (the client, 30 Dec 2026; lib/moneybird/terms.ts): the
+ * booking fee (part "booking_fee", reference EE-XXXXXX-BF) and the rest of the fare (part "rest", the booking's own
+ * reference). "The main invoice" below is the one that is not the booking fee's: "rest", or "full" for everyone else.
+ */
+const BOOKING_FEE_SUFFIX = "-BF";
+const isBookingFee = (row: Pick<Row, "part">) => row.part === "booking_fee";
+const partReference = (reference: string, part: InvoicePart, attempt: number) =>
+  part === "booking_fee" ? `${reference}${BOOKING_FEE_SUFFIX}${attempt > 1 ? `-R${attempt}` : ""}` : invoiceReference(reference, attempt);
+const mainPartSql = () => sql`${t.part} <> 'booking_fee'`;
 
 /** Cancelled before approval (not declined by the team), paid at booking, and never invoiced: the kept fee is invoiced. */
 async function feeInvoiceDue(requestId: string): Promise<boolean> {
@@ -174,6 +190,8 @@ export function fromInvoice(inv: MoneybirdSalesInvoice): Partial<Row> {
     ...(payment ? { paymentUrl: payment } : {}),
     sentAt: inv.sent_at ? new Date(inv.sent_at) : (SENT_STATES as readonly string[]).includes(state) ? new Date() : null,
     paidAt: state === "paid" ? (inv.paid_at ? new Date(inv.paid_at) : new Date()) : null,
+    // The due date as Moneybird has it (also after someone changed it there); a draft has none yet
+    ...(/^\d{4}-\d{2}-\d{2}$/.test(inv.due_date ?? "") ? { dueOn: inv.due_date! } : {}),
   };
 }
 
@@ -198,14 +216,33 @@ async function bookingStatus(requestId: string): Promise<string | null> {
 
 const invoiceable = (status: string | null) => status === "confirmed" || status === "paid" || status === "completed";
 
+/** The booking's main invoice (the whole booking, or the rest of the fare): never the booking fee's own invoice. */
 export async function liveInvoice(requestId: string): Promise<Row | null> {
   const [row] = await db
     .select()
     .from(t)
-    .where(and(eq(t.requestId, requestId), eq(t.kind, "invoice"), isNull(t.creditedAt)))
+    .where(and(eq(t.requestId, requestId), eq(t.kind, "invoice"), isNull(t.creditedAt), mainPartSql()))
     .limit(1);
   return row ?? null;
 }
+
+/** The booking fee's own invoice, for a company on a payment window. */
+export async function liveFeeInvoice(requestId: string): Promise<Row | null> {
+  const [row] = await db
+    .select()
+    .from(t)
+    .where(and(eq(t.requestId, requestId), eq(t.kind, "invoice"), isNull(t.creditedAt), eq(t.part, "booking_fee")))
+    .limit(1);
+  return row ?? null;
+}
+
+/** Every live invoice of the booking, the booking fee's first. */
+export async function liveInvoices(requestId: string): Promise<Row[]> {
+  const rows = await db.select().from(t).where(and(eq(t.requestId, requestId), eq(t.kind, "invoice"), isNull(t.creditedAt)));
+  return rows.sort((a, b) => Number(isBookingFee(b)) - Number(isBookingFee(a)));
+}
+
+const livePart = (requestId: string, part: InvoicePart) => (part === "booking_fee" ? liveFeeInvoice(requestId) : liveInvoice(requestId));
 
 /** What a partner's invoice needs before it may be sent: a Dutch invoice to a company carries its address. */
 export const billingComplete = (p: Pick<Partner, "billingStreet" | "billingPostcode" | "billingCity">) =>
@@ -331,16 +368,51 @@ export async function deleteDraft(id: string): Promise<void> {
 }
 
 /**
- * Days from today until the invoice is due. Paid at booking (the client's rules of 15 Nov 2026): the rest is due when it is
- * charged to the card, 30 days before the ride; everything paid already (plan C, a kept fee) is due at once. Otherwise the
- * corporate or guest payment term.
+ * The payment window the booking's invoice is made with, or null when it is paid in full on confirmation. Only a company
+ * account's booking made on a window has one; the account's window on the day the invoice is made counts, so a change of
+ * window reaches the invoices made after it and no others.
+ */
+export function invoiceTerm(r: Pick<Booking, "invoiceTermsDays">, partner: Pick<Partner, "paymentTermsDays"> | null): PaymentWindow | null {
+  if (!partner || !paymentWindow(r.invoiceTermsDays)) return null;
+  return termFor(partner.paymentTermsDays, r.invoiceTermsDays);
+}
+
+/**
+ * The same for one invoice row. A booking that already has its booking fee invoiced on a window keeps a window for the
+ * rest of the fare, also when the booking's own window was taken away afterwards: the row carries the fee invoice's
+ * (`termDays`, set when the row is made), and the account's window on the day counts when it still has one.
+ */
+function rowTerm(r: Pick<Booking, "invoiceTermsDays">, partner: Pick<Partner, "paymentTermsDays"> | null, row: Pick<Row, "part" | "termDays">): PaymentWindow | null {
+  const term = invoiceTerm(r, partner);
+  if (term != null || row.part === "full" || !partner || !paymentWindow(row.termDays)) return term;
+  return termFor(partner.paymentTermsDays, row.termDays);
+}
+
+/**
+ * Whether the invoice is paid online on the booking's page once it is confirmed: Mollie is on, and the booking was made
+ * under the pay-at-booking rules. Otherwise (Mollie off, a booking quoted by hand) it is paid by bank transfer before
+ * the ride, as it always was.
+ */
+const paidOnline = (r: Pick<Booking, "paymentPlan">) => mollieConfigured() && Boolean(r.paymentPlan);
+
+/**
+ * Days from today until the invoice is due (lib/moneybird/terms.ts). A company on a payment window: the window after the
+ * invoice date for the booking fee, the window after the trip for the rest. Everyone else pays in full on confirmation, so
+ * the invoice is due on its own date. A kept fee's invoice is paid already: due at once.
  */
 function firstDueDays(r: Booking, partner: Partner | null, row: Row): number {
-  const corporate = Boolean(partner) || isCorporateBooking(r);
-  if (corporate && (partner?.paymentTermsDays === 0 || r.invoiceTermsDays === 0)) return 0;
-  const balanceOn = isFeeRow(row) ? null : balanceDueOn(r.paymentPlan, r.pickupAt);
+  if (isFeeRow(row)) return 0;
   const today = amsterdamToday();
-  return r.paymentPlan ? (balanceOn ? Math.max(0, daysBetween(today, balanceOn)) : 0) : dueInDays(corporate, r.pickupAt, today, CORPORATE_TERM_DAYS);
+  const term = rowTerm(r, partner, row);
+  if (term == null) {
+    // Only a booking on the earlier fee-first way has a later card charge; its invoice is due that day
+    const balanceOn = bookingBalanceDueOn(r);
+    if (balanceOn) return Math.max(0, daysBetween(today, balanceOn));
+    if (paidOnline(r)) return 0;
+    // Not paid online: by bank transfer, by the day of the ride
+    return /^\d{4}-\d{2}-\d{2}/.test(r.pickupAt ?? "") ? Math.max(0, daysBetween(today, r.pickupAt!.slice(0, 10))) : 0;
+  }
+  return dueInterval({ part: row.part, term, today, tripEnd: tripEndDay(r.pickupAt, r.returnAt) });
 }
 
 /** YYYY-MM-DD, `days` after today in Amsterdam */
@@ -350,31 +422,21 @@ function daysFromToday(days: number): string {
   return at.toISOString().slice(0, 10);
 }
 
-async function createDraft(r: Booking, partner: Partner | null, row: Row, cents: number): Promise<MoneybirdSalesInvoice> {
-  const config = moneybirdConfig()!;
-  const locale = spokenLocale(r.locale);
-  const [rates, dict, workflows] = await Promise.all([
-    salesTaxRates(),
-    getDictionary(locale),
-    invoiceWorkflows().catch(() => null),
-  ]);
-  const workflowId = workflows?.[locale];
-  if (workflows && !workflowId) console.warn(`[moneybird] no ${locale} invoice workflow: ${r.reference} uses the default workflow, in its language`);
-  const contactId = await ensureContact(r, partner, workflowId);
-  const words = INVOICE_WORDS[locale];
-  // Close protection added after booking, more than 30 days out, is part of the total: its own line at its own VAT
-  const charges = isFeeRow(row)
-    ? []
-    : await db
-        .select({ description: schema.bookingCharges.description, cents: schema.bookingCharges.amountCents, vatBasisPoints: schema.bookingCharges.vatBasisPoints })
-        .from(schema.bookingCharges)
-        .where(and(eq(schema.bookingCharges.requestId, r.id), eq(schema.bookingCharges.billing, "balance"), eq(schema.bookingCharges.status, "active")));
-  // The customer cancelled a booking paid at booking: the service fee is not refunded, so it is invoiced on its own
-  const lines = isFeeRow(row)
-    ? [{ description: `${r.reference} · ${words.feeKept}`, cents, rate: "high" as const, ledger: "extras" as const }]
-    : invoiceLines(
+/** The booking fee excl. VAT (€12.50), as the booking's own price has it; 0 when the price has none. */
+const bookingFeeNet = (r: Pick<Booking, "priceEstimate">) => centsOf(r.priceEstimate?.fee) ?? 0;
+
+/** The booking's invoice lines for `cents`, the whole booking: its rides, add-ons and fee, and charges that joined its total. */
+async function fullLines(r: Booking, reference: string, cents: number): Promise<InvoiceLine[]> {
+  const locale = INVOICE_LOCALE;
+  const dict = await getDictionary(locale);
+  // Close protection added after booking that joined the total: its own line at its own VAT
+  const charges = await db
+    .select({ description: schema.bookingCharges.description, cents: schema.bookingCharges.amountCents, vatBasisPoints: schema.bookingCharges.vatBasisPoints })
+    .from(schema.bookingCharges)
+    .where(and(eq(schema.bookingCharges.requestId, r.id), eq(schema.bookingCharges.billing, "balance"), eq(schema.bookingCharges.status, "active")));
+  return invoiceLines(
     {
-      reference: row.reference,
+      reference,
       service: r.service,
       collection: r.collection,
       destination: r.destination,
@@ -392,8 +454,63 @@ async function createDraft(r: Booking, partner: Partner | null, row: Row, cents:
     { services: dict.services, addOns: dict.addOns },
     cents,
   );
-  const balanceOn = isFeeRow(row) ? null : balanceDueOn(r.paymentPlan, r.pickupAt);
+}
+
+/**
+ * Whether the booking gets two invoices (the booking fee, and the rest of the fare): a company on a payment window, whose
+ * price has the fee and whose lines let it be taken out at its own 21%. Otherwise it gets one invoice for everything.
+ */
+async function splitsInTwo(r: Booking, partner: Partner | null): Promise<boolean> {
+  if (invoiceTerm(r, partner) == null) return false;
+  const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null });
+  const fee = bookingFeeNet(r);
+  if (total == null || fee <= 0) return false;
+  const feeGross = lineGrossCents(fee, "high");
+  if (total <= feeGross) return false;
+  return restLines(await fullLines(r, r.reference, total), fee, INVOICE_WORDS[INVOICE_LOCALE].fee, total - feeGross) != null;
+}
+
+/** What the row's invoice is for, in cents incl. VAT: the kept fee, the booking fee, the rest of the fare, or everything. */
+function partCents(row: Row, r: Booking): number | null {
+  if (isFeeRow(row)) return serviceFeeCents(r.priceEstimate);
+  const total = invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null });
+  if (row.part === "full") return total;
+  const fee = bookingFeeNet(r);
+  if (fee <= 0) return null;
+  const feeGross = lineGrossCents(fee, "high");
+  if (isBookingFee(row)) return feeGross;
+  return total != null && total > feeGross ? total - feeGross : null;
+}
+
+async function createDraft(r: Booking, partner: Partner | null, row: Row, cents: number): Promise<MoneybirdSalesInvoice> {
+  const config = moneybirdConfig()!;
+  const locale = INVOICE_LOCALE;
+  const term = rowTerm(r, partner, row);
+  const [rates, workflowId] = await Promise.all([salesTaxRates(), invoiceWorkflowFor(workflowKind(term)).catch(() => undefined)]);
+  // Only a company's contact keeps the workflow as its own default; a guest's contact is left as Moneybird has it
+  const contactId = await ensureContact(r, partner, partner ? workflowId : undefined);
+  const words = INVOICE_WORDS[locale];
+  let lines: InvoiceLine[];
+  if (isFeeRow(row)) {
+    // The customer cancelled a booking paid at booking: the service fee is not refunded, so it is invoiced on its own
+    lines = [{ description: `${r.reference} · ${words.feeKept}`, cents, rate: "high", ledger: "extras" }];
+  } else if (isBookingFee(row)) {
+    // A company on a payment window: the booking fee on an invoice of its own, excl. VAT (Moneybird adds the 21%)
+    lines = [{ description: `${r.reference} · ${words.fee}`, cents: bookingFeeNet(r), rate: "high", ledger: "extras" }];
+  } else if (row.part === "rest") {
+    // … and the rest of the fare: the booking's lines without the fee
+    const fee = bookingFeeNet(r);
+    const rest = restLines(await fullLines(r, row.reference, cents + lineGrossCents(fee, "high")), fee, words.fee, cents);
+    if (!rest) throw new Error("fee_not_separable: the booking fee is not a 21% line of its own on this booking");
+    lines = rest;
+  } else lines = await fullLines(r, row.reference, cents);
+  const balanceOn = isFeeRow(row) || term != null ? null : bookingBalanceDueOn(r);
   const firstDue = firstDueDays(r, partner, row);
+  // A company's invoice carries the workflow's own payment conditions (the client's words: bank details and the invoice
+  // number as the reference). An invoice paid online on confirmation says so; any other is paid by bank transfer.
+  const conditions =
+    term != null ? null : balanceOn ? words.balanceByCard(longDay(balanceOn, locale)) : !isFeeRow(row) && paidOnline(r) ? words.payOnConfirmation : words.paymentConditions;
+  if (term !== row.termDays) await save(row.id, { termDays: term });
   return moneybird<MoneybirdSalesInvoice>("POST", "sales_invoices.json", {
     sales_invoice: {
       contact_id: contactId,
@@ -405,7 +522,7 @@ async function createDraft(r: Booking, partner: Partner | null, row: Row, cents:
       first_due_interval: firstDue,
       language: locale,
       ...(workflowId ? { workflow_id: workflowId } : {}),
-      payment_conditions: balanceOn ? words.balanceByCard(longDay(balanceOn, locale)) : words.paymentConditions,
+      ...(conditions ? { payment_conditions: conditions } : {}),
       details_attributes: lines.map((line) => ({
         description: line.description,
         price: moneyFromCents(line.cents),
@@ -422,8 +539,10 @@ async function createDraft(r: Booking, partner: Partner | null, row: Row, cents:
  * a greeting, the booking, and the due date Moneybird itself shows, so the two never disagree.
  */
 function invoiceEmail(r: Booking, partner: Partner | null, row: Row, inv: MoneybirdSalesInvoice, cents: number): string {
-  const locale = spokenLocale(r.locale);
+  const locale = INVOICE_LOCALE;
   const mail = INVOICE_MAIL[locale];
+  const term = rowTerm(r, partner, row);
+  const link = mollieConfigured() && !isFeeRow(row) ? payLink(r) : null;
   // A draft may not carry its due date yet: the same term the draft was made with gives the same day
   const due = /^\d{4}-\d{2}-\d{2}$/.test(inv.due_date ?? "") ? inv.due_date! : daysFromToday(firstDueDays(r, partner, row));
   const who = partner?.name || r.name;
@@ -436,7 +555,33 @@ function invoiceEmail(r: Booking, partner: Partner | null, row: Row, inv: Moneyb
     `${mail.reference}: ${r.reference}`,
     `${mail.outstanding}: ${formatCurrency(cents / 100)}`,
     `${mail.dueDate}: ${longDay(due, locale)}`,
+    ...(link ? ["", `${mail.payOnline}: ${link}`] : []),
+    // The email is written before the invoice has its number, so the sentence does not need one
+    ...(term != null ? [mail.payByBank(inv.invoice_id || null)] : []),
   ].join("\n");
+}
+
+/** The customer's own page for the booking, where it is paid online: the partner's portal, or the guest's link. */
+function payLink(r: Booking): string | null {
+  try {
+    const href = r.corporateContactId
+      ? `${process.env.SITE_URL ?? ""}${localizedPath("/corporate-partner/account/booking", spokenLocale(r.locale))}?ref=${encodeURIComponent(r.reference)}`
+      : guestUrl(r, spokenLocale(r.locale));
+    return /^https?:\/\//.test(href) ? href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A draft that waited (Moneybird was down, billing details were missing) is dated the day it is sent, so the days to its
+ * due date are worked out again for that day: the rest of the fare stays due the window after the trip.
+ */
+async function freshDue(inv: MoneybirdSalesInvoice, r: Booking, partner: Partner | null, row: Row): Promise<MoneybirdSalesInvoice> {
+  const have = Number(inv.first_due_interval);
+  const want = firstDueDays(r, partner, row);
+  if (inv.first_due_interval == null || !Number.isFinite(have) || have === want) return inv;
+  return moneybird<MoneybirdSalesInvoice>("PATCH", `sales_invoices/${inv.id}.json`, { sales_invoice: { first_due_interval: want } });
 }
 
 export async function send(inv: MoneybirdSalesInvoice, delivery: Delivery, email: string, message?: string): Promise<MoneybirdSalesInvoice> {
@@ -457,7 +602,7 @@ async function rowHasId(id: string): Promise<boolean> {
 
 /** Makes (or finishes) the booking's invoice on a leased row. */
 async function issue(row: Row, r: Booking, partner: Partner | null): Promise<SyncResult> {
-  const cents = isFeeRow(row) ? serviceFeeCents(r.priceEstimate) : invoiceCents({ quotedAmount: r.quotedAmount, priceEstimate: r.priceEstimate ?? null });
+  const cents = partCents(row, r);
   if (cents == null) {
     await release(row.id, { state: row.moneybirdId ? row.state : "failed", lastError: "no_amount" });
     return { status: "failed", error: "no_amount" };
@@ -499,6 +644,7 @@ async function issue(row: Row, r: Booking, partner: Partner | null): Promise<Syn
       await release(row.id, { state: "void", creditedAt: new Date(), lastError: null });
       return { status: "done" };
     }
+    inv = await freshDue(inv, r, partner, row);
     let sent = await send(inv, (row.delivery as Delivery) ?? "Email", recipient(r, partner), invoiceEmail(r, partner, row, inv, cents));
     if (!externalInvoiceUrl(sent)) {
       const fresh = await getInvoice(String(sent.id)).catch(() => null);
@@ -546,11 +692,60 @@ export async function syncBooking(requestId: string, opts: { deliver?: Delivery;
   if (!moneybirdConfig()) return { status: "off" };
   const status = await bookingStatus(requestId);
   if (status == null) return { status: "missing" };
-  const live = await liveInvoice(requestId);
+  const lives = await liveInvoices(requestId);
+  const main = lives.find((row) => !isBookingFee(row)) ?? null;
+  const fee = lives.find(isBookingFee) ?? null;
+
+  // Which invoices the booking has. What is there already decides it (a booking never changes between one invoice and
+  // two); otherwise a company on a payment window gets the booking fee's invoice now, and the rest of the fare once the
+  // trip is six months away or nearer.
+  let parts: InvoicePart[];
+  if (!invoiceable(status)) parts = lives.length > 0 ? lives.map((row) => row.part) : ["full"];
+  else if (main?.part === "full") parts = ["full"];
+  else {
+    const loaded = await loadBooking(requestId);
+    if (!loaded) return { status: "missing" };
+    // Invoiced again after a credit (a reissue, a new approval): the same shape as before, one invoice stays one
+    const before = fee || main ? null : await lastMainPart(requestId);
+    const two = Boolean(fee || main) || before === "rest" || (before !== "full" && (await splitsInTwo(loaded.r, loaded.partner)));
+    parts = !two ? ["full"] : main || restInvoiceDue(loaded.r.pickupAt, amsterdamToday()) ? ["booking_fee", "rest"] : ["booking_fee"];
+  }
+
+  // One after the other (one contact in Moneybird, never made twice at once); the result that most needs attention is told
+  const ORDER: SyncResult["status"][] = ["failed", "busy", "missing", "waiting", "skipped", "done", "off"];
+  let worst: SyncResult = { status: "done" };
+  for (const part of parts) {
+    const result = await syncPart(requestId, part, opts);
+    if (ORDER.indexOf(result.status) < ORDER.indexOf(worst.status)) worst = result;
+  }
+  return worst;
+}
+
+/** The part of the booking's last main invoice that was credited ("full" or "rest"); null when it never had one. */
+async function lastMainPart(requestId: string): Promise<InvoicePart | null> {
+  const [row] = await db
+    .select({ part: t.part })
+    .from(t)
+    // A kept service fee's own invoice (-FEE) says nothing about how the booking itself is invoiced
+    .where(and(eq(t.requestId, requestId), eq(t.kind, "invoice"), isNotNull(t.creditedAt), isNotNull(t.number), mainPartSql(), sql`${t.reference} not like ${`%${FEE_SUFFIX}`}`))
+    .orderBy(desc(t.createdAt))
+    .limit(1);
+  return row?.part ?? null;
+}
+
+/** One of the booking's invoices (see `syncBooking`): made, finished, or taken away while it was never sent. */
+async function syncPart(requestId: string, part: InvoicePart, opts: { deliver?: Delivery; force?: boolean; locale?: Locale }): Promise<SyncResult> {
+  const status = await bookingStatus(requestId);
+  if (status == null) return { status: "missing" };
+  const live = await livePart(requestId, part);
 
   let row: Row | null = null;
   if (invoiceable(status)) {
-    if (live && isSent(live)) return { status: "done" };
+    if (live && isSent(live)) {
+      // The ride's date may have moved: an invoice due the window after the trip follows it
+      await followTrip(live).catch((err) => console.error(`[moneybird] due date of ${live.reference}:`, describeError(err)));
+      return { status: "done" };
+    }
     if (live) {
       row = await lease(live.id);
       if (!row) return { status: "busy" };
@@ -560,10 +755,15 @@ export async function syncBooking(requestId: string, opts: { deliver?: Delivery;
       }
     } else {
       if (!opts.force && !(await invoiceEligible(requestId))) return { status: "skipped" };
+      // Never one invoice for everything beside a booking fee invoice, nor the other way round
+      const others = await liveInvoices(requestId);
+      if (part === "full" ? others.some((o) => o.part !== "full") : others.some((o) => o.part === "full")) return { status: "failed", error: "part_conflict" };
+      const feeTerm = part === "rest" ? (others.find(isBookingFee)?.termDays ?? null) : null;
       const [last] = await db
         .select({ attempt: t.attempt })
         .from(t)
-        .where(and(eq(t.requestId, requestId), eq(t.kind, "invoice")))
+        // The booking fee's invoice counts its own attempts
+        .where(and(eq(t.requestId, requestId), eq(t.kind, "invoice"), part === "booking_fee" ? eq(t.part, "booking_fee") : mainPartSql()))
         .orderBy(desc(t.attempt))
         .limit(1);
       const attempt = (last?.attempt ?? 0) + 1;
@@ -573,9 +773,11 @@ export async function syncBooking(requestId: string, opts: { deliver?: Delivery;
         .insert(t)
         .values({
           requestId,
-          reference: invoiceReference(booking.reference, attempt),
+          reference: partReference(booking.reference, part, attempt),
           attempt,
           kind: "invoice",
+          part,
+          termDays: feeTerm,
           state: "claimed",
           delivery: opts.deliver ?? "Email",
           claimedAt: new Date(),
@@ -586,7 +788,7 @@ export async function syncBooking(requestId: string, opts: { deliver?: Delivery;
     }
   } else if (!live) {
     // Cancelled by the customer before it was approved, with the service fee paid at booking: the fee is kept, and invoiced
-    if (!(await feeInvoiceDue(requestId))) return { status: "done" };
+    if (part !== "full" || !(await feeInvoiceDue(requestId))) return { status: "done" };
     const [booking] = await db.select({ reference: schema.quoteRequests.reference }).from(schema.quoteRequests).where(eq(schema.quoteRequests.id, requestId)).limit(1);
     if (!booking) return { status: "missing" };
     [row] = await db
@@ -640,12 +842,15 @@ const FEE_WORDS = new Set([INVOICE_WORDS.en.fee, INVOICE_WORDS.nl.fee]);
  * Moneybird stops sending reminders (only the fee, if any, stays open). When it was paid, the money is refunded by hand.
  * Until the credit has gone out, the team may change their mind about the fee: the unsent credit is made again.
  */
-export async function creditBooking(requestId: string, feeCents: number, adminId: string | null, opts: { keepFeeLine?: boolean; reissue?: boolean } = {}): Promise<SyncResult> {
+export async function creditBooking(requestId: string, feeCents: number, adminId: string | null, opts: { keepFeeLine?: boolean; reissue?: boolean; part?: "booking_fee" } = {}): Promise<SyncResult> {
   if (!moneybirdConfig()) return { status: "off" };
   const status = await bookingStatus(requestId);
+  // The booking fee's own invoice (a company on a payment window) is only ever credited for a cancelled booking, in full
+  const feePart = opts.part === "booking_fee";
+  if (feePart && (opts.reissue || opts.keepFeeLine || feeCents > 0)) return { status: "failed", error: "not_cancelled" };
   if (status !== "cancelled" && !opts.reissue) return { status: "failed", error: "not_cancelled" };
   if (opts.reissue && status !== "confirmed" && status !== "completed") return { status: "failed", error: "not_cancelled" };
-  const live = await liveInvoice(requestId);
+  const live = feePart ? await liveFeeInvoice(requestId) : await liveInvoice(requestId);
   if (!live || !isSent(live) || !live.moneybirdId) return { status: "failed", error: "nothing_to_credit" };
   // A payment taken online but not yet recorded on the invoice: record it first (lib/mollie), or the credit would
   // settle an invoice the customer had already paid
@@ -674,7 +879,7 @@ export async function creditBooking(requestId: string, feeCents: number, adminId
       if (!credit) {
         [credit] = await db
           .insert(t)
-          .values({ requestId, reference: live.reference, attempt: live.attempt, kind: "credit", creditOf: live.id, state: "claimed", delivery: live.delivery, feeCents: fee, keepFeeLine: Boolean(opts.keepFeeLine), claimedAt: new Date() })
+          .values({ requestId, reference: live.reference, attempt: live.attempt, kind: "credit", part: live.part, creditOf: live.id, state: "claimed", delivery: live.delivery, feeCents: fee, keepFeeLine: Boolean(opts.keepFeeLine), claimedAt: new Date() })
           .onConflictDoNothing()
           .returning();
         if (!credit) {
@@ -730,8 +935,7 @@ export async function creditBooking(requestId: string, feeCents: number, adminId
           group.cents += gross;
           groups.set(key, group);
         }
-        const [booking] = await db.select({ locale: schema.quoteRequests.locale }).from(schema.quoteRequests).where(eq(schema.quoteRequests.id, requestId)).limit(1);
-        const creditLocale = spokenLocale(booking?.locale);
+        const creditLocale = INVOICE_LOCALE;
         const words = INVOICE_WORDS[creditLocale];
         const label = `${words.credit(live.number ?? live.reference)} (${words.cancellationFee}: ${formatCurrency(keep / 100)})`;
         cr = await moneybird<MoneybirdSalesInvoice>("PATCH", `sales_invoices/${cr.id}.json`, {
@@ -750,8 +954,7 @@ export async function creditBooking(requestId: string, feeCents: number, adminId
           },
         });
       } else if (!invoiceSent(cr)) {
-        const [booking] = await db.select({ locale: schema.quoteRequests.locale }).from(schema.quoteRequests).where(eq(schema.quoteRequests.id, requestId)).limit(1);
-        const creditLocale = spokenLocale(booking?.locale);
+        const creditLocale = INVOICE_LOCALE;
         cr = await moneybird<MoneybirdSalesInvoice>("PATCH", `sales_invoices/${cr.id}.json`, {
           sales_invoice: { language: creditLocale },
         });
@@ -798,7 +1001,9 @@ async function refresh(row: Row): Promise<void> {
   try {
     const inv = await getInvoice(row.moneybirdId);
     // Removed in Moneybird by the accountant: keep our record, say so
-    await release(row.id, inv ? { ...fromInvoice(inv), lastError: null } : { lastError: "rejected: removed in Moneybird" });
+    // A due date that could not follow the ride stays noted while the invoice is open (the team's to-do)
+    const keep = row.lastError?.startsWith(DUE_NOT_FOLLOWED) && inv && (OPEN_STATES as readonly string[]).includes(String(inv.state)) ? row.lastError : null;
+    await release(row.id, inv ? { ...fromInvoice(inv), lastError: keep } : { lastError: "rejected: removed in Moneybird" });
     // Settled balance feeds paymentStatus / Financials Paid (not booking Status alone).
     if (row.requestId) {
       const { syncBookingPaymentStatus } = await import("@/lib/mollie/pay");
@@ -832,27 +1037,39 @@ export async function sweepMoneybird(limit = 40): Promise<{ retried: number; pic
     retried++;
     if (row.kind === "credit" && row.requestId) {
       const open = await bookingStatus(row.requestId);
-      await creditBooking(row.requestId, row.feeCents ?? 0, null, { reissue: open !== "cancelled" });
+      if (isBookingFee(row)) await creditBooking(row.requestId, 0, null, { part: "booking_fee" });
+      else await creditBooking(row.requestId, row.feeCents ?? 0, null, { reissue: open !== "cancelled" });
     } else await syncBooking(row.requestId!);
   }
 
   // Credits that went out while the invoice they credit was not yet marked: settle it and mark it
-  const unsettled = await db.execute<{ request_id: string; fee_cents: number | null }>(sql`
-    select c.request_id, c.fee_cents
+  const unsettled = await db.execute<{ request_id: string; fee_cents: number | null; part: string }>(sql`
+    select c.request_id, c.fee_cents, c.part
     from ${t} c join ${t} i on i.id = c.credit_of
     where c.kind = 'credit' and c.number is not null and i.credited_at is null and c.request_id is not null
     limit ${limit}
   `);
   for (const row of unsettled) {
     retried++;
-    await creditBooking(row.request_id, row.fee_cents ?? 0, null);
+    if (row.part === "booking_fee") await creditBooking(row.request_id, 0, null, { part: "booking_fee" });
+    else await creditBooking(row.request_id, row.fee_cents ?? 0, null);
   }
 
   const missing = await db.execute<{ id: string }>(sql`
     select q.id
     from ${schema.quoteRequests} q
-    where q.status in ('confirmed', 'completed')
-      and not exists (select 1 from ${t} m where m.request_id = q.id and m.kind = 'invoice' and m.credited_at is null)
+    where q.status in ('confirmed', 'paid', 'completed')
+      and (
+        (q.status <> 'paid' and not exists (select 1 from ${t} m where m.request_id = q.id and m.kind = 'invoice' and m.credited_at is null))
+        -- A company on a payment window: the booking fee's invoice is out, and the trip is now six months away or nearer,
+        -- so the rest of the fare is invoiced (the client, 30 Dec 2026). This is the job that sends that second invoice, also once
+        -- the team has marked the booking Paid (a Paid booking with no invoice at all is left as before).
+        or (
+          exists (select 1 from ${t} m where m.request_id = q.id and m.kind = 'invoice' and m.credited_at is null and m.part = 'booking_fee')
+          and not exists (select 1 from ${t} m where m.request_id = q.id and m.kind = 'invoice' and m.credited_at is null and m.part <> 'booking_fee')
+          and (q.pickup_at is null or q.pickup_at::date <= (${amsterdamToday()}::date + interval '6 months'))
+        )
+      )
       and ${eligibleSql(since)}
     order by q.updated_at asc
     limit ${limit}
@@ -860,6 +1077,12 @@ export async function sweepMoneybird(limit = 40): Promise<{ retried: number; pic
   for (const { id } of missing) {
     picked++;
     await syncBooking(id);
+  }
+
+  // Open invoices due the window after the trip whose ride has moved since: the due date follows (not one the team set)
+  for (const row of await tripMoved(Math.min(limit, 10))) {
+    retried++;
+    await followTrip(row).catch((err) => console.error(`[moneybird] due date of ${row.reference}:`, describeError(err)));
   }
 
   const open = await db
@@ -884,6 +1107,163 @@ export async function reissueBooking(requestId: string, adminId: string | null):
   return syncBooking(requestId, { deliver: "Email", locale: "en" });
 }
 
+const DUE_NOT_FOLLOWED = "due_not_followed";
+/** A due date is never set further than this after the invoice date (a slip of the hand in the year) */
+const MAX_DUE_DAYS = 366;
+
+/** A real calendar day, written YYYY-MM-DD (2027-02-30 is not one). */
+function isCalendarDay(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const at = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(at.getTime()) && at.toISOString().slice(0, 10) === value;
+}
+
+/**
+ * Sets a sent, open invoice's due date in Moneybird, under the row's lease (released here). Moneybird works a due date
+ * out from the invoice date and the days after it (`first_due_interval`), so those days are set, and the date Moneybird
+ * then shows is checked and kept. `want` gives the day once the invoice (and so its invoice date) has been read; null:
+ * leave it.
+ */
+async function setDue(row: Row, want: (invoiceDate: string, inv: MoneybirdSalesInvoice) => string | null, extra: Partial<Row> = {}): Promise<SyncResult & { dueOn?: string }> {
+  try {
+    const inv = await getInvoice(row.moneybirdId!);
+    if (!inv) {
+      await release(row.id, { lastError: "rejected: removed in Moneybird" });
+      return { status: "failed", error: "not_open" };
+    }
+    if (!(OPEN_STATES as readonly string[]).includes(String(inv.state))) {
+      await release(row.id, { ...fromInvoice(inv) });
+      return { status: "failed", error: "not_open" };
+    }
+    const invoiceDate = isCalendarDay(inv.invoice_date ?? "") ? inv.invoice_date! : row.sentAt ? amsterdamDay(row.sentAt) : null;
+    if (!invoiceDate) {
+      await release(row.id);
+      return { status: "failed", error: "no_invoice_date" };
+    }
+    const dueOn = want(invoiceDate, inv);
+    if (dueOn == null || dueOn === inv.due_date) {
+      await release(row.id, { ...fromInvoice(inv), ...(dueOn != null ? extra : {}), ...(dueOn != null ? { lastError: null } : {}) });
+      return { status: "done", dueOn: dueOn ?? undefined };
+    }
+    const days = daysBetween(invoiceDate, dueOn);
+    if (days < 0) {
+      await release(row.id);
+      return { status: "failed", error: "before_invoice_date" };
+    }
+    if (days > MAX_DUE_DAYS) {
+      await release(row.id);
+      return { status: "failed", error: "too_late" };
+    }
+    let changed = await moneybird<MoneybirdSalesInvoice>("PATCH", `sales_invoices/${inv.id}.json`, { sales_invoice: { first_due_interval: days } });
+    // A write is checked by its own answer; only when that carries no due date is the invoice read again
+    if (!changed?.due_date) changed = (await getInvoice(String(inv.id))) ?? changed;
+    if (changed?.due_date !== dueOn) {
+      const error = `rejected: Moneybird kept the due date ${changed?.due_date ?? "unknown"}`;
+      await release(row.id, { ...(changed ? fromInvoice(changed) : {}) });
+      return { status: "failed", error };
+    }
+    await release(row.id, { ...fromInvoice(changed), dueOn, ...extra, lastError: null });
+    return { status: "done", dueOn };
+  } catch (err) {
+    const error = describeError(err);
+    console.error(`[moneybird] due date of ${row.reference} could not be changed:`, error);
+    // The invoice itself is fine: the error is told to whoever asked, not kept on the row here
+    await release(row.id);
+    return { status: "failed", error };
+  }
+}
+
+const dueOpen = (row: Row) => row.kind === "invoice" && Boolean(row.moneybirdId) && isSent(row) && !row.creditedAt && (OPEN_STATES as readonly string[]).includes(row.state);
+
+/**
+ * Changes the due date of one sent invoice (the client, 30 Dec 2026): for this invoice only, the account's payment window
+ * stays as it is. Only an invoice that is still open, to a real day from its invoice date to a year after it. From then
+ * on the date is the team's: it no longer follows the ride's date.
+ */
+export async function changeDueDate(rowId: string, dueOn: string, adminId: string | null): Promise<SyncResult> {
+  if (!moneybirdConfig()) return { status: "off" };
+  if (!isCalendarDay(dueOn)) return { status: "failed", error: "invalid_date" };
+  const [found] = await db.select().from(t).where(eq(t.id, rowId)).limit(1);
+  if (!found) return { status: "missing" };
+  if (!dueOpen(found)) return { status: "failed", error: "not_open" };
+  const row = await lease(found.id);
+  if (!row) return { status: "busy" };
+  const result = await setDue(row, () => dueOn, { dueEditedAt: new Date(), dueEditedBy: adminId });
+  if (result.status === "done" && row.requestId) {
+    await db.insert(schema.requestEvents).values({ requestId: row.requestId, adminId, event: "mb_due", params: { number: row.number ?? row.reference, date: dueOn } });
+  }
+  return { status: result.status, ...(result.status === "failed" ? { error: result.error } : {}) } as SyncResult;
+}
+
+/**
+ * The day an invoice due the window after the trip should be due, for the ride as it is now. Null when that day is not
+ * after `from` (the invoice's own date): such an invoice is due on its date, and is left as it is.
+ */
+function dueAfterTrip(r: Pick<Booking, "pickupAt" | "returnAt">, term: number, from: string): string | null {
+  const end = tripEndDay(r.pickupAt, r.returnAt);
+  if (!end) return null;
+  const at = new Date(`${end}T12:00:00Z`);
+  at.setUTCDate(at.getUTCDate() + term);
+  const day = at.toISOString().slice(0, 10);
+  return day > from ? day : null;
+}
+
+/**
+ * The ride's date changed after the invoice went out: an open invoice due the window after the trip (the rest of the
+ * fare, or a company's single invoice) gets its due date moved with it. Not the booking fee's (due the window after its
+ * own date), not one whose date the team set by hand. When Moneybird will not take it, that is kept on the row and
+ * becomes a to-do for the team (lib/admin/todos.ts); it is tried again only when the ride moves again.
+ */
+async function followTrip(found: Row): Promise<void> {
+  if (!found.requestId || !dueOpen(found) || isBookingFee(found) || isFeeRow(found) || found.dueEditedAt || !found.dueOn) return;
+  const term = paymentWindow(found.termDays);
+  if (!term) return;
+  const [r] = await db
+    .select({ pickupAt: schema.quoteRequests.pickupAt, returnAt: schema.quoteRequests.returnAt })
+    .from(schema.quoteRequests)
+    .where(eq(schema.quoteRequests.id, found.requestId))
+    .limit(1);
+  if (!r) return;
+  // Without Moneybird: the day it should be, as near as our own record tells (the sent day stands in for the invoice date)
+  const guess = dueAfterTrip(r, term, found.sentAt ? amsterdamDay(found.sentAt) : found.dueOn);
+  if (!guess || guess === found.dueOn || found.lastError?.startsWith(`${DUE_NOT_FOLLOWED}: ${guess}`)) return;
+  const row = await lease(found.id);
+  if (!row) return;
+  const result = await setDue(row, (invoiceDate) => dueAfterTrip(r, term, invoiceDate));
+  if (result.status === "failed") {
+    await save(found.id, { lastError: `${DUE_NOT_FOLLOWED}: ${guess} (${result.error})`.slice(0, 500) });
+  }
+}
+
+/** Open invoices due the window after the trip whose stored due date no longer matches the ride (see `followTrip`). */
+async function tripMoved(limit: number): Promise<Row[]> {
+  const ids = await db.execute<{ id: string }>(sql`
+    select m.id
+    from ${t} m join ${schema.quoteRequests} q on q.id = m.request_id
+    cross join lateral (select (greatest(q.pickup_at::date, q.return_at::date) + m.term_days) as want) w
+    where m.kind = 'invoice' and m.credited_at is null and m.number is not null and m.part <> 'booking_fee'
+      and m.term_days in (3, 7) and m.due_edited_at is null and m.due_on is not null and m.sent_at is not null
+      and m.state in (${sql.join(OPEN_STATES.map((state) => sql`${state}`), sql`, `)})
+      and q.pickup_at is not null
+      and w.want <> m.due_on and w.want > (m.sent_at at time zone 'Europe/Amsterdam')::date
+      and (m.last_error is null or m.last_error not like ${`${DUE_NOT_FOLLOWED}: `} || w.want::text || '%')
+      and (m.claimed_at is null or m.claimed_at < now() - make_interval(mins => ${LEASE_MINUTES}))
+    order by m.updated_at asc
+    limit ${limit}
+  `);
+  if (ids.length === 0) return [];
+  return db.select().from(t).where(inArray(t.id, ids.map((row) => row.id)));
+}
+
+/**
+ * The invoice a message about the booking links to: its main invoice, or (a company on a payment window whose trip is
+ * more than six months away) the booking fee's, the only one it has so far.
+ */
+export async function linkedInvoice(requestId: string): Promise<Row | null> {
+  const lives = await liveInvoices(requestId);
+  return lives.find((row) => !isBookingFee(row)) ?? lives[0] ?? null;
+}
+
 /** The booking's invoices for the admin, newest first. */
 export async function invoicesFor(requestId: string): Promise<Row[]> {
   return db.select().from(t).where(eq(t.requestId, requestId)).orderBy(desc(t.createdAt));
@@ -894,16 +1274,17 @@ export async function invoicesFor(requestId: string): Promise<Row[]> {
  * stay confirmed, be completed, or be cancelled (and then credited), but not go back to being an open request.
  */
 export async function invoiceBlocksStatus(requestId: string, to: string): Promise<boolean> {
-  const live = await liveInvoice(requestId);
+  const [live, fee] = await Promise.all([liveInvoice(requestId), liveFeeInvoice(requestId)]);
   // A kept service fee's own invoice (cancelled before approval) stands for the booking: it cannot come back to life
   // with only the fee invoiced. It is credited first (in Moneybird), or the booking is made again.
   if (live && isFeeRow(live) && isSent(live)) return to !== "cancelled";
   if (to === "confirmed" || to === "paid" || to === "completed" || to === "cancelled") return false;
-  return Boolean(live && isSent(live));
+  // A company's booking fee invoice counts as much as the main one
+  return Boolean((live && isSent(live)) || (fee && isSent(fee)));
 }
 
 /** A booking whose invoice is out and not paid cannot be deleted: credit it first (cancel the booking), so the books stay right. */
 export async function invoiceBlocksDelete(requestId: string): Promise<boolean> {
-  const live = await liveInvoice(requestId);
-  return Boolean(live && isSent(live) && live.state !== "paid");
+  const lives = await liveInvoices(requestId);
+  return lives.some((row) => isSent(row) && row.state !== "paid");
 }

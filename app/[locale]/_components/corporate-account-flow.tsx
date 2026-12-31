@@ -32,7 +32,7 @@ export type AccountFlowCopy = Record<
   | "labelPhone" | "labelPhoneCountry" | "phBookerPhone" | "labelBillingVat" | "phBillingVat" | "labelBillingEmail" | "phBillingEmail"
   | "consentLabel" | "privacyNote" | "privacyLink"
   | "labelPreferredVehicle" | "labelPreferredContact" | "labelPaymentWindow" | "optNoPreference" | "optContactEmail" | "optContactPhone"
-  | "optPayByCard" | "optDays0" | "optDays3" | "optDays7" | "paymentWindowHint"
+  | "optDays3" | "optDays7" | "paymentWindowHint"
   | "sendCode" | "sendResetCode" | "sending" | "verifyHeading" | "verifyIntro" | "resetVerifyHeading" | "resetVerifyIntro" | "verifyCta" | "verifying"
   | "passwordHeading" | "passwordIntro" | "resetPasswordHeading" | "resetPasswordIntro"
   | "labelCode" | "phCode" | "labelNewPassword" | "labelConfirmPassword" | "passwordHint" | "createAccountCta" | "creating"
@@ -356,9 +356,7 @@ function RequestForm({
               </select>
             </Field>
             <Field idPrefix="c" label={t.labelPaymentWindow} name="requestedPaymentTermsDays" className="md:col-span-2">
-              <select id="c-requestedPaymentTermsDays" name="requestedPaymentTermsDays" defaultValue={v.requestedPaymentTermsDays ?? ""} aria-describedby="c-requestedPaymentTermsDays-hint" className={`${fieldInput} bg-transparent [&>option]:text-[#0a0a0b]`}>
-                <option value="">{t.optPayByCard}</option>
-                <option value="0">{t.optDays0}</option>
+              <select id="c-requestedPaymentTermsDays" name="requestedPaymentTermsDays" defaultValue={v.requestedPaymentTermsDays ?? "3"} aria-describedby="c-requestedPaymentTermsDays-hint" className={`${fieldInput} bg-transparent [&>option]:text-[#0a0a0b]`}>
                 <option value="3">{t.optDays3}</option>
                 <option value="7">{t.optDays7}</option>
               </select>

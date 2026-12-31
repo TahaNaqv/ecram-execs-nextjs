@@ -226,16 +226,6 @@ export function creditSplit<T extends { cents: number }>(groups: T[], feeCents: 
   }).filter((group) => group.cents > 0);
 }
 
-/** Days until the invoice is due: a partner's term, or for a website booking the days left until the ride (at least 0). */
-export function dueInDays(corporate: boolean, pickupAt: string | null, today: string, partnerTermDays: number): number {
-  if (corporate) return partnerTermDays;
-  if (!pickupAt) return 0;
-  const ride = Date.parse(`${pickupAt.slice(0, 10)}T00:00:00Z`);
-  const now = Date.parse(`${today}T00:00:00Z`);
-  if (!Number.isFinite(ride) || !Number.isFinite(now)) return 0;
-  return Math.max(0, Math.round((ride - now) / 86_400_000));
-}
-
 /** The booking's reference on its Moneybird invoice: EE-1234 the first time, EE-1234-R2 after a credit and a new confirm. */
 export const invoiceReference = (reference: string, attempt: number) => (attempt > 1 ? `${reference}-R${attempt}` : reference);
 

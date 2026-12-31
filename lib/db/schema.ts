@@ -122,7 +122,7 @@ export const quoteRequests = pgTable(
     // 30 days before, approved by itself), B = fee now, the rest 30 days before, C = 30 days or less (everything now).
     // Null for a booking made before these rules, or one with no date or price yet: it is paid in full after approval.
     paymentPlan: text("payment_plan", { enum: ["A", "B", "C"] }),
-    /** Corporate invoice terms for the balance (0 Immediate, 3 or 7 days; 14 and 30 remain on older bookings). Null: the saved card is charged. */
+    /** Corporate invoice terms for the balance: 3 or 7 days. Null: pay at booking (the earlier Immediate value 0 is stored as null). */
     invoiceTermsDays: integer("invoice_terms_days"),
     /** How the guest said they found Ecram Execs. */
     hearAbout: text("hear_about"),
@@ -160,6 +160,14 @@ export const quoteRequests = pgTable(
     paidNotifiedAt: timestamp("paid_notified_at", { withTimezone: true }),
     /** Set by "Decline and refund": the team could not take the booking, so everything paid goes back. */
     declinedAt: timestamp("declined_at", { withTimezone: true }),
+    /**
+     * The team's corrections to the ride receipt (lib/receipt/rules.ts): the plate of the car that drove, when the ride
+     * started and ended (Dutch wall clock, like pickupAt) and its distance. Null: the automatic value is printed.
+     */
+    receiptPlate: text("receipt_plate"),
+    receiptStartAt: timestamp("receipt_start_at", { mode: "string" }),
+    receiptEndAt: timestamp("receipt_end_at", { mode: "string" }),
+    receiptDistanceKm: numeric("receipt_distance_km", { precision: 7, scale: 1 }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -183,8 +191,9 @@ export const quoteRequests = pgTable(
     index("quote_requests_entity_trgm").using("gin", sql`${t.entity} gin_trgm_ops`),
     check("quote_requests_vehicle_count_positive", sql`${t.vehicleCount} >= 1`),
     check("quote_requests_quoted_nonneg", sql`${t.quotedAmount} is null or ${t.quotedAmount} >= 0`),
-    check("quote_requests_invoice_terms", sql`${t.invoiceTermsDays} is null or ${t.invoiceTermsDays} in (0, 3, 7, 14, 30)`),
+    check("quote_requests_invoice_terms", sql`${t.invoiceTermsDays} is null or ${t.invoiceTermsDays} in (3, 7)`),
     check("quote_requests_po_reference", sql`${t.poReference} is null or char_length(${t.poReference}) <= 60`),
+    check("quote_requests_receipt_distance", sql`${t.receiptDistanceKm} is null or ${t.receiptDistanceKm} >= 0`),
     check(
       "quote_requests_journey_required",
       sql`${t.service} = 'bespoke' OR (${t.collection} IS NOT NULL AND ${t.pickupAt} IS NOT NULL AND (${t.destination} IS NOT NULL OR (${t.service} = 'hourly' AND ${t.durationHours} IS NOT NULL)))`,
@@ -374,6 +383,18 @@ export const moneybirdInvoices = pgTable(
     /** 1 for the booking's first invoice, 2 after it was credited and the booking confirmed again, … */
     attempt: integer("attempt").notNull().default(1),
     kind: text("kind", { enum: ["invoice", "credit"] }).notNull(),
+    /**
+     * A company on a payment window gets two invoices per booking (the client, 30 Dec 2026): "booking_fee" (the €12.50
+     * fee, due the window after the invoice date) and "rest" (the rest of the fare, due the window after the trip).
+     * Every other invoice is "full". A credit carries the part of the invoice it credits.
+     */
+    part: text("part", { enum: ["full", "booking_fee", "rest"] }).notNull().default("full"),
+    /** The payment window (days) the invoice was made with. A later change of the account's window does not touch it. */
+    termDays: integer("term_days"),
+    /** The due date Moneybird shows, read back from it (and after the team changes it for this one invoice). */
+    dueOn: date("due_on", { mode: "string" }),
+    dueEditedAt: timestamp("due_edited_at", { withTimezone: true }),
+    dueEditedBy: uuid("due_edited_by").references((): AnyPgColumn => adminUsers.id, { onDelete: "set null" }),
     creditOf: uuid("credit_of").references((): AnyPgColumn => moneybirdInvoices.id),
     moneybirdId: text("moneybird_id"),
     /** The invoice number, once Moneybird has sent it. */
@@ -403,13 +424,15 @@ export const moneybirdInvoices = pgTable(
   },
   (t) => [
     index("moneybird_invoices_request_idx").on(t.requestId, t.createdAt),
-    // One live invoice per booking: a second confirm, or two people at once, cannot make another
-    uniqueIndex("moneybird_invoices_live_key").on(t.requestId).where(sql`${t.kind} = 'invoice' AND ${t.creditedAt} IS NULL`),
+    // One live booking-fee invoice and one live main invoice (full or rest) per booking: a second confirm, or two people
+    // at once, cannot make another
+    uniqueIndex("moneybird_invoices_live_key").on(t.requestId, sql`((${t.part} = 'booking_fee'))`).where(sql`${t.kind} = 'invoice' AND ${t.creditedAt} IS NULL`),
     // One credit per invoice
     uniqueIndex("moneybird_invoices_credit_key").on(t.creditOf).where(sql`${t.kind} = 'credit'`),
     uniqueIndex("moneybird_invoices_moneybird_key").on(t.moneybirdId),
     index("moneybird_invoices_state_idx").on(t.state),
     check("moneybird_invoices_kind", sql`${t.kind} in ('invoice', 'credit')`),
+    check("moneybird_invoices_part", sql`${t.part} in ('full', 'booking_fee', 'rest')`),
     check("moneybird_invoices_credit_link", sql`(${t.kind} = 'credit') = (${t.creditOf} IS NOT NULL)`),
   ],
 );
@@ -839,7 +862,8 @@ export const corporateContacts = pgTable(
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     marketingConsent: boolean("marketing_consent").notNull().default(false),
     preferredContact: text("preferred_contact"),
-    paymentTermsDays: integer("payment_terms_days").default(7),
+    /** Days after the invoice date (fee) or after the trip (rest) that a corporate invoice is due: 3 or 7. Null: no credit terms, pays at booking. New accounts start on 3. */
+    paymentTermsDays: integer("payment_terms_days").default(3),
     /** The payment window the partner asked for when signing up (28 Nov 2026). Nothing until the team sets paymentTermsDays. */
     requestedPaymentTermsDays: integer("requested_payment_terms_days"),
     /** Fleet vehicle key the partner prefers, or null when none is assigned. */
@@ -868,9 +892,9 @@ export const corporateContacts = pgTable(
     index("corporate_contacts_domain_idx").on(t.emailDomain),
     index("corporate_contacts_company_trgm").using("gin", sql`${t.companyName} gin_trgm_ops`),
     index("corporate_contacts_name_trgm").using("gin", sql`${t.name} gin_trgm_ops`),
-    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (0, 3, 7)`),
+    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (3, 7)`),
     check("corporate_contacts_preferred", sql`${t.preferredContact} is null or ${t.preferredContact} in ('email', 'phone', 'whatsapp')`),
-    check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (0, 3, 7)`),
+    check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (3, 7)`),
   ],
 );
 

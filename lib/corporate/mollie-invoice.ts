@@ -523,7 +523,7 @@ async function stampCorporateMonthlyTerms(accountId: string, requestId?: string)
     .where(eq(schema.corporateContacts.id, accountId))
     .limit(1);
   const monthly = corporateMonthlyTerms(contact?.paymentTermsDays);
-  if (corporatePaymentTerms(contact?.paymentTermsDays) === 0 || (monthly !== 3 && monthly !== 7)) return;
+  if (monthly !== 3 && monthly !== 7) return;
   await db
     .update(schema.quoteRequests)
     .set({ invoiceTermsDays: monthly, paymentPlan: null, updatedAt: new Date() })

@@ -15,7 +15,7 @@ import { isUrgent } from "@/lib/quotes/urgency";
 import { guestPath, guestUrl } from "@/lib/quotes/guest-link";
 import { publicEmailOrigin } from "@/lib/site-origin";
 import { stopsWithWaits } from "@/lib/quotes/stops";
-import { siteConfig } from "@/lib/site-config";
+import { companyLegalLine, siteConfig } from "@/lib/site-config";
 import { bookingTotalEuros, formatCents, formatCurrency, formatCurrencyEn, lineDay, priceNet, type Price } from "@/lib/pricing/rates";
 import { extraName, extrasLine, type ExtraNames } from "@/lib/pricing/extras";
 import { isCloseProtectionExtraLine } from "@/lib/pricing/close-protection";
@@ -241,7 +241,7 @@ export async function confirmToClient(q: QuoteRequest) {
       </table>
       ${bespoke ? "" : `<p><a href="${esc(customerLink(q))}">${esc(t.bookingOpenLink)}</a></p>`}
       <p>${esc(phone ? interpolate(t.quoteReplyPhone, { phone }) : t.quoteReply)}</p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(q.locale)))}</p>
     </div>`;
   await send("quote", q.reference, "client confirmation", {
     from: mailFrom(),
@@ -300,7 +300,7 @@ export async function confirmApplication(a: DriverApplication) {
         ${a.make ? row(t.fieldVehicle, `${makeLabel(a.make)} ${a.model ?? ""}`.trim()) : ""}
       </table>
       <p>${esc(t.applicationBring)}</p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(a.locale)))}</p>
     </div>`;
   await send("application", a.reference, "applicant confirmation", {
     from: mailFrom(),
@@ -354,7 +354,7 @@ export async function sendVerificationCode({
       <p style="font-family:Arial,sans-serif;font-size:32px;letter-spacing:10px;font-weight:bold;margin:20px 0">${esc(code)}</p>
       ${activateHref ? `<p><a href="${esc(activateHref)}">${esc(activateHref)}</a></p>` : ""}
       <p style="color:#52525b">${esc(interpolate(t.codeExpiry, { minutes: String(minutes) }))}</p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(locale)))}</p>
     </div>`;
   const sent = await send("corporate", email, "verification code", {
     from: mailFrom(),
@@ -412,7 +412,7 @@ export async function sendPasswordChanged({ email, name, locale }: { email: stri
       <p>${esc(interpolate(t.greeting, { name: name.split(" ")[0] }))}</p>
       <p>${esc(t.passwordChangedBody)}</p>
       <p><a href="${esc(link)}">${esc(t.passwordChangedLink)}</a></p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(locale)))}</p>
     </div>`;
   return send("corporate", email, "password changed", { from: mailFrom(), to: [email], subject: t.passwordChangedSubject, html });
 }
@@ -436,7 +436,7 @@ export async function sendAccountDeleted({
       <p style="font-family:Arial,sans-serif;font-size:11px;letter-spacing:3px;color:#71717a">${esc(t.tagline)}</p>
       <p>${esc(interpolate(t.greeting, { name: name.split(" ")[0] || name }))}</p>
       <p>${esc(interpolate(t.accountDeletedBody, { company }))}</p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(locale)))}</p>
     </div>`;
   return send("corporate", email, "account deleted", { from: mailFrom(), to: [email], subject: t.accountDeletedSubject, html });
 }
@@ -571,7 +571,7 @@ async function customerNote(
       ${extraHtml}
       ${links?.payHtml ?? ""}
       <p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(q.locale)))}</p>
     </div>`;
   return send("quote", q.reference, kind, { from: mailFrom(), to: [q.email!], subject, html });
 }
@@ -827,7 +827,8 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number, payme
     })
     .from(schema.moneybirdInvoices)
     .where(and(eq(schema.moneybirdInvoices.requestId, q.id), eq(schema.moneybirdInvoices.kind, "invoice"), isNull(schema.moneybirdInvoices.creditedAt)))
-    .orderBy(desc(schema.moneybirdInvoices.createdAt))
+    // The main invoice before the booking fee's own (a company on a payment window has both)
+    .orderBy(sql`(${schema.moneybirdInvoices.part} = 'booking_fee')`, desc(schema.moneybirdInvoices.createdAt))
     .limit(1)
     .catch(() => [] as { url: string | null; paymentUrl: string | null; moneybirdId: string | null }[]);
   const receipt = getInvoiceUrl(invoice) || link;
@@ -866,7 +867,7 @@ export async function emailPaymentReceived(q: QuoteRequest, cents: number, payme
       ${remainingBlock}
       <p><a href="${esc(figures.remainingCents > 0 ? link! : receipt)}">${esc(t.bookingOpenLink)}</a></p>
       ${mollieReceiptUrl ? `<p><a href="${esc(mollieReceiptUrl)}">${esc(t.receiptOpenLink ?? "View payment receipt")}</a></p>` : ""}
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(q.locale)))}</p>
     </div>`;
   return send("quote", reference!, "payment received", { from: mailFrom(), to: [email!], subject, html });
 }
@@ -995,7 +996,7 @@ export async function emailCloseProtection(
       <p>${esc(how)}</p>
       ${invoiceLink ? `<p><a href="${esc(invoiceLink)}">${esc(t.statusInvoiceLink)}</a></p>` : ""}
       ${link ? `<p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>` : ""}
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(q.locale)))}</p>
     </div>`;
   return send("quote", q.reference, "close protection", {
     from: mailFrom(),
@@ -1042,7 +1043,7 @@ export async function emailUpdatedReceipt(
       ${invoiceLink ? `<p><a href="${esc(invoiceLink)}">${esc(t.statusInvoiceLink)}</a></p>` : ""}
       ${link ? `<p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>` : ""}
       <p>${esc(phone ? interpolate(t.quoteReplyPhone, { phone }) : t.quoteReply)}</p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(q.locale)))}</p>
     </div>`;
   return send("quote", q.reference, "updated receipt", {
     from: mailFrom(),
@@ -1139,7 +1140,7 @@ export async function emailPartnerBooking({
       ${statusFollowUp(q, t, kind)}
       ${(kind === "reply" || kind === "contacted") && message ? `<blockquote style="margin:16px 0;padding:0 0 0 14px;border-left:3px solid #d4d4d8;color:#27272a">${esc(message).replace(/\n/g, "<br>")}</blockquote>` : ""}
       <p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(q.locale)))}</p>
     </div>`;
   return send("portal", q.reference, `partner email (${kind})`, { from: mailFrom(), to: [to.email], subject: subjectLine, html });
 }
@@ -1235,7 +1236,7 @@ export async function emailEnquiryStatus({
         ${details.join("")}
       </table>
       <p>${esc(phone ? interpolate(t.quoteReplyPhone, { phone }) : t.quoteReply)}</p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(q.locale)))}</p>
     </div>`;
   return send("quote", q.reference, `enquiry email (${kind})`, {
     from: mailFrom(),
@@ -1297,7 +1298,7 @@ export async function emailBookingRecorded(q: QuoteRequest) {
       </table>
       ${link ? `<p><a href="${esc(link)}">${esc(t.bookingOpenLink)}</a></p>` : ""}
       <p>${esc(phone ? interpolate(t.quoteReplyPhone, { phone }) : t.quoteReply)}</p>
-      <p>${esc(t.signoff)}<br>Ecram Execs</p>
+      <p>${esc(t.signoff)}<br>Ecram Execs<br>${esc(companyLegalLine(spokenLocale(q.locale)))}</p>
     </div>`;
   return send("booking", q.reference, "booking recorded", {
     from: mailFrom(),

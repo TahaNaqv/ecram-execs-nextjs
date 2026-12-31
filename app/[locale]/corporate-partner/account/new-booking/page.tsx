@@ -120,7 +120,7 @@ async function NewBooking({ searchParams }: Pick<PageProps<"/[locale]/corporate-
         partnerKey={portalUser?.id ?? contact.id}
         sessionKey={sessionKey}
         defaultPhone={phone ?? undefined}
-        payOnline={mollieConfigured() && corporateMonthlyTerms(contact.paymentTermsDays) === 0}
+        payOnline={mollieConfigured() && corporateMonthlyTerms(contact.paymentTermsDays) == null}
         initialTrip={trip}
         defaults={
           source

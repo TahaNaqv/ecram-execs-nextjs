@@ -20,7 +20,7 @@ import { IN_PROGRESS, openCheckoutFor, paymentView, refreshOnReturn } from "@/li
 import { runPaymentSteps } from "@/lib/mollie/schedule";
 import { chargesFor, chargesToAccept } from "@/lib/admin/charges";
 import { vatSplit } from "@/lib/payments/charges";
-import { balanceDueOn } from "@/lib/payments/schedule";
+import { bookingBalanceDueOn } from "@/lib/payments/schedule";
 import { GUEST_MESSAGEABLE } from "@/lib/quotes/constants";
 import { labelledRoute } from "@/lib/quotes/route-labels";
 import { stopsWithWaits } from "@/lib/quotes/stops";
@@ -68,7 +68,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/booking">, "s
   ]);
   // Close protection added after booking: shown with how it is paid; a card payment's guest agrees to the card paying it
   const activeCharges = charges.filter((charge) => charge.status === "active");
-  const balanceOn = balanceDueOn(booking.paymentPlan, booking.pickupAt);
+  const balanceOn = bookingBalanceDueOn(booking);
   // Close protection is typed excl. VAT (the client, 29 Nov 2026): English euro breakdown for the customer
   const vatLines = (charge: (typeof activeCharges)[number]) => {
     const { netCents, vatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);

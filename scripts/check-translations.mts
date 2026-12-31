@@ -111,6 +111,7 @@ const ALLOW_IDENTICAL = new Set([
   "footer.contactLabel",
   "footer.linkContact",
   "footer.privacy",
+  "footer.kvk", // "KvK" is the Dutch abbreviation too
   "hero.scroll",
   "nav.menu",
   "privacy.eyebrow",

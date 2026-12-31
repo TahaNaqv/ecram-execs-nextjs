@@ -21,6 +21,7 @@ import { extraName } from "@/lib/pricing/extras";
 import { bookingTotalEuros, formatCents, priceNet } from "@/lib/pricing/rates";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { extrasLine } from "@/lib/pricing/extras";
+import { receiptIssued } from "@/lib/receipt/rules";
 import { DownloadableReceiptCard, RouteMap, type RideReceipt } from "../../../_components/booking/booking-flow";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
 import { outlineButton } from "../../../_components/corporate-styles";
@@ -152,7 +153,6 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
   const confirmed = booking.status === "confirmed" || booking.status === "completed" || paid;
   const awaitingConfirmation = booking.status === "new" || booking.status === "contacted";
   const creditAccount = corporateBookingOnMonthlyInvoice(booking.invoiceTermsDays, contact.paymentTermsDays, true);
-  const statusLabel = paid ? p.statuses.paid : (p.statuses[booking.status as keyof typeof p.statuses] ?? booking.status);
   const routeLine = await savedRouteLine(
     booking,
     {
@@ -173,17 +173,15 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
         <Link href={localizedPath("/corporate-partner/account", locale)} className="self-start text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4">
           ← {p.backToBookings}
         </Link>
-        <div className="flex flex-wrap items-center justify-end gap-3">
-          <DownloadableReceiptCard
-            copy={d.booking}
-            locale={locale}
-            reference={booking.reference}
-            status={statusLabel}
-            name={booking.name}
-            receipt={savedReceipt}
-            price={receiptPrice}
-          />
-        </div>
+        <DownloadableReceiptCard
+          copy={d.booking}
+          locale={locale}
+          reference={booking.reference}
+          name={booking.name}
+          receipt={savedReceipt}
+          price={receiptPrice}
+          downloadHref={receiptIssued(booking.status) ? `/api/portal/booking/receipt?ref=${encodeURIComponent(booking.reference)}` : null}
+        />
       </div>
 
       {creditAccount && (paid || confirmed) ? (
@@ -232,6 +230,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
           />
           {pay === "blocked" && payment.due > 0 && <p className="m-0 text-[13px] text-ink-700">{d.booking.payLiveBlocked}</p>}
           {payment.first && payment.due > 0 && <p className="m-0 text-[15px]">{g.paySecureNote}</p>}
+          {payment.paying && payment.due > 0 && <p className="m-0 text-[15px]">{payment.paying === "booking_fee" ? g.payingBookingFee : g.payingRest}</p>}
           {(payment.state === "paid" || Boolean(payment.rest)) && (payment.due === 0 || Boolean(payment.rest)) && (
             <div className="flex flex-wrap items-center gap-4">
               <p className="m-0 text-[15px] font-semibold">

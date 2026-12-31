@@ -63,6 +63,8 @@ const nextConfig: NextConfig = {
   cacheComponents: true, // <-- Change this from false to true
   partialPrefetching: true,
   poweredByHeader: false,
+  // The ride receipt's PDF libraries are loaded by Node as they are, not bundled into the server build (lib/receipt)
+  serverExternalPackages: ["pdf-lib", "@pdf-lib/fontkit"],
   images: {
     // 75 is Next's default; the brand film's poster is shown almost full width and asks for 90 so its large still keeps its detail
     qualities: [75, 90],

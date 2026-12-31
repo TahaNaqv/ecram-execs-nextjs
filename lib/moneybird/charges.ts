@@ -1,15 +1,12 @@
 import "server-only";
 import { and, asc, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { CORPORATE_TERM_DAYS, amsterdamToday } from "@/lib/admin/financials-shared";
-import { spokenLocale } from "@/lib/i18n/config";
-import { isCorporateBooking } from "@/lib/quotes/audience";
 import { vatSplit } from "@/lib/payments/charges";
 import { formatCurrencyEn } from "@/lib/pricing/rates";
-import { centsFromMoney, invoiceWorkflows, moneybird, moneyFromCents, salesTaxRates, type MoneybirdSalesInvoice } from "./client";
+import { centsFromMoney, invoiceWorkflowFor, moneybird, moneyFromCents, salesTaxRates, type MoneybirdSalesInvoice } from "./client";
 import { moneybirdConfig, publicInvoiceUrl } from "./config";
-import { dueInDays } from "./invoice";
-import { billingComplete, deleteDraft, describeError, ensureContact, getInvoice, isSent, send } from "./sync";
+import { billingComplete, deleteDraft, describeError, ensureContact, getInvoice, invoiceTerm, isSent, send } from "./sync";
+import { workflowKind } from "./terms";
 import { INVOICE_MAIL } from "./words";
 
 const c = schema.bookingCharges;
@@ -75,16 +72,16 @@ export async function issueChargeInvoice(chargeId: string): Promise<ChargeResult
       : [];
     if (partner && !billingComplete(partner)) return fail("billing_missing");
 
-    const locale = spokenLocale(r.locale);
-    const [rates, workflows, earlier] = await Promise.all([
+    // A company on a payment window pays within it; everyone else pays at once (the client, 30 Dec 2026)
+    const term = invoiceTerm(r, partner ?? null);
+    const [rates, workflowId, earlier] = await Promise.all([
       salesTaxRates(),
-      invoiceWorkflows().catch(() => null),
+      invoiceWorkflowFor(workflowKind(term)).catch(() => undefined),
       db
         .select({ id: c.id })
         .from(c)
         .where(and(eq(c.requestId, r.id), eq(c.billing, "separate"), lt(c.createdAt, charge.createdAt))),
     ]);
-    const workflowId = workflows?.[locale];
     const reference = `${r.reference}-CP${earlier.length + 1}`;
 
     const { netCents: rawNetCents, vatCents: rawVatCents } = vatSplit(charge.amountCents, charge.vatBasisPoints);
@@ -119,15 +116,14 @@ export async function issueChargeInvoice(chargeId: string): Promise<ChargeResult
     }
 
     if (!inv) {
-      const contactId = await ensureContact(r, partner ?? null, workflowId);
-      const corporate = Boolean(partner) || isCorporateBooking(r);
+      const contactId = await ensureContact(r, partner ?? null, partner ? workflowId : undefined);
       inv = await moneybird<MoneybirdSalesInvoice>("POST", "sales_invoices.json", {
         sales_invoice: {
           contact_id: contactId,
           reference,
           currency: "EUR",
           prices_are_incl_tax: false,
-          first_due_interval: corporate && (partner?.paymentTermsDays === 0 || r.invoiceTermsDays === 0) ? 0 : dueInDays(corporate, r.pickupAt, amsterdamToday(), CORPORATE_TERM_DAYS),
+          first_due_interval: term ?? 0,
           language: "en",
           ...(workflowId ? { workflow_id: workflowId } : {}),
           details_attributes: [

@@ -848,15 +848,6 @@ export function ReviewStep({
   const payPlan = timing?.plan ?? null;
   const payLead = leadNotice(trip.at, amsterdamDay());
   const upfront = timing && timing.upfrontCents > 0 ? timing.upfrontCents : null;
-  const restCents = timing?.scheduledBalanceCents ?? 0;
-  const restOn = timing?.scheduledBalanceDate ? timing.scheduledBalanceDate.toISOString().slice(0, 10) : null;
-  const longDate = (iso: string) =>
-    new Intl.DateTimeFormat(locale === "nl" ? "nl-NL" : "en-GB", {
-      day: "numeric",
-      month: "long",
-      year: "numeric",
-      timeZone: "UTC",
-    }).format(new Date(`${iso}T12:00:00Z`));
 
   const storedDrive =
     !drive && price && typeof price.distanceMeters === "number" && price.distanceMeters > 0 && typeof price.driveSeconds === "number" && price.driveSeconds > 0
@@ -1514,26 +1505,17 @@ export function ReviewStep({
                     {t.termsLink}
                   </a>
                   {t.termsAfter}
-                  {payPlan && payPlan !== "C" ? ` ${t.payConsent}` : ""}
+                  {/* Paid at booking: the service fee in the price is kept when the customer cancels, and they agree to that here */}
+                  {payPlan ? ` ${t.payConsent}` : ""}
                 </span>
               </label>
               {payPlan && upfront != null && (
                 <div className="mt-2 flex flex-col gap-1 pl-[26px] text-[12.5px] leading-snug text-ink-700">
-                  {payPlan === "C" ? (
-                    <p className="m-0">{interpolate(t.payNowFull, { amount: formatCents(upfront, locale) })}</p>
-                  ) : timing?.autoConfirmed ? (
+                  {/* Paid in full once confirmed, however far ahead (the client, 30 Dec 2026) */}
+                  {timing?.autoConfirmed ? (
                     <p className="m-0">{t.payAutoApproved}</p>
                   ) : (
-                    <>
-                      <p className="m-0">
-                        {interpolate(t.payNowFee, {
-                          amount: formatCents(upfront, locale),
-                          rest: formatCents(restCents, locale),
-                          date: restOn ? longDate(restOn) : "",
-                        })}
-                      </p>
-                      <p className="m-0">{t.payReviewed}</p>
-                    </>
+                    <p className="m-0">{interpolate(t.payNowFull, { amount: formatCents(upfront, locale) })}</p>
                   )}
                 </div>
               )}

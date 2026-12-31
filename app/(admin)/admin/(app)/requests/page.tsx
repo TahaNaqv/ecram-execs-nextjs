@@ -29,7 +29,7 @@ import { db, schema } from "@/lib/db";
 import { mollieConfig } from "@/lib/mollie/config";
 import { getInvoiceUrl } from "@/lib/moneybird/config";
 import { invoiceCents } from "@/lib/moneybird/invoice";
-import { serviceFeeCents } from "@/lib/payments/schedule";
+import { isLegacySplit, serviceFeeCents } from "@/lib/payments/schedule";
 import { PaymentStatusBadge, paymentStanding, type PaymentStanding } from "../../_components/payment-status";
 import { ClickableRow } from "./clickable-row";
 import { LiveSearchInput } from "./live-search-input";
@@ -209,7 +209,8 @@ async function moneybirdLinks(ids: string[]): Promise<Map<string, string>> {
       })
       .from(mb)
       .where(and(inArray(mb.requestId, ids), eq(mb.kind, "invoice"), sql`(${mb.number} is not null or ${mb.moneybirdId} is not null)`))
-      .orderBy(desc(mb.createdAt));
+      // The main invoice before the booking fee's own (a company on a payment window has both)
+      .orderBy(sql`(${mb.part} = 'booking_fee')`, desc(mb.createdAt));
     for (const row of found) {
       if (!row.requestId || row.creditedAt || links.has(row.requestId)) continue;
       const href = getInvoiceUrl(row);
@@ -252,10 +253,11 @@ async function paymentSets(rows: QuoteRequest[]) {
       .from(mb)
       .where(and(inArray(mb.requestId, ids), eq(mb.kind, "invoice"), sql`${mb.creditedAt} is null`))
       .orderBy(desc(mb.createdAt));
+    // Summed: a company on a payment window has two live invoices (the booking fee, and the rest of the fare)
     for (const row of bird) {
-      if (!row.id || withInvoice.has(row.id)) continue;
+      if (!row.id) continue;
       withInvoice.add(row.id);
-      birdCents.set(row.id, Number(row.cents));
+      birdCents.set(row.id, (birdCents.get(row.id) ?? 0) + Number(row.cents));
     }
   }
   // Same rule as bookingReceivedCents / the detail page: the larger of Moneybird settled and Mollie net.
@@ -298,7 +300,8 @@ async function Requests({ searchParams }: { searchParams: Promise<Search> }) {
     if (received > 0 && total > received) {
       const rest = formatEuro(((total - received) / 100).toFixed(2));
       const paidLabel = formatEuro((received / 100).toFixed(2));
-      const feeOnly = received === serviceFeeCents(r.priceEstimate);
+      // Only a booking on the earlier fee-first way paid the service fee alone; since 30 Dec 2026 a payment is the full amount
+      const feeOnly = isLegacySplit(r) && received === serviceFeeCents(r.priceEstimate);
       const title = interpolate(feeOnly ? t.requests.feePaidNote : t.requests.partPaidNote, { paid: paidLabel, rest });
       return { status: "PARTIAL" as const, title, label: feeOnly ? interpolate(t.review.serviceFeeBadge, { amount: paidLabel }) : undefined };
     }

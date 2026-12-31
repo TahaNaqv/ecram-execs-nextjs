@@ -40,11 +40,11 @@ export type ConsolidatedInvoice = {
   lines: { requestId: string; reference: string; pickupAt: string | null; route: string; amountCents: number; unpaidCents: number; paid: boolean; status: string }[];
 };
 
-/** Credit invoices are due 3 or 7 days after issue. Immediate is due on the invoice date. Unset terms use 7 days. */
+/** Credit invoices are due 3 or 7 days after issue. Pay-at-booking is due on the invoice date. */
 export function invoiceDueDate(issueDate: string, paymentTermsDays: number | string | null | undefined) {
   const days = corporatePaymentTerms(paymentTermsDays);
-  if (days === 0) return issueDate;
-  return addDays(issueDate, days === 3 ? 3 : 7);
+  if (days == null) return issueDate;
+  return addDays(issueDate, days);
 }
 
 /** A payment page the partner may open. Anything else stays off the billing table. */
@@ -298,7 +298,7 @@ export async function listConsolidatedInvoicesFor(contactId: string, paymentTerm
   }
 
   const bookingTerms = creditBookings.map((row) => corporatePaymentTerms(row.invoiceTermsDays)).find((days) => days === 3 || days === 7) ?? null;
-  const terms = corporatePaymentTerms(accountTerms) === 0 ? 0 : corporateMonthlyTerms(corporatePaymentTerms(accountTerms) ?? bookingTerms ?? paymentTermsDays);
+  const terms = corporatePaymentTerms(accountTerms) ?? bookingTerms ?? corporatePaymentTerms(paymentTermsDays);
   const saved = await db
     .select({
       period: schema.corporatePeriodInvoices.period,

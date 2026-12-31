@@ -4,7 +4,8 @@ import { refresh } from "next/cache";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/auth/session";
 import { adminDictionary } from "@/lib/i18n/get-dictionary";
-import { creditBooking, reissueBooking, syncBooking } from "@/lib/moneybird/sync";
+import { interpolate } from "@/lib/i18n/interpolate";
+import { changeDueDate, creditBooking, reissueBooking, syncBooking } from "@/lib/moneybird/sync";
 import { flushPayments } from "@/lib/mollie/pay";
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
@@ -60,6 +61,45 @@ export async function creditInvoice(_prev: MoneybirdState, formData: FormData): 
     return { error: result.error === "not_cancelled" ? t.notCancelled : result.error === "fee_too_high" ? t.feeTooHigh : result.error === "payment_not_recorded" ? t.paymentNotRecorded : result.error === "no_fee_line" ? t.noFeeLine : t.failed };
   }
   return { ok: true };
+}
+
+/**
+ * Credits the booking fee's own invoice of a cancelled booking, in full (a company on a payment window). The fee is not
+ * refundable, so its invoice normally stands: this is for when the team agreed to waive it.
+ */
+export async function creditFeeInvoice(_prev: MoneybirdState, formData: FormData): Promise<MoneybirdState> {
+  const admin = await requireAdmin();
+  const t = (await adminDictionary()).admin.moneybird;
+  const id = z.uuid().safeParse(formData.get("requestId"));
+  if (!id.success) return { error: t.failed };
+  await flushPayments(id.data).catch(() => null);
+  const result = await creditBooking(id.data, 0, admin.id, { part: "booking_fee" });
+  refresh();
+  if (result.status === "busy") return { error: t.busy };
+  if (result.status === "failed") return { error: result.error === "not_cancelled" ? t.notCancelled : result.error === "payment_not_recorded" ? t.paymentNotRecorded : t.failed };
+  return { ok: true };
+}
+
+/**
+ * Changes the due date of one sent invoice, in Moneybird too (the client, 30 Dec 2026). The account's payment window is
+ * not touched, and neither is any other invoice.
+ */
+export async function setInvoiceDueDate(_prev: MoneybirdState, formData: FormData): Promise<MoneybirdState> {
+  const admin = await requireAdmin();
+  const t = (await adminDictionary()).admin.moneybird;
+  const input = z.object({ invoiceId: z.uuid(), due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).safeParse(Object.fromEntries(formData));
+  if (!input.success) return { error: t.dueInvalid };
+  const result = await changeDueDate(input.data.invoiceId, input.data.due, admin.id);
+  refresh();
+  if (result.status === "done") return { ok: true };
+  if (result.status === "busy") return { error: t.busy };
+  const error = result.error ?? "";
+  if (error === "before_invoice_date") return { error: t.dueBeforeInvoice };
+  if (error === "too_late") return { error: t.dueTooLate };
+  if (error === "not_open") return { error: t.dueNotOpen };
+  if (error === "invalid_date") return { error: t.dueInvalid };
+  if (error.startsWith("rejected")) return { error: interpolate(t.dueRejected, { detail: error.replace(/^rejected:\s*/, "") }) };
+  return { error: t.failed };
 }
 
 /** Credits the sent invoice and emails a new one in English for the booking's current total. */

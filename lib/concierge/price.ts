@@ -119,7 +119,8 @@ function present(price: Price, booking: Dictionary["booking"], names: ExtraNames
     notice: (() => {
       const plan = planFor(pickupAt, amsterdamDay(new Date()));
       if (!plan) return undefined;
-      return plan === "C" ? booking.payNoticeFull : booking.payNoticeFee;
+      // Every plan pays in full once the booking is confirmed (the client, 30 Dec 2026)
+      return booking.payNoticeFull;
     })(),
   };
 }

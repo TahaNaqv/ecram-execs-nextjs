@@ -372,7 +372,7 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
               ipHash: signup.ipHash ?? null,
               userAgent: signup.userAgent ?? null,
               source: "website",
-              paymentTermsDays: null,
+              paymentTermsDays: 3,
               ...choices,
             })
             .returning({ id: schema.corporateContacts.id });

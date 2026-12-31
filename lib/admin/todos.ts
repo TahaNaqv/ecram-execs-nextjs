@@ -4,7 +4,7 @@ import { and, eq, gte, isNull, lt, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { STOCKED_EXTRA_KEYS } from "@/lib/pricing/extras";
 import { moneybirdConfigured } from "@/lib/moneybird/config";
-import { invoiceWorkflows } from "@/lib/moneybird/client";
+import { workflowList } from "@/lib/moneybird/client";
 import { COMPLIANCE_LABELS, driverCompliance } from "@/lib/drivers/compliance";
 import { complianceColumns, ownVehiclesByDriver } from "@/lib/drivers/dispatch";
 import { amsterdamToday } from "@/lib/drivers/time";
@@ -67,11 +67,20 @@ export async function operationsTodos(): Promise<TodoItem[]> {
   const cpReissue = await db.execute<{ id: string; reference: string }>(sql`
     select distinct r.id, r.reference from booking_charges c
     join quote_requests r on r.id = c.request_id
-    join moneybird_invoices i on i.request_id = r.id and i.kind = 'invoice' and i.credited_at is null and i.number is not null
+    join moneybird_invoices i on i.request_id = r.id and i.kind = 'invoice' and i.credited_at is null and i.number is not null and i.part <> 'booking_fee'
     where c.billing = 'balance' and c.status = 'active' and i.sent_at < c.created_at and r.status in ('confirmed', 'completed')
     limit 8`);
   for (const row of cpReissue) {
     items.push({ href: `/admin/requests/${row.id}`, title: `Reissue the invoice: ${row.reference}`, detail: "Close protection was added after its invoice was sent; Reissue makes the balance include it" });
+  }
+  // A ride that moved after its invoice went out, where Moneybird did not take the new due date (lib/moneybird/sync.ts)
+  const dueStuck = await db.execute<{ id: string; reference: string; number: string | null }>(sql`
+    select r.id, r.reference, i.number from moneybird_invoices i
+    join quote_requests r on r.id = i.request_id
+    where i.kind = 'invoice' and i.credited_at is null and i.number is not null and i.last_error like 'due_not_followed%'
+    limit 8`);
+  for (const row of dueStuck) {
+    items.push({ href: `/admin/requests/${row.id}`, title: `Check the due date: ${row.reference}`, detail: `The ride's date changed, but invoice ${row.number ?? ""} kept its due date. Set it on the booking, or in Moneybird` });
   }
   const cpCredit = await db.execute<{ id: string; reference: string; number: string }>(sql`
     select r.id, r.reference, c.invoice_number as number from booking_charges c
@@ -95,8 +104,8 @@ export async function operationsTodos(): Promise<TodoItem[]> {
   // every invoice, English bookings included, goes out with Dutch words ("Factuur", "Bekijk factuur").
   if (moneybirdConfigured()) {
     // Never hold the dashboard up for Moneybird: no answer within 2 seconds, no to-do this time
-    const workflows = await Promise.race([invoiceWorkflows().catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), 2000))]);
-    if (workflows && !workflows.en) {
+    const workflows = await Promise.race([workflowList().catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), 2000))]);
+    if (workflows && !workflows.some((w) => w.active !== false && (w.type == null || w.type === "InvoiceWorkflow") && w.language === "en")) {
       items.push({
         href: "/admin/financials",
         title: "Moneybird has no English invoice workflow",

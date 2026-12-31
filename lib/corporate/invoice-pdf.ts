@@ -7,12 +7,12 @@ import { consolidatedVat } from "./invoice-receipt";
 import { eurosNl, PdfDoc, wrapPdfText } from "./pdf-doc";
 import type { ConsolidatedInvoice } from "./portal-invoices";
 
-type CorporatePaymentTerms = 0 | 3 | 7;
+type CorporatePaymentTerms = 3 | 7;
 
 function corporatePaymentTerms(value: unknown): CorporatePaymentTerms | null {
-  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return 0;
+  if (typeof value === "string" && value.trim().toLowerCase() === "immediate") return null;
   const days = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
-  return days === 0 || days === 3 || days === 7 ? days : null;
+  return days === 3 || days === 7 ? days : null;
 }
 
 const NAVY = "0.039 0.086 0.220";
@@ -83,14 +83,13 @@ export type StatementRow = {
 
 function termsLabel(days: CorporatePaymentTerms | null) {
   if (days === 3 || days === 7) return `${days} days`;
-  if (days === 0) return "Immediate";
-  return "NA";
+  return "Pay at booking";
 }
 
 function termsFromDates(issueDate: string, dueDate: string | null): CorporatePaymentTerms | null {
   if (!dueDate) return null;
   const days = Math.round((Date.parse(`${dueDate}T00:00:00Z`) - Date.parse(`${issueDate}T00:00:00Z`)) / 86_400_000);
-  return days === 0 || days === 3 || days === 7 ? days : null;
+  return days === 3 || days === 7 ? days : null;
 }
 
 function day(value: string | null | undefined) {
@@ -147,7 +146,7 @@ export async function invoiceParty(accountId: string, paymentTermsDays: Corporat
     address: address || "NA",
     paymentTermsDays: (() => {
       const days = corporatePaymentTerms(paymentTermsDays) ?? corporatePaymentTerms(row?.paymentTermsDays);
-      return days === 0 ? 0 : (days ?? 7);
+      return days;
     })(),
   };
 }
@@ -281,7 +280,7 @@ function footer(doc: PdfDoc, note: string) {
   doc.line(RULE, 36, doc.y, 559, doc.y);
   doc.y -= 16;
   doc.paragraph("F1", 8, 36, MUTED, note, 523, 11);
-  doc.text("F1", 8, 36, 28, MUTED, "Ecram Execs Chauffeur Services  |  Amsterdam, Netherlands");
+  doc.text("F1", 8, 36, 28, MUTED, "Ecram Execs B.V.  |  KvK 42217077  |  VAT: NL870223653B01");
 }
 
 /** Statement of every consolidated invoice for the signed-in company. */
@@ -388,9 +387,10 @@ export function buildCorporateInvoicePdf(
   doc.text("F2", 9, 320, doc.y, MUTED, "SUPPLIER");
   const billed = [party.companyName, `KvK ${party.kvkNumber}`, `VAT / BTW ${party.vatNumber}`, party.address, party.billingEmail];
   const supplier = [
-    "Ecram Execs Chauffeur Services",
+    "Ecram Execs B.V.",
+    "KvK 42217077",
+    "VAT: NL870223653B01",
     "Amsterdam, Netherlands",
-    `BTW ${process.env.ECRAM_BTW_NUMBER?.trim() || "NA"}`,
   ];
   let billedY = doc.y - 14;
   for (const [index, line] of billed.entries()) {

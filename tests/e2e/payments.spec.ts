@@ -2,7 +2,7 @@ import { expect, test, type Browser, type Page } from "@playwright/test";
 import en from "../../lib/i18n/dictionaries/en.json";
 import { guestKey } from "../../lib/quotes/guest-link";
 import { newEmail, signedInPartner, sql } from "./corporate-helpers";
-import { fillAdminLogin } from "./helpers";
+import { E2E_ADMIN, fillAdminLogin } from "./helpers";
 import { invoices, startFakeMoneybird } from "./fake-moneybird";
 import { mollieCalls, refunds, startFakeMollie } from "./fake-mollie";
 
@@ -26,6 +26,9 @@ const MOLLIE = Number(process.env.E2E_FAKE_MOLLIE ?? 0);
 const MONEYBIRD = Number(process.env.E2E_FAKE_MONEYBIRD ?? 0);
 test.skip(!MOLLIE || !MONEYBIRD, "Set E2E_FAKE_MOLLIE and E2E_FAKE_MONEYBIRD (see the top of this file) to run the payment tests");
 test.describe.configure({ mode: "serial" });
+// How long a step that goes through the server and Moneybird may take. Over a remote database (an SSH tunnel) a server
+// action with its page drawn again takes far longer than 20 seconds: set E2E_WAIT (ms) for such a run.
+const WAIT = Math.max(20_000, Number(process.env.E2E_WAIT ?? 0) || 0);
 test.slow();
 const g = en.guestBooking;
 const t = en.admin.payments;
@@ -108,6 +111,10 @@ async function clean() {
   }
 }
 test.beforeAll(async () => {
+  // A new admin is "staff" (25 Nov 2026: roles): an owner sees every part of the booking's page
+  const owner = sql();
+  await owner`update admin_users set role = 'owner' where email = ${E2E_ADMIN.email}`;
+  await owner.end();
   stopMollie = await startFakeMollie(MOLLIE);
   stopMoneybird = await startFakeMoneybird(MONEYBIRD);
   await clean();
@@ -136,15 +143,31 @@ async function approved(browser: Browser, opts: { contactId?: string; email?: st
   const admin = await signIn(browser);
   const booking = await seed(opts);
   expect((await setStatus(admin, booking.id, "confirmed")).ok()).toBe(true);
-  await expect.poll(async () => (await invoiceOf(booking.id))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceOf(booking.id))?.number ?? null, { timeout: WAIT }).not.toBeNull();
   return { admin, booking };
 }
 const guestPage = (b: { id: string; reference: string }) => `/en/booking?ref=${b.reference}&k=${guestKey(b.id)}`;
 const payNow = (page: Page) => page.getByRole("button", { name: /^Pay .+ now$/ });
-/** On the stand-in's payment page (once it is there): Pay, Fail or Cancel. */
-async function atMollie(page: Page, choice: "Pay" | "Fail" | "Cancel") {
-  await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/checkout\/tr_\w+$/);
-  await page.getByRole("link", { name: choice, exact: true }).click();
+/** Clicks "Pay … now" and follows the payment page, which opens in a new tab (pay-button.tsx: never in the site's own tab). */
+async function openCheckout(page: Page) {
+  const [checkout] = await Promise.all([page.waitForEvent("popup"), payNow(page).click()]);
+  await expect(checkout).toHaveURL(/127\.0\.0\.1:\d+\/checkout\/tr_\w+$/);
+  return checkout;
+}
+/**
+ * On the stand-in's payment page: Pay, Fail or Cancel. The new tab comes back to the booking's page (which reads the
+ * payment's state); it is then closed and the site's own tab reloaded, as the customer returning to it sees it.
+ */
+async function atMollie(page: Page, checkout: Page, choice: "Pay" | "Fail" | "Cancel") {
+  await checkout.getByRole("link", { name: choice, exact: true }).click();
+  await expect(checkout).toHaveURL(/\/booking\?ref=/);
+  await checkout.waitForLoadState("load");
+  await checkout.close();
+  await page.reload();
+}
+/** Both steps: pay (or not) in the new tab, and be back on the booking's page. */
+async function payAt(page: Page, choice: "Pay" | "Fail" | "Cancel") {
+  await atMollie(page, await openCheckout(page), choice);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -152,9 +175,7 @@ test("a guest pays on Mollie's page, comes back to \"Paid\", and the invoice is 
   const { admin, booking } = await approved(browser);
   await page.goto(guestPage(booking));
   await expect(page.getByText(/^Pay .+457.+ now$/)).toBeVisible();
-  await payNow(page).click();
-  await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/checkout\/tr_/);
-  await atMollie(page, "Pay");
+  await payAt(page, "Pay");
 
   await expect(page).toHaveURL(/\/en\/booking\?ref=/);
   await expect(page.getByText(/^Paid on .+\. Thank you\.$/)).toBeVisible();
@@ -181,8 +202,7 @@ test("a guest pays on Mollie's page, comes back to \"Paid\", and the invoice is 
 test("the webhook alone marks a payment paid, and an id that is not ours is ignored", async ({ browser, page, request }) => {
   const { booking } = await approved(browser);
   await page.goto(guestPage(booking));
-  await payNow(page).click();
-  await expect(page).toHaveURL(/\/checkout\/tr_/);
+  await openCheckout(page);
   const [row] = await payRows(booking.id);
   expect(row.status).toBe("open");
   // Paid at Mollie; the customer never comes back
@@ -190,27 +210,26 @@ test("the webhook alone marks a payment paid, and an id that is not ours is igno
   expect((await request.post("/api/mollie/webhook", { form: { id: "tr_notours123" } })).status()).toBe(200);
   expect((await request.post("/api/mollie/webhook", { form: { id: "not-an-id" } })).status()).toBe(200);
   expect((await request.post("/api/mollie/webhook", { form: { id: row.mollie_id! } })).status()).toBe(200);
-  await expect.poll(async () => (await payRows(booking.id))[0].status, { timeout: 20_000 }).toBe("paid");
+  await expect.poll(async () => (await payRows(booking.id))[0].status, { timeout: WAIT }).toBe("paid");
 });
 
 test("a failed payment can be tried again, and leaving the payment page open reuses the same payment", async ({ browser, page }) => {
   const { booking } = await approved(browser);
   await page.goto(guestPage(booking));
-  await payNow(page).click();
-  await atMollie(page, "Fail");
+  await payAt(page, "Fail");
   await expect(page.getByText(g.payNotCompleted)).toBeVisible();
 
   // Opening the payment page twice without paying: one payment, the same one
-  await payNow(page).click();
-  await expect(page).toHaveURL(/\/checkout\/tr_/);
-  const opened = page.url();
+  const first = await openCheckout(page);
+  const opened = first.url();
+  await first.close();
   await page.goto(guestPage(booking));
-  await payNow(page).click();
-  await expect(page).toHaveURL(opened);
+  const again = await openCheckout(page);
+  expect(again.url()).toBe(opened);
   const rows = await payRows(booking.id);
   expect(rows.map((r) => r.status)).toEqual(["failed", "open"]);
 
-  await atMollie(page, "Pay");
+  await atMollie(page, again, "Pay");
   await expect(page.getByText(/^Paid on /)).toBeVisible();
 });
 
@@ -224,8 +243,7 @@ test("a partner pays from the portal; another partner cannot see the booking", a
   }
   const { booking } = await approved(browser, { contactId, email: email.replace("pay-partner-", "pay-") });
   await page.goto(`/en/corporate-partner/account/booking?ref=${booking.reference}`);
-  await payNow(page).click();
-  await atMollie(page, "Pay");
+  await payAt(page, "Pay");
   await expect(page).toHaveURL(/corporate-partner\/account\/booking\?ref=EE-/);
   await expect(page.getByText(/^Paid on /)).toBeVisible();
 
@@ -241,14 +259,13 @@ test("a partner pays from the portal; another partner cannot see the booking", a
 test("a paid booking that is cancelled is credited, then refunded through Mollie, and the credit is settled", async ({ browser, page }) => {
   const { admin, booking } = await approved(browser);
   await page.goto(guestPage(booking));
-  await payNow(page).click();
-  await atMollie(page, "Pay");
+  await payAt(page, "Pay");
   await expect(page.getByText(/^Paid on /)).toBeVisible();
 
   await setStatus(admin, booking.id, "cancelled", false);
   await admin.goto(`/admin/requests/${booking.id}`);
   await admin.getByRole("button", { name: en.admin.moneybird.creditButton }).click();
-  await expect.poll(async () => (await invoiceOf(booking.id, "credit"))?.number ?? null, { timeout: 20_000 }).not.toBeNull();
+  await expect.poll(async () => (await invoiceOf(booking.id, "credit"))?.number ?? null, { timeout: WAIT }).not.toBeNull();
 
   await admin.reload();
   await expect(admin.getByLabel(/Amount to refund/)).toHaveValue("457,52");
@@ -261,17 +278,16 @@ test("a paid booking that is cancelled is credited, then refunded through Mollie
   // Mollie carries it out; checking again records it on the credit invoice, which is then settled
   await fetch(`http://127.0.0.1:${MOLLIE}/__refund/${refund.id}/refunded`, { method: "POST" });
   await admin.getByRole("button", { name: t.check }).click();
-  await expect.poll(async () => (await payRows(booking.id))[0].refunded_cents, { timeout: 20_000 }).toBe(45752);
+  await expect.poll(async () => (await payRows(booking.id))[0].refunded_cents, { timeout: WAIT }).toBe(45752);
   const credit = invoices.get((await invoiceOf(booking.id, "credit"))!.moneybird_id!)!;
-  await expect.poll(() => credit.payments?.some((p) => p.transaction_identifier === refund.id) ?? false, { timeout: 20_000 }).toBe(true);
+  await expect.poll(() => credit.payments?.some((p) => p.transaction_identifier === refund.id) ?? false, { timeout: WAIT }).toBe(true);
   expect(credit.total_unpaid).toBe("0.00");
 });
 
 test("a payment still being processed is followed by the sweep until it is paid", async ({ browser, page, request }) => {
   const { booking } = await approved(browser);
   await page.goto(guestPage(booking));
-  await payNow(page).click();
-  await expect(page).toHaveURL(/\/checkout\/tr_/);
+  await openCheckout(page);
   const [row] = await payRows(booking.id);
   await fetch(`http://127.0.0.1:${MOLLIE}/__status/${row.mollie_id}/pending`, { method: "POST" });
   const sweep = () => request.post("/api/cron/payments", { headers: { Authorization: `Bearer ${CRON}` } });

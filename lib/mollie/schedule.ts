@@ -13,13 +13,15 @@ import {
   notifyTeamBalanceFailed,
   notifyTeamCardExpires,
 } from "@/lib/email";
-import { amsterdamDay, BALANCE_DAYS_BEFORE, balanceDueOn, NOTICE_DAYS_BEFORE_CHARGE, noticeOn } from "@/lib/payments/schedule";
+import { amsterdamDay, BALANCE_DAYS_BEFORE, bookingBalanceDueOn, isLegacySplit, LEGACY_SPLIT_CONSENT, NOTICE_DAYS_BEFORE_CHARGE, noticeOn } from "@/lib/payments/schedule";
 import { mollieConfig } from "./config";
 import { amountDue, chargeBalance, flushPayments, paidNet, refundable, refundPayment } from "./pay";
 
 /**
- * The scheduled steps of paying for a booking (the client's rules of 15 Nov 2026; lib/payments/schedule.ts):
- * 1. a booking made 6 months or more ahead is confirmed by itself as soon as it is booked, and the service fee is taken after that (plan A);
+ * The scheduled steps of paying for a booking (lib/payments/schedule.ts). Since 30 Dec 2026 a booking is paid in full once
+ * it is confirmed, so steps 3 to 5 (the saved card and its later charge) only still run for a booking whose customer
+ * agreed to the earlier fee-first way (`legacySplit` below); no booking made since takes part in them.
+ * 1. a booking made 6 months or more ahead is confirmed by itself as soon as it is booked, and the amount is due after that (plan A);
  * 2. a booking is announced (the team's alert, the customer's acknowledgement) once its payment at booking is in;
  * 3. a saved card that runs out before the balance date is flagged;
  * 4. five days before the balance date the customer is told what will be charged, to which card;
@@ -36,6 +38,8 @@ const pay = schema.payments;
 type Booking = typeof q.$inferSelect;
 
 const one = (requestId?: string) => (requestId ? eq(q.id, requestId) : undefined);
+/** Agreed to the service fee first and the rest by the same card 30 days before the ride (the terms tick of 15 Nov 2026). */
+const legacySplit = () => and(inArray(q.paymentPlan, ["A", "B"]), eq(q.consentVersion, LEGACY_SPLIT_CONSENT), isNotNull(q.consentedAt));
 const upfrontPaid = (mode: string) =>
   sql`exists (select 1 from ${pay} where ${pay.requestId} = ${q.id} and ${pay.purpose} = 'upfront' and ${pay.status} = 'paid' and ${pay.mode} = ${mode})`;
 
@@ -132,7 +136,7 @@ async function cardWarnings(requestId?: string, limit = 40) {
     .where(
       and(
         one(requestId),
-        inArray(q.paymentPlan, ["A", "B"]),
+        legacySplit(),
         inArray(q.status, ["new", "contacted", "confirmed"]),
         isNull(q.balanceAttemptedAt),
         isNotNull(q.cardExpiresOn),
@@ -143,7 +147,7 @@ async function cardWarnings(requestId?: string, limit = 40) {
     .orderBy(q.pickupAt)
     .limit(limit);
   for (const r of rows) {
-    const due = balanceDueOn(r.paymentPlan, r.pickupAt);
+    const due = bookingBalanceDueOn(r);
     if (!due || !r.cardExpiresOn || r.cardExpiresOn >= due) continue;
     if (!(await claim(r.id, "cardWarnedAt"))) continue;
     await event(r.id, "card_expires", { date: r.cardExpiresOn });
@@ -158,12 +162,12 @@ async function notices(mode: "test" | "live", today: string, requestId?: string,
     .where(
       and(
         one(requestId),
-        inArray(q.paymentPlan, ["A", "B"]),
+        legacySplit(),
         eq(q.status, "confirmed"),
         isNull(q.noticeSentAt),
         isNull(q.balanceAttemptedAt),
         isNotNull(q.mollieMandateId),
-        sql`(${q.invoiceTermsDays} = 0 or (${q.corporateContactId} is null and coalesce(${q.invoiceTermsDays}, 0) = 0) or (${q.corporateContactId} is not null and ${q.invoiceTermsDays} is null and exists (select 1 from ${schema.corporateContacts} c where c.id = ${q.corporateContactId} and c.payment_terms_days = 0)))`,
+        isNull(q.invoiceTermsDays),
         onOrBefore(BALANCE_DAYS_BEFORE + NOTICE_DAYS_BEFORE_CHARGE, today),
         sql`${rideMinus(BALANCE_DAYS_BEFORE)} > ${today}::date`,
       ),
@@ -171,8 +175,8 @@ async function notices(mode: "test" | "live", today: string, requestId?: string,
     .orderBy(q.pickupAt)
     .limit(limit);
   for (const r of rows) {
-    const from = noticeOn(r.paymentPlan, r.pickupAt);
-    const due = balanceDueOn(r.paymentPlan, r.pickupAt);
+    const from = noticeOn(r.paymentPlan, r.pickupAt, isLegacySplit(r));
+    const due = bookingBalanceDueOn(r);
     if (!from || !due || today < from || today >= due) continue;
     if (!(await claim(r.id, "noticeSentAt"))) continue;
     let cents: number;
@@ -193,11 +197,11 @@ async function balances(mode: "test" | "live", today: string, requestId?: string
   const rows = await db
     .select()
     .from(q)
-    .where(and(one(requestId), inArray(q.paymentPlan, ["A", "B"]), eq(q.status, "confirmed"), isNull(q.balanceAttemptedAt), isNull(q.declinedAt), sql`(${q.invoiceTermsDays} = 0 or (${q.corporateContactId} is null and coalesce(${q.invoiceTermsDays}, 0) = 0) or (${q.corporateContactId} is not null and ${q.invoiceTermsDays} is null and exists (select 1 from ${schema.corporateContacts} c where c.id = ${q.corporateContactId} and c.payment_terms_days = 0)))`, onOrBefore(BALANCE_DAYS_BEFORE, today)))
+    .where(and(one(requestId), legacySplit(), eq(q.status, "confirmed"), isNull(q.balanceAttemptedAt), isNull(q.declinedAt), isNull(q.invoiceTermsDays), onOrBefore(BALANCE_DAYS_BEFORE, today)))
     .orderBy(q.pickupAt)
     .limit(limit);
   for (const r of rows) {
-    const due = balanceDueOn(r.paymentPlan, r.pickupAt);
+    const due = bookingBalanceDueOn(r);
     if (!due || today < due) continue;
     if (!(await claim(r.id, "balanceAttemptedAt"))) continue;
     let result: Awaited<ReturnType<typeof chargeBalance>>;

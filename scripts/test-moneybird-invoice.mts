@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { externalInvoiceUrl, isMoneybirdExternalInvoiceUrl, isMoneybirdLoginUrl, publicInvoiceUrl } from "@/lib/moneybird/config";
-import { creditSplit, dueInDays, guestCustomerId, invoiceCents, invoiceGrossCents, invoiceLines, invoiceReference, netFromInclusive, rideSummary } from "@/lib/moneybird/invoice";
+import { creditSplit, guestCustomerId, invoiceCents, invoiceGrossCents, invoiceLines, invoiceReference, netFromInclusive, rideSummary } from "@/lib/moneybird/invoice";
 import en from "@/lib/i18n/dictionaries/en.json" with { type: "json" };
+import { dueInterval } from "@/lib/moneybird/terms";
 import type { Price } from "@/lib/pricing/rates";
 
 const labels = { services: en.services, addOns: en.addOns };
@@ -71,9 +72,9 @@ assert.equal(sum(fee), 40752);
 assert.equal(creditSplit(groups, 99999).length, 0);
 
 // 7. Due dates, references, customer numbers
-assert.equal(dueInDays(true, "2026-11-20T10:00", "2026-11-13", 30), 30);
-assert.equal(dueInDays(false, "2026-11-20T10:00", "2026-11-13", 30), 7);
-assert.equal(dueInDays(false, "2026-11-01T10:00", "2026-11-13", 30), 0);
+assert.equal(dueInterval({ part: "booking_fee", term: 3, today: "2026-11-13", tripEnd: "2026-11-20" }), 3);
+assert.equal(dueInterval({ part: "rest", term: 7, today: "2026-11-13", tripEnd: "2026-11-20" }), 14);
+assert.equal(dueInterval({ part: "full", term: null, today: "2026-11-13", tripEnd: "2026-11-20" }), 0);
 assert.equal(invoiceReference("EE-ABC123", 1), "EE-ABC123");
 assert.equal(invoiceReference("EE-ABC123", 2), "EE-ABC123-R2");
 assert.equal(guestCustomerId("Jan@Example.com ", null), guestCustomerId("jan@example.com", ""));

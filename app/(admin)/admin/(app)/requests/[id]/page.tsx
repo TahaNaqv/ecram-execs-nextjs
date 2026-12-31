@@ -49,10 +49,11 @@ import { db, schema } from "@/lib/db";
 import { can } from "@/lib/admin/access";
 import { requireAdmin } from "@/lib/auth/session";
 import { holdConflict } from "@/lib/fleet/availability";
-import { amsterdamDay, balanceDueOn, leadNotice } from "@/lib/payments/schedule";
+import { amsterdamDay, bookingBalanceDueOn, leadNotice } from "@/lib/payments/schedule";
 import { vatSplit } from "@/lib/payments/charges";
 import { chargesFor } from "@/lib/admin/charges";
 import { PaymentCard } from "./payment-card";
+import { RideReceiptCard } from "./receipt-card";
 import { MAX_PER_CAR } from "@/app/[locale]/_components/booking/trip";
 import { guestUrl } from "@/lib/quotes/guest-link";
 import { localizedPath } from "@/lib/i18n/pathnames";
@@ -125,15 +126,15 @@ async function RequestDetail({ params, fromEnquiries }: Pick<PageProps<"/admin/r
  * Null only when there is no payment plan and nothing has been received (old quote flow).
  */
 async function corporateCreditDays(r: QuoteRequest): Promise<number | null> {
-  if (r.invoiceTermsDays === 0 || r.invoiceTermsDays === 3 || r.invoiceTermsDays === 7 || r.invoiceTermsDays === 14 || r.invoiceTermsDays === 30) return r.invoiceTermsDays;
+  if (r.invoiceTermsDays === 3 || r.invoiceTermsDays === 7 || r.invoiceTermsDays === 14 || r.invoiceTermsDays === 30) return r.invoiceTermsDays;
   if (!r.corporateContactId) return null;
   const [partner] = await db
     .select({ days: schema.corporateContacts.paymentTermsDays })
     .from(schema.corporateContacts)
     .where(eq(schema.corporateContacts.id, r.corporateContactId))
     .limit(1);
-  if (partner?.days === 0 || partner?.days === 3 || partner?.days === 7) return partner.days;
-  return 7;
+  if (partner?.days === 3 || partner?.days === 7) return partner.days;
+  return null;
 }
 
 async function payState(r: QuoteRequest, totalCents: number, creditDays: number | null): Promise<PayState> {
@@ -147,7 +148,7 @@ async function payState(r: QuoteRequest, totalCents: number, creditDays: number 
   }
   const rest = Math.max(0, totalCents - paid);
   if (rest > 0) {
-    const restOn = r.paymentPlan ? balanceDueOn(r.paymentPlan, r.pickupAt) : null;
+    const restOn = bookingBalanceDueOn(r);
     return {
       kind: "fee",
       paid: formatEuro((paid / 100).toFixed(2)),
@@ -551,6 +552,8 @@ async function RequestDetailBody({ params, fromEnquiries }: Pick<PageProps<"/adm
           <MoneybirdCard r={r} />
 
           <PaymentCard r={r} />
+
+          <RideReceiptCard r={r} />
 
           {deleteBlocked ? (
             <p className="m-0 rounded-xl border border-zinc-200/80 bg-white p-5 text-xs text-zinc-500 shadow-card">{paidOnline && !invoiceOpen ? d.admin.payments.deleteBlocked : d.admin.moneybird.deleteBlocked}</p>
