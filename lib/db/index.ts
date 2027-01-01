@@ -31,6 +31,9 @@ const client =
     connect_timeout: 25,
     keep_alive: 30,
     backoff: (attempt) => Math.min(attempt * 0.2, 2),
+    // A query that waits on a row lock gives up after 15 s instead of holding one of the three connections for good
+    // (a lock holder that needs a second connection would otherwise wait on its own waiters, and the site hangs).
+    connection: { lock_timeout: 15_000 },
   });
 if (process.env.NODE_ENV !== "production") {
   globalForDb.pgClient = client;

@@ -285,6 +285,9 @@ async function settlePaidPayment(payment: MolliePayment, row: PeriodRow): Promis
 
   type Outcome = { allocations: Allocation[]; surplusCents: number; currentId: string | null; askedCents: number | null; own: boolean };
   const outcome = await db.transaction(async (tx): Promise<Outcome | null> => {
+    // The reads below go through the pool while this row is locked: a second caller waits 5 s at most, then fails and is
+    // retried (Mollie resends the webhook, the return page and the cron look again), so it never starves the holder.
+    await tx.execute(sql`set local lock_timeout = '5s'`);
     const [locked] = await tx.select().from(t).where(eq(t.id, row.id)).for("update").limit(1);
     if (!locked) return null;
     if (settledList(locked).some((item) => item.paymentId === payment.id)) return null;

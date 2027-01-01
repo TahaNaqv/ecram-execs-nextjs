@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { NextRequest } from "next/server";
-import { getCorporateContact } from "@/lib/corporate/access";
 import { partnerOwns, REF_RE } from "@/lib/corporate/bookings";
+import { corporateApiAccount } from "@/lib/corporate/portal-session";
 import { db, schema } from "@/lib/db";
 import { withinLimit } from "@/lib/rate-limit";
 import { rideReceiptResponse } from "@/lib/receipt/booking";
@@ -16,8 +16,11 @@ const HEADERS = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex
  * receipt's fonts and logo are read from the project folder.
  */
 export async function GET(request: NextRequest) {
-  const contact = await getCorporateContact();
-  if (!contact) return new Response("Unauthorized", { status: 401, headers: HEADERS });
+  // The same sign-in as the rest of the portal: a signed-in portal user (manager or booker), not a company cookie that a
+  // removed or suspended login may still carry
+  const auth = await corporateApiAccount();
+  if ("status" in auth) return new Response(auth.status === 403 ? "Forbidden" : "Unauthorized", { status: auth.status, headers: HEADERS });
+  const contact = { id: auth.account.accountId };
   // Drawing a PDF is heavy work for one request: the same allowance per contact as a visitor's link has per booking
   if (!withinLimit(`ride-receipt:partner:${contact.id}`, 20, 10 * 60_000)) return new Response("Too many requests", { status: 429, headers: HEADERS });
   const ref = request.nextUrl.searchParams.get("ref") ?? "";

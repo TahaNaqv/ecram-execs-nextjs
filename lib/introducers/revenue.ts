@@ -32,16 +32,6 @@ type PaidBooking = {
 
 const paidInFull = sql`upper(coalesce(${schema.quoteRequests.paymentStatus}, '')) = 'PAID'`;
 
-/** A booking listed on a consolidated corporate invoice that has already been settled. */
-const settledOnConsolidatedInvoice = sql`exists (
-  select 1
-  from ${schema.corporatePeriodInvoices} cpi
-  cross join lateral jsonb_array_elements(coalesce(cpi.settlement->'bookings', '[]'::jsonb)) line
-  where cpi.corporate_account_id = quote_requests.corporate_contact_id
-    and (cpi.state = 'paid' or cpi.paid_at is not null)
-    and line->>'requestId' = quote_requests.id::text
-)`;
-
 function dayOf(value: unknown, fallback: Date) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return amsterdamToday(value);
   if (typeof value === "string") {
@@ -190,7 +180,9 @@ async function paidBookings(accountIds: string[]): Promise<PaidBooking[]> {
       paidOn,
     })
     .from(q)
-    .where(and(inArray(q.corporateContactId, accountIds), sql`(${paidInFull} or ${settledOnConsolidatedInvoice})`, isNull(q.declinedAt), sql`${q.status} <> 'cancelled'`));
+    // Paid in full only. A month payment sets PAID through syncBookingPaymentStatus once the whole fare is covered; being on a
+    // paid month is not enough, since that month may have covered only the booking fee (trip more than six months ahead).
+    .where(and(inArray(q.corporateContactId, accountIds), paidInFull, isNull(q.declinedAt), sql`${q.status} <> 'cancelled'`));
 
   const paidRows = rows.length
     ? await db

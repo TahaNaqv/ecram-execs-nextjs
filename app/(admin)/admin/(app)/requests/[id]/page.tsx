@@ -128,13 +128,16 @@ async function RequestDetail({ params, fromEnquiries }: Pick<PageProps<"/admin/r
 async function corporateCreditDays(r: QuoteRequest): Promise<number | null> {
   if (r.invoiceTermsDays === 3 || r.invoiceTermsDays === 7 || r.invoiceTermsDays === 14 || r.invoiceTermsDays === 30) return r.invoiceTermsDays;
   if (!r.corporateContactId) return null;
+  // Made to be paid at booking (the company's window was withdrawn): it is paid online, like a private booking
+  if (r.paymentPlan) return null;
   const [partner] = await db
     .select({ days: schema.corporateContacts.paymentTermsDays })
     .from(schema.corporateContacts)
     .where(eq(schema.corporateContacts.id, r.corporateContactId))
     .limit(1);
   if (partner?.days === 7) return 7;
-  return 3;
+  if (partner?.days === 3) return 3;
+  return null;
 }
 
 async function payState(r: QuoteRequest, totalCents: number, creditDays: number | null): Promise<PayState> {
