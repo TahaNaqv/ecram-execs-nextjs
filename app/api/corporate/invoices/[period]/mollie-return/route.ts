@@ -23,7 +23,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ period: str
     }
     if (gate.account.role !== "company_admin") return Response.redirect(new URL(localizedPath("/corporate-partner/account", locale), origin), 303);
     if (isBillingPeriod(period)) {
-      // The stored molliePaymentId is the only payment this return may settle. Query paymentId is ignored.
+      // Only the checkouts stored on this company's month rows are asked of Mollie. A paymentId on the URL is ignored.
       await refreshMonthPayments(gate.account.accountId, period);
     }
     return Response.redirect(receipt, 303);

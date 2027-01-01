@@ -7,6 +7,7 @@ import {
   dutchKvkSchema,
   fieldIssues,
   firstIssue,
+  PAYMENT_TERMS_MESSAGE,
   paymentTermsFieldSchema,
 } from "@/lib/validation/partner-fields";
 
@@ -22,7 +23,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   if (formData.has("paymentTermsDays")) {
     const terms = paymentTermsFieldSchema.safeParse(String(formData.get("paymentTermsDays") ?? ""));
-    if (!terms.success) return apiError("Payment terms must be 3 days or 7 days.", { paymentTermsDays: "Payment terms must be 3 days or 7 days." });
+    if (!terms.success) return apiError(PAYMENT_TERMS_MESSAGE, { paymentTermsDays: PAYMENT_TERMS_MESSAGE });
 
   }
   if (formData.has("kvk") || formData.has("kvkNumber")) {

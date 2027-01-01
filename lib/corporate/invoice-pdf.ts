@@ -7,9 +7,17 @@ import { consolidatedVat } from "./invoice-receipt";
 import { eurosNl, PdfDoc, wrapPdfText } from "./pdf-doc";
 import type { ConsolidatedInvoice } from "./portal-invoices";
 
+/**
+ * The company's monthly statement of account, as a PDF. It is NOT a tax invoice: each booking has its own Moneybird
+ * invoices (the booking fee, the rest of the fare), with their own numbers, VAT and due dates. The statement lists
+ * them, adds up what is open, and carries a statement number of its own. VAT is shown for information only.
+ */
+
 type CorporatePaymentTerms = 3 | 7;
 
-function corporatePaymentTerms(value: unknown): CorporatePaymentTerms {
+/** The company's window, or null when it has none (it pays at booking). */
+function corporatePaymentTerms(value: unknown): CorporatePaymentTerms | null {
+  if (value == null) return null;
   const days = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
   return days === 7 ? 7 : 3;
 }
@@ -67,6 +75,19 @@ export type InvoiceItem = {
   totalCents: number;
 };
 
+/** One Moneybird invoice of one booking, as a row of the monthly statement. */
+export type StatementInvoiceRow = {
+  when: string;
+  reference: string;
+  passengerPo: string;
+  route: string;
+  /** The Moneybird invoice number, or "Not invoiced yet". */
+  invoiceNumber: string;
+  dueDate: string;
+  totalCents: number;
+  openCents: number;
+};
+
 export type StatementRow = {
   period: string;
   invoiceNumber: string;
@@ -82,18 +103,7 @@ export type StatementRow = {
 };
 
 function termsLabel(days: CorporatePaymentTerms | null) {
-  return `${days === 7 ? 7 : 3} days`;
-}
-
-function termsFromDates(issueDate: string, dueDate: string | null): CorporatePaymentTerms | null {
-  if (!dueDate) return null;
-  const days = Math.round((Date.parse(`${dueDate}T00:00:00Z`) - Date.parse(`${issueDate}T00:00:00Z`)) / 86_400_000);
-  return days === 7 ? 7 : days === 3 ? 3 : null;
-}
-
-function day(value: string | null | undefined) {
-  if (!value) return "NA";
-  return value.slice(0, 10);
+  return days == null ? "Pay at booking" : `${days} days (each invoice has its own due date)`;
 }
 
 function routeOf(booking: {
@@ -143,10 +153,8 @@ export async function invoiceParty(accountId: string, paymentTermsDays: Corporat
     vatNumber: row?.vatNumber?.trim() || "NA",
     billingEmail: row?.billingEmail?.trim() || row?.invoiceEmail?.trim() || row?.email || "NA",
     address: address || "NA",
-    paymentTermsDays: (() => {
-      const days = corporatePaymentTerms(paymentTermsDays ?? row?.paymentTermsDays);
-      return days;
-    })(),
+    // The account's own value counts, also when it is null; the caller's copy only stands in for a missing row
+    paymentTermsDays: corporatePaymentTerms(row ? row.paymentTermsDays : paymentTermsDays),
   };
 }
 
@@ -254,7 +262,7 @@ export async function statementRows(invoices: ConsolidatedInvoice[]): Promise<St
       period: invoice.period,
       invoiceNumber: invoice.invoiceNumber,
       invoiceDate: invoice.invoiceDate,
-      dueDate: invoice.dueDate ?? "NA",
+      dueDate: invoice.dueDate ?? "-",
       bookings: invoice.lines.length,
       netCents: vat.exclCents,
       vatCents: vat.vatLowCents + vat.vatHighCents,
@@ -281,19 +289,20 @@ function footer(doc: PdfDoc, note: string) {
   doc.line(RULE, 36, doc.y, 559, doc.y);
   doc.y -= 16;
   doc.paragraph("F1", 8, 36, MUTED, note, 523, 11);
-  doc.text("F1", 8, 36, 28, MUTED, "Ecram Execs B.V.  |  KvK 42217077  |  VAT: NL870223653B01  |  Taxi Licence: P141324");
+  doc.text("F1", 8, 36, 28, MUTED, "Ecram Execs B.V.  |  Heemraad, 2064 SJ Spaarndam, NL  |  KvK 42217077  |  VAT NL870223653B01  |  Taxi licence P141324");
 }
 
+/** The supplier, as the client gave it (30 Dec 2026). */
 const SUPPLIER_LINES = [
   "Ecram Execs B.V.",
-  "KvK: 42217077",
-  "VAT: NL870223653B01",
-  "Taxi Licence: P141324",
-  "Amsterdam, Netherlands",
+  "Heemraad, 2064 SJ Spaarndam, The Netherlands",
+  "KvK 42217077",
+  "VAT NL870223653B01",
+  "Taxi licence P141324",
 ];
 
 function drawPartyBlocks(doc: PdfDoc, party: InvoiceParty, terms: string) {
-  doc.text("F2", 9, 36, doc.y, MUTED, "BILLED TO");
+  doc.text("F2", 9, 36, doc.y, MUTED, "ACCOUNT");
   doc.text("F2", 9, 320, doc.y, MUTED, "SUPPLIER");
   const billed = [
     party.companyName,
@@ -301,7 +310,7 @@ function drawPartyBlocks(doc: PdfDoc, party: InvoiceParty, terms: string) {
     `VAT / BTW: ${party.vatNumber}`,
     party.address,
     party.billingEmail,
-    `Payment terms: ${terms}`,
+    `Payment window: ${terms}`,
   ];
   let billedY = doc.y - 14;
   for (const [index, line] of billed.entries()) {
@@ -325,22 +334,22 @@ export type StatementPeriod = {
   items: InvoiceItem[];
 };
 
-/** Statement of every consolidated invoice for the signed-in company. */
+/** Statement of account over every month, for the signed-in company. Not a tax invoice. */
 export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow[], periods: StatementPeriod[] = []) {
   const doc = new PdfDoc();
-  header(doc, "CONSOLIDATED INVOICES STATEMENT", party.companyName);
-  const terms = termsLabel(party.paymentTermsDays ?? (rows[0] ? termsFromDates(rows[0].invoiceDate, rows[0].dueDate === "NA" ? null : rows[0].dueDate) : null));
+  header(doc, "STATEMENT OF ACCOUNT / OVERZICHT", party.companyName);
+  const terms = termsLabel(party.paymentTermsDays);
   drawPartyBlocks(doc, party, terms);
 
   const cols = [
     { title: "Period", x: 36, w: 52 },
-    { title: "Invoice #", x: 88, w: 92 },
-    { title: "Issue Date", x: 180, w: 54 },
-    { title: "Due Date", x: 234, w: 54 },
+    { title: "Statement #", x: 88, w: 92 },
+    { title: "Period End", x: 180, w: 54 },
+    { title: "Earliest Due", x: 234, w: 54 },
     { title: "Bookings", x: 288, w: 42 },
-    { title: "Net Excl. VAT", x: 330, w: 62 },
-    { title: "VAT", x: 392, w: 52 },
-    { title: "Total Incl. VAT", x: 444, w: 68 },
+    { title: "Net (info)", x: 330, w: 62 },
+    { title: "VAT (info)", x: 392, w: 52 },
+    { title: "Invoiced Incl. VAT", x: 444, w: 68 },
     { title: "Status", x: 512, w: 47 },
   ];
   const drawHead = () => {
@@ -353,7 +362,7 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
   const paid = rows.reduce((sum, row) => sum + row.paidCents, 0);
   const open = rows.reduce((sum, row) => sum + row.unpaidCents, 0);
   if (rows.length === 0) {
-    doc.paragraph("F1", 9, 36, MUTED, "No consolidated invoices for this account.", 523);
+    doc.paragraph("F1", 9, 36, MUTED, "No statements for this account.", 523);
   }
   rows.forEach((row, index) => {
     const values = [
@@ -371,7 +380,7 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
     const height = Math.max(...wrapped.map((lines) => lines.length)) * 9 + 6;
     if (doc.y - height < 56) {
       doc.addPage();
-      header(doc, "CONSOLIDATED INVOICES STATEMENT", party.companyName);
+      header(doc, "STATEMENT OF ACCOUNT / OVERZICHT", party.companyName);
       drawHead();
     }
     if (index % 2 === 0) doc.fill(ROW, 36, doc.y - height + 10, 523, height);
@@ -385,9 +394,9 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
   doc.y -= 12;
   doc.ensure(48);
   doc.fill(NAVY, 36, doc.y - 28, 523, 40);
-  doc.text("F2", 8, 44, doc.y, WHITE, `Total Paid  ${eurosNl(paid)}`);
-  doc.text("F2", 8, 210, doc.y, WHITE, `Total Open  ${eurosNl(open)}`);
-  doc.text("F2", 8, 380, doc.y, WHITE, `Grand Total  ${eurosNl(paid + open)}`);
+  doc.text("F2", 8, 44, doc.y, WHITE, `Received  ${eurosNl(paid)}`);
+  doc.text("F2", 8, 210, doc.y, WHITE, `Open  ${eurosNl(open)}`);
+  doc.text("F2", 8, 380, doc.y, WHITE, `Total Invoiced  ${eurosNl(paid + open)}`);
 
   const rideCols = [
     { title: "Pickup", x: 36, w: 72 },
@@ -410,7 +419,7 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
   doc.y -= 16;
 
   if (periods.length === 0) {
-    doc.paragraph("F1", 9, 36, MUTED, "No bookings on these invoices.", 523);
+    doc.paragraph("F1", 9, 36, MUTED, "No bookings on these statements.", 523);
   }
   for (const period of periods) {
     doc.ensure(56);
@@ -418,7 +427,7 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
     doc.y -= 16;
     drawRideHead();
     if (period.items.length === 0) {
-      doc.paragraph("F1", 8, 36, MUTED, "No bookings on this invoice.", 523);
+      doc.paragraph("F1", 8, 36, MUTED, "No bookings in this month.", 523);
       doc.y -= 8;
       continue;
     }
@@ -437,7 +446,7 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
       const height = Math.max(...wrapped.map((lines) => lines.length)) * 10 + 6;
       if (doc.y - height < 56) {
         doc.addPage();
-        header(doc, "CONSOLIDATED INVOICES STATEMENT", party.companyName);
+        header(doc, "STATEMENT OF ACCOUNT / OVERZICHT", party.companyName);
         doc.text("F2", 9, 36, doc.y, INK, `${period.period}  |  ${period.invoiceNumber}`);
         doc.y -= 16;
         drawRideHead();
@@ -455,46 +464,98 @@ export function buildInvoiceStatementPdf(party: InvoiceParty, rows: StatementRow
     doc.y -= 12;
   }
 
-  footer(doc, "This statement lists every monthly consolidated corporate invoice and the bookings on each invoice.");
+  footer(doc, "This statement is not a tax invoice. It lists each month's bookings; the tax invoices are the invoices sent for each booking, with their own numbers, VAT and due dates. VAT figures are shown for information only.");
   return doc.bytes();
 }
 
-/** Dutch corporate tax invoice for one consolidated period. */
-export function buildCorporateInvoicePdf(
+const NOT_INVOICED = "Not invoiced yet";
+
+/** The month's bookings, one row per Moneybird invoice (a booking without an invoice yet gets one row saying so). */
+export async function statementInvoiceRows(invoice: ConsolidatedInvoice): Promise<StatementInvoiceRow[]> {
+  const ids = invoice.lines.map((line) => line.requestId);
+  const bookings = ids.length
+    ? await db
+        .select({
+          id: schema.quoteRequests.id,
+          pickupAt: schema.quoteRequests.pickupAt,
+          collection: schema.quoteRequests.collection,
+          destination: schema.quoteRequests.destination,
+          destinations: schema.quoteRequests.destinations,
+          durationHours: schema.quoteRequests.durationHours,
+          passengerName: schema.quoteRequests.passengerName,
+          name: schema.quoteRequests.name,
+          poReference: schema.quoteRequests.poReference,
+        })
+        .from(schema.quoteRequests)
+        .where(inArray(schema.quoteRequests.id, ids))
+    : [];
+  const byId = new Map(bookings.map((row) => [row.id, row]));
+  const part = { full: "", booking_fee: " (booking fee)", rest: " (rest of the fare)" } as const;
+  const rows: StatementInvoiceRow[] = [];
+  for (const line of invoice.lines) {
+    const booking = byId.get(line.requestId);
+    const passenger = booking?.passengerName?.trim() || booking?.name?.trim() || "NA";
+    const po = booking?.poReference?.trim();
+    const shared = {
+      when: whenOf(booking?.pickupAt ?? line.pickupAt),
+      reference: line.reference,
+      passengerPo: po ? `${passenger} / ${po}` : passenger,
+      route: booking ? routeOf(booking) : line.route.replaceAll("→", "->"),
+    };
+    if (line.invoices.length === 0) {
+      rows.push({ ...shared, invoiceNumber: NOT_INVOICED, dueDate: "-", totalCents: line.amountCents, openCents: line.unpaidCents });
+      continue;
+    }
+    for (const row of line.invoices) {
+      rows.push({
+        ...shared,
+        invoiceNumber: `${row.number ?? NOT_INVOICED}${row.number ? part[row.part] : ""}`,
+        dueDate: row.dueOn ?? "-",
+        totalCents: row.totalCents,
+        openCents: row.unpaidCents,
+      });
+    }
+  }
+  return rows;
+}
+
+/** The monthly statement of account for one month. A statement, not a tax invoice. */
+export function buildMonthlyStatementPdf(
   party: InvoiceParty,
   invoice: ConsolidatedInvoice,
-  items: InvoiceItem[],
+  items: StatementInvoiceRow[],
   vat: { exclCents: number; vatLowCents: number; vatHighCents: number; inclCents: number },
+  statementDate: string,
 ) {
   const doc = new PdfDoc();
-  const status = invoice.status === "Paid" ? "PAID" : "OPEN";
-  header(doc, "CORPORATE INVOICE", "TAX INVOICE / FACTUUR");
+  const status = invoice.status === "Paid" ? "NOTHING OPEN" : "OPEN";
+  header(doc, "STATEMENT OF ACCOUNT / OVERZICHT", "Not a tax invoice  |  Geen factuur");
 
   const left = [
-    ["Invoice Number", invoice.invoiceNumber],
-    ["Billing Period", invoice.period],
-    ["Issue Date", invoice.invoiceDate],
-    ["Due Date", invoice.dueDate ?? "NA"],
-    ["Payment Terms", termsLabel(party.paymentTermsDays ?? termsFromDates(invoice.invoiceDate, invoice.dueDate))],
+    ["Statement Number", invoice.invoiceNumber],
+    ["Period", invoice.period],
+    ["Statement Date", statementDate],
+    ["Earliest Open Due Date", invoice.dueDate ?? "-"],
+    ["Payment Window", termsLabel(party.paymentTermsDays)],
     ["Status", status],
   ];
   left.forEach(([label, value], index) => {
     const y = 718 - index * 14;
     doc.text("F1", 8, 36, y, MUTED, label);
-    doc.text("F2", 9, 130, y, INK, value);
+    doc.text("F2", 9, 150, y, INK, value);
   });
   doc.y = 620;
-  drawPartyBlocks(doc, party, termsLabel(party.paymentTermsDays ?? termsFromDates(invoice.invoiceDate, invoice.dueDate)));
+  drawPartyBlocks(doc, party, termsLabel(party.paymentTermsDays));
 
   const cols = [
-    { title: "Date & Time", x: 36, w: 72 },
-    { title: "Booking Ref", x: 108, w: 58 },
-    { title: "Passenger / PO Ref", x: 166, w: 70 },
-    { title: "Route / Service Description", x: 236, w: 128 },
-    { title: "Payment", x: 364, w: 52 },
-    { title: "VAT %", x: 416, w: 28 },
-    { title: "Net (EUR)", x: 444, w: 54 },
-    { title: "Total (EUR)", x: 498, w: 61 },
+    { title: "Date & Time", x: 36, w: 66 },
+    { title: "Booking Ref", x: 102, w: 56 },
+    { title: "Passenger / PO Ref", x: 158, w: 66 },
+    { title: "Route", x: 224, w: 104 },
+    { title: "Invoice Number", x: 328, w: 76 },
+    { title: "Due Date", x: 404, w: 48 },
+    { title: "Invoice Total", x: 452, w: 52 },
+    { title: "Open", x: 504, w: 55 },
   ];
   const drawHead = () => {
     doc.fill(NAVY, 36, doc.y - 4, 523, 16);
@@ -503,14 +564,14 @@ export function buildCorporateInvoicePdf(
   };
   drawHead();
 
-  if (items.length === 0) doc.paragraph("F1", 9, 36, MUTED, "No bookings on this invoice.", 523);
+  if (items.length === 0) doc.paragraph("F1", 9, 36, MUTED, "No bookings in this month.", 523);
   items.forEach((item, index) => {
-    const values = [item.when, item.reference, item.passengerPo, item.description, item.payment, `${item.vatPct}%`, eurosNl(item.netCents), eurosNl(item.totalCents)];
+    const values = [item.when, item.reference, item.passengerPo, item.route, item.invoiceNumber, item.dueDate, eurosNl(item.totalCents), eurosNl(item.openCents)];
     const wrapped = values.map((value, i) => wrapPdfText(value, cols[i].w - 4, 7));
     const height = Math.max(...wrapped.map((lines) => lines.length)) * 10 + 6;
     if (doc.y - height < 150) {
       doc.addPage();
-      header(doc, "CORPORATE INVOICE", invoice.invoiceNumber);
+      header(doc, "STATEMENT OF ACCOUNT / OVERZICHT", invoice.invoiceNumber);
       drawHead();
     }
     if (index % 2 === 0) doc.fill(ROW, 36, doc.y - height + 10, 523, height);
@@ -518,9 +579,9 @@ export function buildCorporateInvoicePdf(
     wrapped.forEach((lines, i) => {
       lines.forEach((line, lineIndex) => {
         const right = i >= 6;
-        const color = i === 4 ? (item.payment === "Paid" ? "0.09 0.40 0.22" : "0.62 0.36 0.05") : INK;
-        if (right) doc.textRight("F1", 7, cols[i].x + cols[i].w - 3, doc.y - lineIndex * 10, color, line);
-        else doc.text(i === 4 ? "F2" : "F1", 7, cols[i].x + 2, doc.y - lineIndex * 10, color, line);
+        const color = i === 7 ? (item.openCents > 0 ? "0.62 0.36 0.05" : "0.09 0.40 0.22") : INK;
+        if (right) doc.textRight(i === 7 ? "F2" : "F1", 7, cols[i].x + cols[i].w - 3, doc.y - lineIndex * 10, color, line);
+        else doc.text("F1", 7, cols[i].x + 2, doc.y - lineIndex * 10, color, line);
       });
     });
     doc.y -= height;
@@ -530,37 +591,40 @@ export function buildCorporateInvoicePdf(
   doc.ensure(120);
   const boxX = 280;
   const rows: [string, string, boolean][] = [
-    ["Subtotal (Excl. VAT)", eurosNl(vat.exclCents), false],
-    ["BTW / VAT 9%", eurosNl(vat.vatLowCents), false],
-    ["BTW / VAT 21%", eurosNl(vat.vatHighCents), false],
-    ["Monthly Total (Incl. VAT)", eurosNl(vat.inclCents), true],
-    ["Already Paid", `- ${eurosNl(invoice.paidAmountCents)}`, false],
-    ["Remaining Payable Amount (To Be Paid)", eurosNl(invoice.unpaidCents), true],
+    ["Invoiced This Month (Incl. VAT)", eurosNl(invoice.totalCents), true],
+    ["Received", `- ${eurosNl(invoice.paidAmountCents)}`, false],
+    ["Open On These Invoices", eurosNl(invoice.unpaidCents), true],
+    ["For information: net excl. VAT", eurosNl(vat.exclCents), false],
+    ["For information: VAT 9%", eurosNl(vat.vatLowCents), false],
+    ["For information: VAT 21%", eurosNl(vat.vatHighCents), false],
   ];
   rows.forEach(([label, value, strong], index) => {
     const y = doc.y - index * 16;
     if (strong) doc.fill(NAVY, boxX, y - 4, 279, 16);
-    doc.text(strong ? "F2" : "F1", 7.5, boxX + 8, y, strong ? WHITE : INK, label);
-    doc.textRight(strong ? "F2" : "F1", 8, 551, y, strong ? WHITE : INK, value);
+    doc.text(strong ? "F2" : "F1", 7.5, boxX + 8, y, strong ? WHITE : index > 2 ? MUTED : INK, label);
+    doc.textRight(strong ? "F2" : "F1", 8, 551, y, strong ? WHITE : index > 2 ? MUTED : INK, value);
   });
   doc.y -= 112;
 
-  const note =
+  const open =
     invoice.status === "Paid"
-      ? `Paid via Mollie${invoice.paidAt ? ` on ${day(invoice.paidAt)}` : ""}. This invoice is settled in full.`
-      : `Please pay ${eurosNl(invoice.unpaidCents)} by ${invoice.dueDate ?? invoice.invoiceDate}, quoting invoice ${invoice.invoiceNumber}. Payment can be made from the Corporate Partner billing page.`;
-  footer(doc, note);
+      ? "Nothing is open on this month's invoices."
+      : `${eurosNl(invoice.unpaidCents)} is open on this month's invoices. Each invoice is due on its own due date${invoice.dueDate ? ` (the first on ${invoice.dueDate})` : ""}. Everything open can be paid in one payment from the Corporate Partner billing page, quoting statement ${invoice.invoiceNumber}.`;
+  footer(doc, `This statement is not a tax invoice. The tax invoices are the invoices listed above, sent for each booking. VAT is shown for information only. ${open}`);
   return doc.bytes();
 }
 
-/** Corporate invoice PDF. Uses the built-in renderer, never a browser. */
-export async function renderConsolidatedInvoicePdf(
+const amsterdamDate = (at: Date) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Amsterdam", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+
+/** The monthly statement PDF. Uses the built-in renderer, never a browser. */
+export async function renderMonthlyStatementPdf(
   accountId: string,
   paymentTermsDays: CorporatePaymentTerms | null,
   invoice: ConsolidatedInvoice,
 ): Promise<Uint8Array> {
-  const [party, items, vat] = await Promise.all([invoiceParty(accountId, paymentTermsDays), invoiceItems(invoice), consolidatedVat(invoice)]);
-  return buildCorporateInvoicePdf(party, invoice, items, vat);
+  const [party, items, vat] = await Promise.all([invoiceParty(accountId, paymentTermsDays), statementInvoiceRows(invoice), consolidatedVat(invoice)]);
+  return buildMonthlyStatementPdf(party, invoice, items, vat, amsterdamDate(new Date()));
 }
 
 export async function renderInvoiceStatementPdf(

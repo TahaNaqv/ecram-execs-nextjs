@@ -43,7 +43,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ period: st
       if (!checkout) return billingBack(request, locale);
       return Response.redirect(checkout, 303);
     }
-    if (started.status === 404 && started.error === "Invoice not found") return json(404, started.error);
+    if (started.status === 404) return json(404, started.error);
     return billingBack(request, locale);
   } catch (err) {
     rethrowControlFlow(err);

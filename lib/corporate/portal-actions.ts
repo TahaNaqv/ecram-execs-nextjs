@@ -35,7 +35,7 @@ import { TRAILER_KEY } from "@/lib/pricing/extras";
 import { MESSAGEABLE, REF_RE, partnerOwns } from "./bookings";
 import type { PortalState } from "./portal-state";
 import { syncAfter } from "@/lib/moneybird/after";
-import { confirmIfAutomatic } from "@/lib/mollie/booking";
+import { confirmIfAutomatic, consentFromForm, markAnnounced, payAtBooking, planForNewBooking } from "@/lib/mollie/booking";
 import { refreshCorporateInvoiceForRequest } from "@/lib/corporate/mollie-invoice";
 
 const q = schema.quoteRequests;
@@ -138,6 +138,7 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
   }
 
   let created: QuoteRequest | undefined;
+  let createdIp: string | null = null;
   try {
     const { ipHash, userAgent } = await visitor();
     const [{ recent }] = await db
@@ -183,12 +184,15 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
       corporateUserId: portalUser?.id ?? null,
       poReference: bookingFields.data.poCostCentreRef,
       invoiceTermsDays: monthlyTerms,
-      paymentPlan: null,
       source: "portal",
       ipHash,
       userAgent,
+      // A company on a payment window is invoiced per booking and pays nothing at booking. One whose terms the team
+      // withdrew (no window) pays at booking in full, like a private customer (the client, 30 Dec 2026).
+      ...(monthlyTerms == null ? planForNewBooking(parsed.data.pickupAt, priceEstimate) : { paymentPlan: null }),
     });
     created = request;
+    createdIp = ipHash;
   } catch (err) {
     if (err instanceof NoVehicleError) return failWithStops(f.quoteNoVehicle);
     console.error("[portal] booking failed", err);
@@ -201,26 +205,34 @@ export async function createBooking(_prev: PortalState, formData: FormData): Pro
     console.error(`[portal] ${created.reference} automatic confirmation failed`, err);
   }
   await refreshCorporateInvoiceForRequest(created.id).catch((err) => console.error(`[corporate] ${created.reference}: monthly invoice refresh failed`, err));
+  // Only a company without a payment window has a payment plan: it pays at booking (payAtBooking opens nothing otherwise)
+  const payUrl = await payAtBooking(created, { consent: consentFromForm(formData, created), ipHash: createdIp, locale, who: "partner", stay: true });
   const request = created;
-  after(() => {
-    const tasks: Promise<unknown>[] = [notifyNewQuote(request), confirmToClient(request)];
-    if (request.marketingConsent) {
-      tasks.push(
-        import("@/lib/marketing/contacts")
-          .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
-          .catch((err) => console.error(`[newsletter] ${request.reference} portal opt-in not recorded`, err)),
-        import("@/lib/marketing/brevo").then(({ sendNewsletterConfirmation }) =>
-          sendNewsletterConfirmation({ email: request.email, name: request.name, locale: request.locale }),
-        ),
-      );
-    }
-    return Promise.all(tasks);
-  });
+  const newsletter = (): Promise<unknown>[] =>
+    request.marketingConsent
+      ? [
+          import("@/lib/marketing/contacts")
+            .then(({ recordOptIn }) => recordOptIn({ email: request.email, name: request.name, source: "booking", sourceRef: request.reference }))
+            .catch((err) => console.error(`[newsletter] ${request.reference} portal opt-in not recorded`, err)),
+          import("@/lib/marketing/brevo").then(({ sendNewsletterConfirmation }) =>
+            sendNewsletterConfirmation({ email: request.email, name: request.name, locale: request.locale }),
+          ),
+        ]
+      : [];
+  // Announced once the payment at booking is in (lib/mollie/schedule.ts), or now when there is none to make or no checkout
+  // was opened (the partner pays on the booking's page then), and not again once paid
+  if (!request.paymentPlan || !payUrl) {
+    if (request.paymentPlan) await markAnnounced(request.id);
+    after(() => Promise.all([notifyNewQuote(request), confirmToClient(request), ...newsletter()]));
+  } else if (request.marketingConsent) {
+    after(() => Promise.all(newsletter()));
+  }
   // A thrown redirect from this action reaches the error screen, while the booking is already saved.
-  // This tab stays on the booking confirmation page.
+  // The browser opens Mollie's page in a new tab (when paying at booking) and keeps this tab on the booking's page.
   return {
     status: "sent",
     href: `${localizedPath("/corporate-partner/account/booking", locale)}?ref=${encodeURIComponent(created.reference)}&created=1`,
+    ...(payUrl ? { payUrl } : {}),
   };
 }
 

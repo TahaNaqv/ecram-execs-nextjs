@@ -9,6 +9,7 @@ import { creditBooking } from "@/lib/moneybird/sync";
 import { amountOf, centsOf, mollie, MollieError, type MollieCustomer, type MollieMandate, type MolliePayment, type MollieRefund } from "./client";
 import { CONSENT_VERSION, LEGACY_SPLIT_CONSENT, addDays, amsterdamDay, bookingBalanceDueOn, chargeAllowed, creditTerms, isLegacySplit, requiresManualConfirmation, upfrontCents } from "@/lib/payments/schedule";
 import { corporateBookingSettlesMonthly } from "@/lib/corporate/portal-session";
+import { coversTotal } from "@/lib/corporate/allocation";
 import { isLoopbackOrigin, mollieConfig, safeCheckoutUrl, webhookOrigin } from "./config";
 import { publicOrigin } from "./origin";
 
@@ -668,7 +669,8 @@ export async function syncBookingPaymentStatus(requestId: string): Promise<strin
     .limit(1);
   const total = invoiceCents({ quotedAmount: bookingRow?.quotedAmount ?? null, priceEstimate: bookingRow?.priceEstimate ?? null }) ?? 0;
 
-  if (paid > 0 && total > 0 && paid >= total) {
+  // Paid only when what was received covers the whole total: a paid booking fee alone leaves the booking part-paid
+  if (coversTotal(paid, total)) {
     nextStatus = "PAID";
   } else if (paid > 0) {
     nextStatus = "PARTIAL";
@@ -798,12 +800,12 @@ export async function refundable(paymentId: string): Promise<number> {
   if (!row.mollieId) return bookingLeft;
   const chargeId = mollieChargeId(row.mollieId);
   if (chargeId === row.mollieId) return bookingLeft;
-  const [period] = await db
-    .select({ totalCents: schema.corporatePeriodInvoices.totalCents })
-    .from(schema.corporatePeriodInvoices)
-    .where(eq(schema.corporatePeriodInvoices.molliePaymentId, chargeId))
-    .limit(1);
-  const siblings = await db.select({ id: p.id, refunded: p.refundedCents, chargedBack: p.chargedBackCents }).from(p).where(sql`${p.mollieId} like ${`${chargeId}:%`}`);
+  // What the month's payment put on bookings: the sum of its shares. (The month row's total is what is open now, and
+  // the row may point at a later checkout, so neither says what this payment was.)
+  const siblings = await db
+    .select({ id: p.id, amount: p.amountCents, refunded: p.refundedCents, chargedBack: p.chargedBackCents })
+    .from(p)
+    .where(sql`${p.mollieId} like ${`${chargeId}:%`}`);
   const siblingIds = siblings.map((item) => item.id);
   const siblingRefunds = siblingIds.length
     ? await db.select({ amount: rf.amountCents, status: rf.status, paymentId: rf.paymentId }).from(rf).where(inArray(rf.paymentId, siblingIds))
@@ -814,7 +816,7 @@ export async function refundable(paymentId: string): Promise<number> {
       .reduce((inner, refund) => inner + refund.amount, 0);
     return sum + Math.max(item.refunded, live) + item.chargedBack;
   }, 0);
-  const parentLeft = Math.max(0, (period?.totalCents ?? row.amountCents) - refundedOnCharge);
+  const parentLeft = Math.max(0, siblings.reduce((sum, item) => sum + item.amount, 0) - refundedOnCharge);
   return Math.min(bookingLeft, parentLeft);
 }
 

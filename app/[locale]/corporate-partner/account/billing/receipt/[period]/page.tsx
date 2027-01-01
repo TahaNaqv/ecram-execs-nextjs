@@ -3,7 +3,6 @@ import { connection } from "next/server";
 import { notFound } from "next/navigation";
 import { billingDetails } from "@/lib/corporate/billing";
 import { consolidatedVat } from "@/lib/corporate/invoice-receipt";
-import { refreshCorporatePeriodInvoice, refreshMonthPayments } from "@/lib/corporate/mollie-invoice";
 import { interpolate } from "@/lib/i18n/interpolate";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
@@ -41,7 +40,8 @@ async function Receipt({
   searchParams: Promise<{ paymentId?: string }>;
 }) {
   const { period } = await params;
-  // Ignore any paymentId on the receipt URL. Settlement reads the payment id stored on the invoice row.
+  // Any paymentId on the URL is ignored, and this page only reads: a month payment is recorded by Mollie's webhook,
+  // the return from Mollie and the sweep.
   await searchParams;
   await connection();
   const { locale, contact } = await requirePartner("/corporate-partner/account/billing/receipt", `/${period}`);
@@ -55,8 +55,6 @@ async function Receipt({
   let profile: Awaited<ReturnType<typeof companyBillingProfile>> = null;
   let details: Awaited<ReturnType<typeof billingDetails>> = null;
   try {
-    await refreshMonthPayments(admin.id, period);
-    await refreshCorporatePeriodInvoice(admin.id, period);
     [invoice, profile, details] = await Promise.all([
       consolidatedInvoiceFor(admin.id, admin.paymentTermsDays, period),
       companyBillingProfile(),
@@ -90,19 +88,21 @@ async function Receipt({
         </div>
         <div className="text-[14px] text-slate-300">
           <p className="m-0">{p.invoiceColIssued}: {invoice.invoiceDate}</p>
-          <p className="mt-1 mb-0">{p.invoiceColDue}: {invoice.dueDate ?? p.notAvailable}</p>
+          {invoice.dueDate ? <p className="mt-1 mb-0">{p.invoiceColDue}: {invoice.dueDate}</p> : null}
           <p className="mt-1 mb-0">{p.invoiceColStatus}: {invoice.status === "Paid" ? p.invoiceStatusPaid : p.invoiceStatusOpen}</p>
           {invoice.status === "Paid" && invoice.paidAt ? <p className="mt-1 mb-0">{copy.invoicePaidAt}: {paidStamp(new Date(invoice.paidAt), locale)}</p> : null}
           {invoice.status !== "Paid" ? <p className="mt-1 mb-0">{copy.invoiceReceiptPending}</p> : null}
         </div>
       </div>
+      <p className="mt-5 mb-0 max-w-3xl text-[13px] leading-relaxed text-slate-300">{copy.statementNotInvoice}</p>
       <div className="mt-6 overflow-x-auto">
-        <table className="w-full min-w-[640px] border-collapse text-left text-[14px] text-slate-300">
+        <table className="w-full min-w-[820px] border-collapse text-left text-[14px] text-slate-300">
           <thead>
             <tr className="border-b border-[#ffffff]/20 text-[11px] tracking-[0.16em] text-[#d4bc7d] uppercase">
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColReference}</th>
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColPickup}</th>
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColRoute}</th>
+              <th className="py-3 pr-4 font-semibold">{copy.invoiceColInvoices}</th>
               <th className="py-3 pr-4 font-semibold">{copy.invoiceColPayment}</th>
               <th className="py-3 font-semibold">{p.invoiceColTotal}</th>
             </tr>
@@ -113,6 +113,15 @@ async function Receipt({
                 <td className="py-3 pr-4">{line.reference}</td>
                 <td className="py-3 pr-4">{line.pickupAt ?? p.notAvailable}</td>
                 <td className="py-3 pr-4">{line.route}</td>
+                <td className="py-3 pr-4">
+                  {line.invoices.length === 0 ? p.invoiceNotYetInvoiced : null}
+                  {line.invoices.map((row, index) => (
+                    <span key={`${row.number ?? row.part}-${index}`} className="block whitespace-nowrap">
+                      {row.number ?? p.invoiceNotYetInvoiced}
+                      {row.dueOn ? ` · ${row.dueOn}` : ""} · {euros(row.unpaidCents, locale)}
+                    </span>
+                  ))}
+                </td>
                 <td className="py-3 pr-4">
                   <span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold tracking-[0.08em] uppercase ${line.paid ? "bg-[#14532d] text-[#bbf7d0]" : "bg-[#78350f] text-[#fde68a]"}`}>
                     {line.paid ? copy.invoiceLinePaid : copy.invoiceLineToPay}
@@ -125,6 +134,7 @@ async function Receipt({
         </table>
       </div>
       <dl className="mt-5 ml-auto w-full max-w-lg text-[14px] text-[#ffffff]">
+        <p className="m-0 pb-1 text-[12px] text-slate-300">{copy.statementVatInfo}</p>
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceAmountExcl}</dt><dd className="m-0">{euros(vat.exclCents, locale)}</dd></div>
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceVatLow}</dt><dd className="m-0">{euros(vat.vatLowCents, locale)}</dd></div>
         <div className="flex justify-between gap-6 py-1"><dt>{copy.invoiceVatHigh}</dt><dd className="m-0">{euros(vat.vatHighCents, locale)}</dd></div>

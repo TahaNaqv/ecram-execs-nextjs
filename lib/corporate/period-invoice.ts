@@ -46,9 +46,12 @@ function periodStamp(period: string) {
   return billingMonth(period).replace("-", "");
 }
 
-/** Unique consolidated invoice reference per company, for example C-202612-12345678. */
+/**
+ * The monthly statement's number, unique per company, for example S-202612-12345678. A statement number, not an invoice
+ * number: the tax invoices are each booking's own Moneybird invoices.
+ */
 export function periodInvoiceReference(accountId: string, period: string, kvk?: string | null) {
-  return `C-${periodStamp(period)}-${companyCode(accountId, kvk)}`;
+  return `S-${periodStamp(period)}-${companyCode(accountId, kvk)}`;
 }
 
 function savedHostedUrl(row: { url?: string | null; paymentUrl?: string | null; moneybirdId?: string | null } | null | undefined) {

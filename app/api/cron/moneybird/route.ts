@@ -4,7 +4,7 @@ import { moneybirdConfigured } from "@/lib/moneybird/config";
 import { refreshChargeInvoices } from "@/lib/moneybird/charges";
 import { sweepMoneybird } from "@/lib/moneybird/sync";
 import { syncPeriodInvoices } from "@/lib/corporate/period-invoice";
-import { refreshAllCorporateAccountInvoices } from "@/lib/corporate/mollie-invoice";
+import { refreshAllConsolidatedPayments, refreshAllCorporateAccountInvoices } from "@/lib/corporate/mollie-invoice";
 
 /**
  * Run by the server's crontab every ten minutes (docs/server-setup.md):
@@ -21,6 +21,8 @@ function authorised(req: NextRequest): boolean {
 
 export async function POST(req: NextRequest) {
   if (!authorised(req)) return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+  // Month payments: a paid checkout whose webhook and return were both missed is recorded here (pages only read)
+  await refreshAllConsolidatedPayments().catch((err) => console.error("[corporate] month payment sweep failed", err));
   await refreshAllCorporateAccountInvoices().catch((err) => console.error("[corporate] monthly invoice backfill failed", err));
   if (!moneybirdConfigured()) return NextResponse.json({ ok: true, off: true });
   try {

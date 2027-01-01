@@ -266,27 +266,34 @@ export const discrepancyNoteSchema = z
 
 export const billingEmailSchema = emailField;
 
-const PAYMENT_TERMS_MESSAGE = "Payment terms must be 3 days or 7 days.";
+export const PAYMENT_TERMS_MESSAGE = "Choose 3 days, 7 days, or pay at booking.";
 
-/** Corporate payment terms are 3 or 7 days. A missing value defaults to 3. */
-export function paymentTermsDaysFrom(value: unknown): 3 | 7 {
+/** The form value for a company without a payment window: the team withdrew its terms, it pays at booking. Stored as NULL. */
+export const PAY_AT_BOOKING = "pay_at_booking";
+
+/**
+ * Reads a payment-terms form value: "3", "7" or "pay_at_booking" (null). Anything else, an empty value included, is
+ * refused: a missing or garbled value must never quietly turn a 7-day account into a 3-day one. The caller keeps the
+ * account's current value when the form did not send the field at all.
+ */
+export function parsePaymentTerms(value: unknown): { ok: true; days: 3 | 7 | null } | { ok: false } {
   const raw = typeof value === "string" ? value.trim() : value;
-  const days = typeof raw === "string" ? Number(raw) : raw;
-  return days === 7 ? 7 : 3;
+  if (raw === PAY_AT_BOOKING) return { ok: true, days: null };
+  if (raw === 3 || raw === "3") return { ok: true, days: 3 };
+  if (raw === 7 || raw === "7") return { ok: true, days: 7 };
+  return { ok: false };
 }
 
-export function paymentTermsAccepted(value: unknown): boolean {
-  const raw = typeof value === "string" ? value.trim() : value;
-  if (raw === "" || raw == null) return true;
-  const days = typeof raw === "string" ? Number(raw) : raw;
-  return days === 3 || days === 7;
+/** The form value of a stored window. */
+export function paymentTermsFormValue(days: number | null | undefined): string {
+  return days == null ? PAY_AT_BOOKING : days === 7 ? "7" : "3";
 }
 
 export const paymentTermsSchema = z.union([z.literal(3), z.literal(7)], { error: PAYMENT_TERMS_MESSAGE });
 
 export const paymentTermsFieldSchema = z
-  .union([z.literal(""), z.literal("3"), z.literal("7"), z.literal(3), z.literal(7)], { error: PAYMENT_TERMS_MESSAGE })
-  .transform((value) => (value === 7 || value === "7" ? 7 : 3) as 3 | 7);
+  .union([z.literal("3"), z.literal("7"), z.literal(3), z.literal(7), z.literal(PAY_AT_BOOKING)], { error: PAYMENT_TERMS_MESSAGE })
+  .transform((value) => (value === PAY_AT_BOOKING ? null : value === 7 || value === "7" ? 7 : 3) as 3 | 7 | null);
 
 export const dutchKvkSchema = z
   .string()

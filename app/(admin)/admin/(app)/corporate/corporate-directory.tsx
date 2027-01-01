@@ -7,7 +7,7 @@ import { SearchIcon, PlusIcon, XIcon, BriefcaseIcon } from "../../_components/ic
 import type { CorporatePartnerRow } from "@/lib/admin/live-queries";
 import { deleteCorporatePartner } from "@/lib/admin/corporate-actions";
 import { refreshOnce } from "@/lib/nav/refresh-once";
-import { E164, billingEmailSchema, corporateVatLiveError, kvkLiveError, maskCorporateVat, maskCountry, maskKvk } from "@/lib/validation/partner-fields";
+import { E164, PAY_AT_BOOKING, PAYMENT_TERMS_MESSAGE, billingEmailSchema, corporateVatLiveError, kvkLiveError, maskCorporateVat, maskCountry, maskKvk, parsePaymentTerms, paymentTermsFormValue } from "@/lib/validation/partner-fields";
 import { AgreementAndSetup, AuthorisedUsersPanel } from "./corporate-drawer-ops";
 import { AdminPhoneField } from "../../_components/admin-phone-field";
 import { formatEuro, formatPickup, STATUS_STYLE } from "@/lib/admin/format";
@@ -23,6 +23,9 @@ type HubCopy = Dictionary["admin"]["corporate"]["hub"];
 const emailField =
   "box-border w-full min-w-0 max-w-full bg-white text-zinc-900 [text-overflow:clip] focus:outline-none focus:ring-2 focus:ring-black/5";
 const phoneError = "Enter the phone in international format, starting with + and the country code.";
+
+/** The partner's payment window: 3 or 7 days, or null when the team withdrew its terms (it pays at booking). */
+const termsOf = (partner: { paymentTermsDays: number | null }): number | null => partner.paymentTermsDays;
 
 function BillingPanel({ partner, copy }: { partner: CorporatePartnerRow; copy: HubCopy }) {
   const billing = partner.billing;
@@ -190,7 +193,7 @@ export function CorporateDirectoryHub({
     }
     const kvkIssue = kvkLiveError(String(formData.get("kvk") ?? ""), selectedPartner?.billing.country || "NL");
     const terms = String(formData.get("paymentTermsDays") ?? "").trim().toLowerCase();
-    const termsOk = terms === "3" || terms === "7";
+    const termsOk = parsePaymentTerms(terms).ok;
     const billingEmail = String(formData.get("billingEmail") ?? "").trim().toLowerCase();
     formData.set("billingEmail", billingEmail);
     const billingIssue = billingEmailSchema.safeParse(billingEmail);
@@ -198,10 +201,10 @@ export function CorporateDirectoryHub({
       const billingError = billingIssue.success ? "" : "Enter a valid billing email.";
       setFieldErrors({
         kvk: kvkIssue,
-        paymentTermsDays: termsOk ? "" : "Payment terms must be 3 days or 7 days.",
+        paymentTermsDays: termsOk ? "" : PAYMENT_TERMS_MESSAGE,
         billingEmail: billingError,
       });
-      pushToast(kvkIssue || billingError || "Payment terms must be 3 days or 7 days.", false);
+      pushToast(kvkIssue || billingError || PAYMENT_TERMS_MESSAGE, false);
       return;
     }
     startTransition(async () => {
@@ -528,11 +531,13 @@ export function CorporateDirectoryHub({
                       <label className="mb-1.5 block font-medium text-zinc-800">{copy.paymentWindow}</label>
                       <select
                         name="paymentTermsDays"
-                        defaultValue={selectedPartner.paymentTermsDays === 7 ? "7" : "3"}
+                        key={`${selectedPartner.id}:${paymentTermsFormValue(termsOf(selectedPartner))}`}
+                        defaultValue={paymentTermsFormValue(termsOf(selectedPartner))}
                         className="h-10 w-full cursor-pointer rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-black/5"
                       >
                         <option value="3">{copy.days3}</option>
                         <option value="7">{copy.days7}</option>
+                        <option value={PAY_AT_BOOKING}>{copy.payAtBooking}</option>
                       </select>
                       {selectedPartner.requestedPaymentTermsDays && selectedPartner.requestedPaymentTermsDays !== Number(selectedPartner.paymentTermsDays) ? (
                         <p className="m-0 mt-1.5 text-xs font-medium text-amber-800">{interpolate(copy.requestedWindow, { days: selectedPartner.requestedPaymentTermsDays })}</p>
@@ -668,7 +673,7 @@ export function CorporateDirectoryHub({
                       <div className="flex justify-between gap-4">
                         <span className="text-zinc-500">{copy.paymentWindow}</span>
                         <span className="font-semibold text-zinc-900">
-                          {selectedPartner.paymentTermsDays === 7 ? copy.days7 : copy.days3}
+                          {termsOf(selectedPartner) == null ? copy.payAtBooking : termsOf(selectedPartner) === 7 ? copy.days7 : copy.days3}
                         </span>
                       </div>
                       <div className="flex justify-between gap-4">
@@ -836,6 +841,7 @@ export function CorporateDirectoryHub({
                   <select name="paymentTermsDays" defaultValue="3" required className="w-full bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 text-zinc-900">
                     <option value="3">{copy.days3}</option>
                     <option value="7">{copy.days7}</option>
+                    <option value={PAY_AT_BOOKING}>{copy.payAtBooking}</option>
                   </select>
                 </div>
                 <div className="sm:col-span-2">
