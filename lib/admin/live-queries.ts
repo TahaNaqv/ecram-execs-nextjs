@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { cache } from "react";
 import { bookingEuros } from "@/lib/admin/queries";
 import { bookingTotalEuros, defaultExtraKmRate, defaultKmPerHour, extraKmRate, hourlyRate, kmPerHour, RATE_OVERRIDES_KEY, type RateOverrides } from "@/lib/pricing/rates";
@@ -438,7 +438,8 @@ export type CorporatePartnerRow = {
   preferredVehicle: string;
   preferredVehicleKey: string | null;
   preferredContact: "email" | "phone" | "whatsapp" | null;
-  paymentTermsDays: 3 | 7;
+  /** null: pay at booking (the team withdrew the payment window) */
+  paymentTermsDays: 3 | 7 | null;
   /** What the partner asked for at sign-up; the team decides paymentTermsDays */
   requestedPaymentTermsDays: number | null;
   introducerId: string | null;
@@ -510,12 +511,13 @@ function asBookingSummary(row: {
 }
 
 /**
- * Partners the directory lists: a verified account, not locked, and not archived.
+ * Partners the directory lists: a verified account that is not archived. Suspended partners stay listed, marked
+ * Suspended, so the team can find them again; a short lock after wrong passwords does not hide anyone.
  * A newly added account stays listed while its authorised user is still choosing a password.
- * The dashboard's corporate-partner figure uses the same predicate, so the two counts stay equal.
+ * The dashboard's corporate-partner figure uses it too, without the suspended ones.
  */
 export function listedCorporatePartners() {
-  return and(isNotNull(c.verifiedAt), or(isNull(c.lockedUntil), lt(c.lockedUntil, new Date())), isNull(c.archivedAt));
+  return and(isNotNull(c.verifiedAt), isNull(c.archivedAt));
 }
 
 export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[]> => {
@@ -608,11 +610,11 @@ export const getCorporatePartners = cache(async (): Promise<CorporatePartnerRow[
       preferredVehicle,
       preferredVehicleKey,
       preferredContact: contact.preferredContact === "email" || contact.preferredContact === "phone" || contact.preferredContact === "whatsapp" ? contact.preferredContact : null,
-      paymentTermsDays: contact.paymentTermsDays === 7 ? 7 : 3,
+      paymentTermsDays: contact.paymentTermsDays === 7 ? 7 : contact.paymentTermsDays === 3 ? 3 : null,
       requestedPaymentTermsDays: contact.requestedPaymentTermsDays ?? null,
       introducerId: contact.introducerId,
       introducerName: contact.introducerId ? (introducerNames.get(contact.introducerId) ?? null) : null,
-      status: (contact.lockedUntil && contact.lockedUntil > new Date()
+      status: (contact.suspendedAt
         ? "Suspended"
         : contact.verifiedAt
         ? "Active"
@@ -668,13 +670,13 @@ export const getCorporatePartnerDetail = cache(async (id: string): Promise<Corpo
     preferredVehicle: contact.preferredVehicle && vehicleByKey(contact.preferredVehicle) ? (vehicleByKey(contact.preferredVehicle)?.name ?? contact.preferredVehicle) : "—",
     preferredVehicleKey: contact.preferredVehicle && vehicleByKey(contact.preferredVehicle) ? contact.preferredVehicle : null,
     preferredContact: contact.preferredContact === "email" || contact.preferredContact === "phone" || contact.preferredContact === "whatsapp" ? contact.preferredContact : null,
-    paymentTermsDays: contact.paymentTermsDays === 7 ? 7 : 3,
+    paymentTermsDays: contact.paymentTermsDays === 7 ? 7 : contact.paymentTermsDays === 3 ? 3 : null,
     requestedPaymentTermsDays: contact.requestedPaymentTermsDays ?? null,
     introducerId: contact.introducerId,
     introducerName: contact.introducerId
       ? ((await db.select({ name: schema.introducers.name }).from(schema.introducers).where(eq(schema.introducers.id, contact.introducerId)).limit(1))[0]?.name ?? null)
       : null,
-    status: (contact.lockedUntil && contact.lockedUntil > new Date()
+    status: (contact.suspendedAt
       ? "Suspended"
       : contact.verifiedAt
       ? "Active"

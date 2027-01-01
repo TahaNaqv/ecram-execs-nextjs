@@ -186,8 +186,9 @@ export async function corporatePortalSessionRejected(): Promise<boolean> {
   }
 }
 
+/** Removed logins count too: once a company has had portal users, the old company cookie no longer signs anyone in. */
 async function accountHasPortalUsers(accountId: string) {
-  const [row] = await db.select({ id: schema.corporateUsers.id }).from(schema.corporateUsers).where(and(eq(schema.corporateUsers.corporateAccountId, accountId), sql`${schema.corporateUsers.status} <> 'removed'`)).limit(1);
+  const [row] = await db.select({ id: schema.corporateUsers.id }).from(schema.corporateUsers).where(eq(schema.corporateUsers.corporateAccountId, accountId)).limit(1);
   return Boolean(row);
 }
 

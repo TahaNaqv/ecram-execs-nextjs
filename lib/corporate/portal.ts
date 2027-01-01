@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { currentLocale } from "@/lib/i18n/get-dictionary";
 import type { Locale } from "@/lib/i18n/config";
 import { localizedPath, type AppRoute } from "@/lib/i18n/pathnames";
-import { and, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { getCorporateContact } from "./access";
 import { contactColumns } from "./columns";
@@ -26,7 +26,8 @@ export async function requirePartner(route: AppRoute, search = "") {
   } else {
     contact = await getCorporateContact();
     if (contact) {
-      const [portalUser] = await db.select({ id: schema.corporateUsers.id }).from(schema.corporateUsers).where(and(eq(schema.corporateUsers.corporateAccountId, contact.id), sql`${schema.corporateUsers.status} <> 'removed'`)).limit(1);
+      const [portalUser] = await db.select({ id: schema.corporateUsers.id }).from(schema.corporateUsers).where(eq(schema.corporateUsers.corporateAccountId, contact.id)).limit(1);
+      // Removed logins count too: the company cookie alone is only for accounts that never had portal users.
       if (portalUser) contact = null;
     }
   }

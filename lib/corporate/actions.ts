@@ -75,6 +75,15 @@ export async function requestReset(_prev: CorporateState, formData: FormData): P
     if (portalUser && (portalUser.status === "suspended" || !portalUser.active)) {
       return { status: "sent", email };
     }
+    if (!portalUser) {
+      // A login the team removed must not come back through the company's own address as a manager reset.
+      const [removed] = await db
+        .select({ id: schema.corporateUsers.id })
+        .from(schema.corporateUsers)
+        .where(and(sql`lower(${schema.corporateUsers.email}) = ${email}`, sql`${schema.corporateUsers.status} = 'removed'`))
+        .limit(1);
+      if (removed) return { status: "sent", email };
+    }
     const [contact] = portalUser
       ? await db.select(contactColumns).from(schema.corporateContacts).where(eq(schema.corporateContacts.id, portalUser.accountId)).limit(1)
       : await db

@@ -414,7 +414,8 @@ function accountYearFrom(firstCompleted: string, onIso: string) {
   return Number(tierLabel(firstCompleted, onIso).match(/Year (\d+)/)?.[1] ?? 1);
 }
 
-async function loadCommissionInputs(introducerId: string) {
+/** `exceptInvoiceId`: leave that invoice out, so recalculating it (a reopened discrepancy) finds its own bookings again. */
+async function loadCommissionInputs(introducerId: string, exceptInvoiceId?: string) {
   const links = await syncCompanyBookings(introducerId);
   const accountIds = links.map((link) => link.corporateAccountId);
   const [names, bookings, credits, invoices] = await Promise.all([
@@ -423,6 +424,7 @@ async function loadCommissionInputs(introducerId: string) {
     refundCredits(accountIds),
     db
       .select({
+        id: schema.introducerInvoices.id,
         start: schema.introducerInvoices.billingPeriodStart,
         createdAt: schema.introducerInvoices.createdAt,
         commissionedBookingIds: schema.introducerInvoices.commissionedBookingIds,
@@ -430,9 +432,10 @@ async function loadCommissionInputs(introducerId: string) {
       .from(schema.introducerInvoices)
       .where(eq(schema.introducerInvoices.introducerId, introducerId)),
   ]);
-  const issued = new Map(invoices.map((row) => [row.start.slice(0, 7), row.createdAt]));
+  const others = invoices.filter((row) => row.id !== exceptInvoiceId);
+  const issued = new Map(others.map((row) => [row.start.slice(0, 7), row.createdAt]));
   const commissioned = new Set<string>();
-  for (const invoice of invoices) {
+  for (const invoice of others) {
     const stored = invoice.commissionedBookingIds ?? [];
     const ids = stored.length > 0
       ? stored
@@ -445,8 +448,8 @@ async function loadCommissionInputs(introducerId: string) {
 }
 
 /** Paid-in-full revenue and commission for one introducer in one Amsterdam month, plus prior-period refund credits. */
-export async function monthCommission(introducerId: string, month: string, onIso = amsterdamToday()) {
-  const input = await loadCommissionInputs(introducerId);
+export async function monthCommission(introducerId: string, month: string, onIso = amsterdamToday(), exceptInvoiceId?: string) {
+  const input = await loadCommissionInputs(introducerId, exceptInvoiceId);
   const figures = figuresForMonth(input.links, input.names, input.bookings, input.credits, month, onIso, input.issued, input.commissioned);
   return { ...figures, bookings: input.bookings, byCompany: new Map(input.links.map((link) => [link.corporateAccountId, link])) };
 }

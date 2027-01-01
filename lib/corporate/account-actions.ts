@@ -265,6 +265,15 @@ export async function completeCode(_prev: CorporateState, formData: FormData): P
       if (blocked && (blocked.status === "suspended" || !blocked.active)) {
         return { status: "locked", message: c.codeExpired };
       }
+      if (!blocked && !challengeRow.corporateUserId) {
+        // A code issued before the login was removed must not set the company password either.
+        const [removed] = await db
+          .select({ id: schema.corporateUsers.id })
+          .from(schema.corporateUsers)
+          .where(and(sql`lower(${schema.corporateUsers.email}) = ${before.email.toLowerCase()}`, sql`${schema.corporateUsers.status} = 'removed'`))
+          .limit(1);
+        if (removed) return { status: "locked", message: c.codeExpired };
+      }
       if (!challengeRow.corporateUserId && blocked && blocked.role !== "company_admin") {
         return { status: "locked", message: c.codeExpired };
       }

@@ -1,6 +1,6 @@
 import "server-only";
 import { connection } from "next/server";
-import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { cache } from "react";
 import { listedCorporatePartners } from "@/lib/admin/live-queries";
 import { requireAdmin } from "@/lib/auth/session";
@@ -59,7 +59,7 @@ export const dashboardFigures = cache(async (): Promise<DashboardFigures> => {
       .select({ pickupAt: q.pickupAt, returnAt: q.returnAt, status: q.status })
       .from(q)
       .where(todayJobsWhere()),
-    db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(contacts).where(listedCorporatePartners()),
+    db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(contacts).where(and(listedCorporatePartners(), isNull(contacts.suspendedAt))),
     // Actual money received: Mollie paid net, plus Moneybird settled invoices that have no Mollie receipt
     (async () => {
       const [[mollie], [bird]] = await Promise.all([

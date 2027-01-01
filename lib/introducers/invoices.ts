@@ -246,7 +246,8 @@ export async function resolveIntroducerDiscrepancy(invoiceId: string, action: "r
   if (!invoice || invoice.status !== "discrepancy_reported") return { error: "This invoice has no open discrepancy." };
   if (action === "reopen") {
     const month = invoice.billingPeriodStart.slice(0, 7);
-    const figures = await monthCommission(invoice.introducerId, month);
+    // Recalculate without this invoice, or its own bookings count as already commissioned and it comes out at €0.
+    const figures = await monthCommission(invoice.introducerId, month, undefined, invoice.id);
     const [person] = await db.select().from(schema.introducers).where(eq(schema.introducers.id, invoice.introducerId)).limit(1);
     const rate = vatRateOf(person?.vatStatus ?? null);
     if (rate == null) return { error: "Set the introducer VAT status before reopening this invoice." };

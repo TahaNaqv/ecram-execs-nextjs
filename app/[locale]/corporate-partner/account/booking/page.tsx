@@ -20,6 +20,7 @@ import { stopsWithWaits } from "@/lib/quotes/stops";
 import { formatCents, priceNet } from "@/lib/pricing/rates";
 import { savedRouteLine } from "@/lib/pricing/saved-route";
 import { extrasLine } from "@/lib/pricing/extras";
+import { receiptIssued } from "@/lib/receipt/rules";
 import { RouteMap } from "../../../_components/booking/booking-flow";
 import { corporateMetadata, PanelSkeleton } from "../../../_components/corporate-shell";
 import { outlineButton } from "../../../_components/corporate-styles";
@@ -153,6 +154,12 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
         <Link href={localizedPath("/corporate-partner/account", locale)} className="self-start text-[12px] font-semibold tracking-[0.2em] text-ink-950 uppercase underline underline-offset-4">
           ← {p.backToBookings}
         </Link>
+        {receiptIssued(booking.status) && (
+          // A plain download link: the booking details are already on this page.
+          <a href={`/api/portal/booking/receipt?ref=${encodeURIComponent(booking.reference)}`} className={`${outlineButton} self-start`}>
+            {p.downloadRideReceipt}
+          </a>
+        )}
       </div>
 
       {justCreated ? (
