@@ -133,7 +133,7 @@ async function Booking({ searchParams }: Pick<PageProps<"/[locale]/corporate-par
   const paid = booking.status === "paid" || booking.paymentStatus === "PAID";
   const confirmed = booking.status === "confirmed" || booking.status === "completed" || paid;
   const awaitingConfirmation = booking.status === "new" || booking.status === "contacted";
-  const creditAccount = corporateBookingOnMonthlyInvoice(booking.invoiceTermsDays, contact.paymentTermsDays, true);
+  const creditAccount = corporateBookingOnMonthlyInvoice(booking.invoiceTermsDays, contact.paymentTermsDays, true, booking.paymentPlan);
   const routeLine = await savedRouteLine(
     booking,
     {
