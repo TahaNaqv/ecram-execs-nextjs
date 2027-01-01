@@ -11,7 +11,7 @@ import { sendAccountDeleted } from "@/lib/email";
 import { vehicleByKey } from "@/lib/fleet/vehicles";
 import { splitDialPhone } from "@/lib/phone";
 import { assertCorporateEmailAvailable, CorporateEmailTakenError, normalizeCorporateEmail } from "@/lib/corporate/email-uniqueness";
-import { billingEmailSchema, corporateVatSchema, E164, kvkLiveError, paymentTermsAccepted, paymentTermsDaysFrom, toE164 } from "@/lib/validation/partner-fields";
+import { billingEmailSchema, corporateVatSchema, E164, kvkLiveError, parsePaymentTerms, PAYMENT_TERMS_MESSAGE, toE164 } from "@/lib/validation/partner-fields";
 
 const phoneError = "Enter the phone in international format, starting with + and the country code.";
 
@@ -48,8 +48,10 @@ export async function addCorporatePartner(formData: FormData) {
   const vatRaw = (formData.get("vatNumber") as string)?.trim() ?? "";
   const invoiceEmail = ((formData.get("billingEmail") as string)?.trim() || (formData.get("invoiceEmail") as string)?.trim() || "").toLowerCase();
   const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
-  if (!paymentTermsAccepted(termsRaw)) return { ok: false, error: "Payment terms must be 3 days or 7 days." };
-  const paymentTermsDays = paymentTermsDaysFrom(termsRaw);
+  // A new company starts on 3 days when the form sends nothing. A value that is sent must be one of the three.
+  const parsedTerms = termsRaw === "" ? ({ ok: true, days: 3 } as const) : parsePaymentTerms(termsRaw);
+  if (!parsedTerms.ok) return { ok: false, error: PAYMENT_TERMS_MESSAGE };
+  const paymentTermsDays = parsedTerms.days;
   if (billingStreet.length < 2 || billingPostcode.length < 2 || !billingCity) {
     return { ok: false, error: "Street, postcode and city are required for billing." };
   }
@@ -232,10 +234,10 @@ export async function updateCorporatePartner(formData: FormData) {
   const preferredRaw = String(formData.get("preferredContact") ?? "");
   const preferredContact = preferredRaw === "email" || preferredRaw === "phone" || preferredRaw === "whatsapp" ? preferredRaw : null;
   const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
-  const paymentTermsDays = formData.has("paymentTermsDays") ? paymentTermsDaysFrom(termsRaw) : undefined;
-  if (formData.has("paymentTermsDays") && !paymentTermsAccepted(termsRaw)) {
-    return { ok: false, error: "Payment terms must be 3 days or 7 days." };
-  }
+  // The field missing: the account keeps what it has. Sent but empty or garbled: refused, never read as 3 days.
+  const parsedTerms = formData.has("paymentTermsDays") ? parsePaymentTerms(termsRaw) : null;
+  if (parsedTerms && !parsedTerms.ok) return { ok: false, error: PAYMENT_TERMS_MESSAGE };
+  const paymentTermsDays = parsedTerms?.ok ? parsedTerms.days : undefined;
   const vehicleRaw = String(formData.get("preferredVehicle") ?? "");
   const preferredVehicle = vehicleByKey(vehicleRaw) ? vehicleRaw : null;
   const introducerRaw = String(formData.get("introducerId") ?? "");
@@ -285,7 +287,7 @@ export async function updateCorporatePartner(formData: FormData) {
         ...(emailChanged ? { email: nextEmail, emailDomain: nextEmail.split("@")[1] || undefined } : {}),
         phone,
         ...(formData.has("preferredContact") ? { preferredContact } : {}),
-        ...(formData.has("paymentTermsDays") ? { paymentTermsDays } : {}),
+        ...(parsedTerms?.ok ? { paymentTermsDays } : {}),
         ...(formData.has("preferredVehicle") ? { preferredVehicle } : {}),
         ...(formData.has("introducerId") ? { introducerId } : {}),
         ...(billing?.success ? { billingEmail: billing.data, invoiceEmail: billing.data } : {}),

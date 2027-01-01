@@ -862,8 +862,11 @@ export const corporateContacts = pgTable(
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     marketingConsent: boolean("marketing_consent").notNull().default(false),
     preferredContact: text("preferred_contact"),
-    /** Days after the invoice date that a corporate invoice is due: 3 or 7. New accounts start on 3. */
-    paymentTermsDays: integer("payment_terms_days").notNull().default(3),
+    /**
+     * The company's payment window: its invoices are due 3 or 7 days on. New accounts start on 3. Null: the team withdrew
+     * its terms, and it pays at booking in full (the client, 30 Dec 2026).
+     */
+    paymentTermsDays: integer("payment_terms_days").default(3),
     /** The payment window the partner asked for when signing up (28 Nov 2026). Nothing until the team sets paymentTermsDays. */
     requestedPaymentTermsDays: integer("requested_payment_terms_days"),
     /** Fleet vehicle key the partner prefers, or null when none is assigned. */
@@ -892,7 +895,7 @@ export const corporateContacts = pgTable(
     index("corporate_contacts_domain_idx").on(t.emailDomain),
     index("corporate_contacts_company_trgm").using("gin", sql`${t.companyName} gin_trgm_ops`),
     index("corporate_contacts_name_trgm").using("gin", sql`${t.name} gin_trgm_ops`),
-    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} in (3, 7)`),
+    check("corporate_contacts_payment_terms", sql`${t.paymentTermsDays} is null or ${t.paymentTermsDays} in (3, 7)`),
     check("corporate_contacts_preferred", sql`${t.preferredContact} is null or ${t.preferredContact} in ('email', 'phone', 'whatsapp')`),
     check("corporate_contacts_requested_terms", sql`${t.requestedPaymentTermsDays} is null or ${t.requestedPaymentTermsDays} in (3, 7)`),
   ],
@@ -1558,7 +1561,12 @@ export type DriverApplication = typeof driverApplications.$inferSelect;
 export type CorporateContact = typeof corporateContacts.$inferSelect;
 export type CorporateUser = typeof corporateUsers.$inferSelect;
 export type CorporatePeriodSettlement = {
-  bookings: { requestId: string; reference: string; unpaidCents: number }[];
+  /** The lines the stored checkout (`molliePaymentId`) was opened for. */
+  bookings: { requestId: string; reference: string; unpaidCents: number; pickupAt?: string | null }[];
+  /** Earlier checkouts of this month that Mollie has not confirmed canceled, expired or failed: still watched for a payment. */
+  supersededPaymentIds?: string[];
+  /** Every Mollie payment recorded for this month, with what was paid and what could not be placed on a booking. */
+  settled?: { paymentId: string; paidCents: number; allocatedCents: number; surplusCents: number; at: string }[];
 };
 export type CorporatePeriodInvoice = typeof corporatePeriodInvoices.$inferSelect;
 export type BookingMessage = typeof bookingMessages.$inferSelect;

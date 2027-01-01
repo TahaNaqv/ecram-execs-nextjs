@@ -16,32 +16,52 @@ import { ACCESS_COOKIE, hashToken } from "./otp";
 
 export type CorporatePaymentTerms = 3 | 7;
 
-/** Company payment windows are 3 or 7 days. Missing, 0, and the earlier Immediate value default to 3. */
+/** The window shown for a company that has one: 3 or 7 days. Anything else reads as 3 (use corporateMonthlyTerms to tell "none"). */
 export function corporatePaymentTerms(value: unknown): CorporatePaymentTerms {
   return corporateInvoiceTerms(typeof value === "number" || typeof value === "string" ? value : null);
 }
 
-/** Invoice window stored on a corporate booking. New accounts start on 3 days. */
-export function corporateMonthlyTerms(value: unknown): CorporatePaymentTerms {
+/**
+ * The company's payment window, or null when it has none: the team withdrew its terms, and it pays at booking in full
+ * (the client, 30 Dec 2026). Only a stored null means that; any other stray value reads as 3 days.
+ */
+export function corporateMonthlyTerms(value: unknown): CorporatePaymentTerms | null {
+  if (value == null) return null;
   return corporatePaymentTerms(value);
 }
 
-/** Every corporate ride settles on the company's monthly invoice. Retail rides follow the booking's own window. */
-export function corporateBookingOnMonthlyInvoice(bookingTerms: unknown, accountTerms: unknown, corporate: boolean) {
+const window37 = (value: unknown) => {
+  const days = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return days === 3 || days === 7;
+};
+
+/**
+ * Whether a company's booking is invoiced on a payment window (and so shown on the monthly statement) instead of paid at
+ * booking. A booking made on a window keeps it. One without a window follows the account, unless it was made to be paid
+ * at booking (it has a payment plan): that one stays paid online, also when the account gets its terms back.
+ * Retail bookings follow the booking's own window.
+ */
+export function corporateBookingOnMonthlyInvoice(bookingTerms: unknown, accountTerms: unknown, corporate: boolean, paymentPlan?: unknown) {
   if (!corporate) return creditTerms(bookingTerms as number | string | null | undefined);
-  return true;
+  if (window37(bookingTerms)) return true;
+  if (paymentPlan) return false;
+  return window37(accountTerms);
 }
 
-/** True when this booking belongs on the company's monthly invoice rather than a card checkout. */
-export async function corporateBookingSettlesMonthly(booking: { corporateContactId: string | null; invoiceTermsDays: number | null } | null | undefined) {
+/** True when this booking is invoiced on a payment window rather than paid by a card checkout of its own. */
+export async function corporateBookingSettlesMonthly(
+  booking: { corporateContactId: string | null; invoiceTermsDays: number | null; paymentPlan?: string | null } | null | undefined,
+) {
   if (!booking) return false;
   if (!booking.corporateContactId) return creditTerms(booking.invoiceTermsDays);
+  if (window37(booking.invoiceTermsDays)) return true;
+  if (booking.paymentPlan) return false;
   const [contact] = await db
     .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays })
     .from(schema.corporateContacts)
     .where(eq(schema.corporateContacts.id, booking.corporateContactId))
     .limit(1);
-  return corporateBookingOnMonthlyInvoice(booking.invoiceTermsDays, contact?.paymentTermsDays, true);
+  return corporateBookingOnMonthlyInvoice(booking.invoiceTermsDays, contact?.paymentTermsDays, true, booking.paymentPlan);
 }
 
 export const CORPORATE_PORTAL_COOKIE = "ee_corporate_session";
@@ -135,7 +155,7 @@ export const getCorporatePortalUser = cache(async (): Promise<CorporatePortalUse
       .where(and(eq(schema.corporateUserSessions.id, hashInviteToken(token)), gt(schema.corporateUserSessions.expiresAt, sql`now()`)))
       .limit(1);
     if (!row || !row.active || row.status !== "active" || row.archivedAt || row.suspendedAt) return null;
-    const terms = corporatePaymentTerms(row.paymentTermsDays);
+    const terms = corporateMonthlyTerms(row.paymentTermsDays);
     return {
       id: row.id,
       corporateAccountId: row.corporateAccountId,
@@ -226,7 +246,7 @@ export async function corporateApiAccount(): Promise<{ account: CorporateApiAcco
   }
   const contact = await getCorporateContact();
   if (!contact || contact.id !== account.accountId) return { status: 401 };
-  const terms = corporatePaymentTerms(contact.paymentTermsDays);
+  const terms = corporateMonthlyTerms(contact.paymentTermsDays);
   return { account: { accountId: contact.id, role: account.role, companyName: contact.companyName, paymentTermsDays: terms } };
 }
 
@@ -238,6 +258,6 @@ export async function requireCompanyAdmin(): Promise<{ id: string; companyName: 
   if (user) return { id: user.corporateAccountId, companyName: user.companyName, paymentTermsDays: user.paymentTermsDays };
   const contact = await getCorporateContact();
   if (!contact) redirect(await loginPath());
-  const terms = corporatePaymentTerms(contact.paymentTermsDays);
+  const terms = corporateMonthlyTerms(contact.paymentTermsDays);
   return { id: contact.id, companyName: contact.companyName, paymentTermsDays: terms };
 }

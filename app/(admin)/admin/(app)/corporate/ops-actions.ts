@@ -10,7 +10,7 @@ import { db, schema } from "@/lib/db";
 import { CORPORATE_USER_ROLES, type CorporateUserRole } from "@/lib/db/schema";
 import { assertCorporateEmailAvailable, CorporateEmailTakenError, normalizeCorporateEmail } from "@/lib/corporate/email-uniqueness";
 import { corporateUserBlocksAdd, corporateUserOnAccount } from "@/lib/partners/email-unique";
-import { billingEmailSchema, corporateUserSchema, corporateVatSchema, dutchKvkSchema, fieldIssues, firstIssue, paymentTermsAccepted, paymentTermsDaysFrom, pdfBytesIssue, pdfUploadIssue } from "@/lib/validation/partner-fields";
+import { billingEmailSchema, corporateUserSchema, corporateVatSchema, dutchKvkSchema, fieldIssues, firstIssue, parsePaymentTerms, PAYMENT_TERMS_MESSAGE, pdfBytesIssue, pdfUploadIssue } from "@/lib/validation/partner-fields";
 
 async function audit(contactId: string, adminId: string, field: string, before: string | null, after: string | null) {
   if (before === after) return;
@@ -49,11 +49,10 @@ export async function savePartnerOps(formData: FormData) {
   if (!current) return { error: "This partner could not be found." };
   const preferredRaw = String(formData.get("preferredContact") ?? "");
   const preferred = preferredRaw === "email" || preferredRaw === "phone" || preferredRaw === "whatsapp" ? preferredRaw : null;
-  const termsRaw = String(formData.get("paymentTermsDays") ?? "").trim();
-  const terms = formData.has("paymentTermsDays") ? paymentTermsDaysFrom(termsRaw) : current.paymentTermsDays === 7 ? 7 : 3;
-  if (formData.has("paymentTermsDays") && !paymentTermsAccepted(termsRaw)) {
-    return { error: "Payment terms must be 3 days or 7 days.", fields: { paymentTermsDays: "Payment terms must be 3 days or 7 days." } };
-  }
+  // The field missing: the account keeps what it has. Sent but empty or garbled: refused, never read as 3 days.
+  const sentTerms = formData.has("paymentTermsDays") ? parsePaymentTerms(String(formData.get("paymentTermsDays") ?? "")) : null;
+  if (sentTerms && !sentTerms.ok) return { error: PAYMENT_TERMS_MESSAGE, fields: { paymentTermsDays: PAYMENT_TERMS_MESSAGE } };
+  const terms = sentTerms?.ok ? sentTerms.days : current.paymentTermsDays;
   if (formData.has("preferredContact")) {
     await db.update(schema.corporateContacts).set({ preferredContact: preferred, paymentTermsDays: terms }).where(eq(schema.corporateContacts.id, id));
     await audit(id, admin.id, "preferredContact", current.preferredContact, preferred);

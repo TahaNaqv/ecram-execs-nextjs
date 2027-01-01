@@ -19,7 +19,7 @@ export async function GET(request: Request) {
         headers: {
           ...NO_STORE,
           "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": 'attachment; filename="ecram-corporate-invoices.csv"',
+          "Content-Disposition": 'attachment; filename="ecram-execs-statements.csv"',
         },
       });
     }
@@ -28,7 +28,7 @@ export async function GET(request: Request) {
       headers: {
         ...NO_STORE,
         "Content-Type": "application/pdf",
-        "Content-Disposition": 'attachment; filename="ecram-execs-invoices-statement.pdf"',
+        "Content-Disposition": 'attachment; filename="ecram-execs-statement-of-account.pdf"',
       },
     });
   } catch (err) {

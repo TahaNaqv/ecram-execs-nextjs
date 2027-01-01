@@ -4,20 +4,38 @@ import { db, schema } from "@/lib/db";
 import type { CorporatePeriodSettlement } from "@/lib/db/schema";
 import { amountOf, mollie, MollieError, type MolliePayment } from "@/lib/mollie/client";
 import { isLoopbackOrigin, mollieConfig, mollieLiveSite, safeCheckoutUrl } from "@/lib/mollie/config";
-import { recordPayment } from "@/lib/moneybird/payments";
+import { recordingOn, recordPayment } from "@/lib/moneybird/payments";
 import { syncBookingPaymentStatus } from "@/lib/mollie/pay";
 import { notifyTeamSupersededConsolidatedPayment } from "@/lib/email";
-import { billingMonthOf, consolidatedInvoiceFor, listConsolidatedInvoicesFor, payableLinesForPeriod, type SettlementBooking } from "./portal-invoices";
-import { corporateMonthlyTerms, corporatePaymentTerms, type CorporatePaymentTerms } from "./portal-session";
+import { allocatePaidAmount, checkoutIsDead, oldestFirst, type Allocation } from "./allocation";
+import { consolidatedInvoiceFor, listConsolidatedInvoicesFor, payableLinesForPeriod, type SettlementBooking } from "./portal-invoices";
+import { corporateMonthlyTerms, type CorporatePaymentTerms } from "./portal-session";
 import { billingMonth, canonicalPeriod, isBillingPeriod } from "./period-invoice";
 import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { syncCompanyBookings } from "@/lib/introducers/revenue";
+
+/**
+ * "Pay now" on a month of the company's statement: one Mollie payment for everything the month's invoices have open.
+ *
+ * The statement is a convenience (the client, 30 Dec 2026): each booking keeps its own Moneybird invoices, and a month's
+ * payment is split into one payment per booking (`payments.mollie_id = "<tr_id>:<bookingId>"`), each recorded on that
+ * booking's invoices. The rules that keep money from going missing:
+ *
+ * - Every paid Mollie payment that carries our metadata for this account, month and mode is recorded, whatever the
+ *   month row says now. What was ACTUALLY paid is spread over the lines still due (the checkout's own lines first,
+ *   oldest first); anything left over is kept on the row and reported to the team, never dropped.
+ * - A stored checkout id is forgotten only when Mollie says it is canceled, expired or failed. A checkout that had to
+ *   be replaced while it could still be paid stays on the row's watch list.
+ * - A booking is marked paid only when what was received covers its whole total (lib/mollie/pay.ts), and its Moneybird
+ *   rows change only through what Moneybird answers when the payment is recorded.
+ */
 
 const OPEN = new Set(["open", "pending", "authorized"]);
 
 export const CORPORATE_CONSOLIDATED_TYPE = "corporate_consolidated_invoice";
 
 type PeriodRow = typeof schema.corporatePeriodInvoices.$inferSelect;
+const t = schema.corporatePeriodInvoices;
 
 function expectedMode(config: { mode: "test" | "live" }): "test" | "live" {
   if (mollieLiveSite() || config.mode === "live") return "live";
@@ -34,80 +52,46 @@ function allocationId(paymentId: string, requestId: string) {
   return `${paymentId}:${requestId}`;
 }
 
+const euro = (cents: number) => (cents / 100).toFixed(2);
+
 async function periodRow(accountId: string, period: string) {
   const [row] = await db
     .select()
-    .from(schema.corporatePeriodInvoices)
-    .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)))
+    .from(t)
+    .where(and(eq(t.corporateAccountId, accountId), eq(t.period, period)))
     .limit(1);
   return row ?? null;
 }
 
-function snapshotOf(lines: SettlementBooking[]): CorporatePeriodSettlement {
-  return { bookings: lines.map((line) => ({ requestId: line.requestId, reference: line.reference, unpaidCents: line.unpaidCents })) };
+function snapshotLines(lines: SettlementBooking[]): CorporatePeriodSettlement["bookings"] {
+  return lines.map((line) => ({ requestId: line.requestId, reference: line.reference, unpaidCents: line.unpaidCents, pickupAt: line.pickupAt ?? null }));
 }
 
 function sameSnapshot(stored: CorporatePeriodSettlement | null | undefined, lines: SettlementBooking[]) {
-  const current = snapshotOf(lines).bookings;
   const previous = stored?.bookings ?? [];
-  if (previous.length !== current.length) return false;
-  return previous.every((row, index) => row.requestId === current[index]?.requestId && row.unpaidCents === current[index]?.unpaidCents);
+  if (previous.length !== lines.length) return false;
+  return previous.every((row, index) => row.requestId === lines[index]?.requestId && row.unpaidCents === lines[index]?.unpaidCents);
 }
 
-async function ensurePeriodRow(
-  accountId: string,
-  period: string,
-  invoiceNumber: string,
-  totalCents: number,
-  settlement: CorporatePeriodSettlement,
-) {
+const supersededIds = (row: Pick<PeriodRow, "settlement">) => (row.settlement?.supersededPaymentIds ?? []).filter((id) => /^tr_\w{4,40}$/.test(id));
+const settledList = (row: Pick<PeriodRow, "settlement">) => row.settlement?.settled ?? [];
+
+/** The month row, made when it is missing. It never touches a stored checkout: that is startConsolidatedCheckout's. */
+async function ensurePeriodRow(accountId: string, period: string, statementNumber: string) {
   const existing = await periodRow(accountId, period);
   if (existing) {
-    const reopen = totalCents > 0 && (existing.state === "paid" || Boolean(existing.paidAt));
-    const amountChanged = (existing.totalCents ?? 0) !== totalCents || !sameSnapshot(existing.settlement, settlement.bookings);
-    if ((amountChanged || reopen) && existing.molliePaymentId) {
-      await cancelOpenCheckout(existing.molliePaymentId, period);
+    if (existing.number !== statementNumber || existing.reference !== statementNumber) {
+      await db.update(t).set({ number: statementNumber, reference: statementNumber, updatedAt: new Date() }).where(eq(t.id, existing.id));
+      return (await periodRow(accountId, period))!;
     }
-    if (amountChanged || reopen || existing.number !== invoiceNumber || existing.reference !== invoiceNumber) {
-      await db
-        .update(schema.corporatePeriodInvoices)
-        .set({
-          totalCents,
-          settlement,
-          number: invoiceNumber,
-          reference: invoiceNumber,
-          ...(reopen ? { state: "open" } : {}),
-          ...(amountChanged || reopen ? { molliePaymentId: null, paymentUrl: null } : {}),
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.corporatePeriodInvoices.id, existing.id));
-    }
-    return (await periodRow(accountId, period))!;
+    return existing;
   }
   const [created] = await db
-    .insert(schema.corporatePeriodInvoices)
-    .values({
-      corporateAccountId: accountId,
-      period,
-      reference: invoiceNumber,
-      number: invoiceNumber,
-      state: "open",
-      totalCents,
-      settlement,
-    })
+    .insert(t)
+    .values({ corporateAccountId: accountId, period, reference: statementNumber, number: statementNumber, state: "open", totalCents: 0 })
     .onConflictDoNothing()
     .returning();
   return created ?? (await periodRow(accountId, period))!;
-}
-
-async function bookingsToSettle(row: PeriodRow, accountId: string, period: string): Promise<SettlementBooking[]> {
-  const live = await payableLinesForPeriod(accountId, null, period);
-  const stored = row.settlement?.bookings?.filter((line) => line.requestId && line.unpaidCents > 0) ?? [];
-  if (stored.length === 0) return live;
-  const storedIds = new Set(stored.map((line) => line.requestId));
-  const matched = live.filter((line) => storedIds.has(line.requestId));
-  // A later checkout must not resettle rides that an earlier payment already covered.
-  return matched.length > 0 ? matched : live;
 }
 
 type BookingPayState = {
@@ -115,6 +99,7 @@ type BookingPayState = {
   status: string;
   paymentStatus: string | null;
   declinedAt: Date | null;
+  pickupAt: string | null;
   quotedAmount: string | null;
   priceEstimate: { total?: unknown } | null;
   paidCents: number;
@@ -128,6 +113,7 @@ async function bookingPayState(requestId: string): Promise<BookingPayState | nul
       status: schema.quoteRequests.status,
       paymentStatus: schema.quoteRequests.paymentStatus,
       declinedAt: schema.quoteRequests.declinedAt,
+      pickupAt: schema.quoteRequests.pickupAt,
       quotedAmount: schema.quoteRequests.quotedAmount,
       priceEstimate: schema.quoteRequests.priceEstimate,
     })
@@ -163,7 +149,7 @@ function fullyRefunded(booking: BookingPayState) {
   return booking.refundedCents > 0 && booking.paidCents <= 0;
 }
 
-/** Amount still open on a booking, ignoring whether the consolidated invoice is already labelled paid. */
+/** What each line still has open now: never more than the line asked for, nor than the booking's total less what it has received. */
 async function stillDue(lines: SettlementBooking[]): Promise<SettlementBooking[]> {
   const due: SettlementBooking[] = [];
   for (const line of lines) {
@@ -171,68 +157,21 @@ async function stillDue(lines: SettlementBooking[]): Promise<SettlementBooking[]
     if (!booking || booking.declinedAt || booking.status === "cancelled" || fullyRefunded(booking)) continue;
     const total = bookingTotalCents(booking);
     const remaining = total > 0 ? Math.max(0, total - booking.paidCents) : line.unpaidCents;
-    const unpaidCents = Math.min(line.unpaidCents, remaining > 0 ? remaining : 0);
-    if (unpaidCents > 0) due.push({ ...line, unpaidCents });
+    const unpaidCents = Math.min(line.unpaidCents, remaining);
+    if (unpaidCents > 0) due.push({ ...line, unpaidCents, pickupAt: line.pickupAt ?? booking.pickupAt });
   }
   return due;
 }
 
-async function writeSettledBooking(
-  tx: Pick<typeof db, "insert" | "select" | "update">,
-  line: SettlementBooking,
-  paidAt: Date,
-  settledId: string,
-  settledMode: "test" | "live",
-) {
-  const booking = await bookingPayState(line.requestId);
-  if (!booking || booking.declinedAt || booking.status === "cancelled" || fullyRefunded(booking)) return;
-  const mollieId = allocationId(settledId, line.requestId);
-  if (line.unpaidCents > 0) {
-    await tx
-      .insert(schema.payments)
-      .values({
-        requestId: line.requestId,
-        reference: line.reference,
-        mollieId,
-        mode: settledMode,
-        purpose: "pay",
-        status: "paid",
-        amountCents: line.unpaidCents,
-        paidAt,
-      })
-      .onConflictDoNothing();
-    await tx
-      .update(schema.payments)
-      .set({ status: "paid", paidAt, updatedAt: new Date() })
-      .where(and(eq(schema.payments.mollieId, mollieId), sql`${schema.payments.refundedCents} + ${schema.payments.chargedBackCents} < ${schema.payments.amountCents}`));
-  }
-  await tx
-    .update(schema.quoteRequests)
-    .set({
-      paymentStatus: "PAID",
-      ...(booking.status === "confirmed" ? { status: "paid" as const } : {}),
-      updatedAt: new Date(),
-    })
-    .where(eq(schema.quoteRequests.id, line.requestId));
-  await tx
-    .update(schema.moneybirdInvoices)
-    .set({ state: "paid", unpaidCents: 0, paidAt, updatedAt: new Date() })
-    .where(
-      and(
-        eq(schema.moneybirdInvoices.requestId, line.requestId),
-        eq(schema.moneybirdInvoices.kind, "invoice"),
-        isNull(schema.moneybirdInvoices.creditedAt),
-      ),
-    );
-}
-
-async function paymentAlreadySettled(paymentId: string) {
-  const [row] = await db
+/** Whether this Mollie payment was recorded for the month already: it has a booking's share, or the row lists it. */
+async function paymentAlreadySettled(paymentId: string, row?: Pick<PeriodRow, "settlement"> | null) {
+  if (row && settledList(row).some((item) => item.paymentId === paymentId)) return true;
+  const [share] = await db
     .select({ id: schema.payments.id })
     .from(schema.payments)
     .where(sql`${schema.payments.mollieId} like ${`${paymentId}:%`}`)
     .limit(1);
-  return Boolean(row);
+  return Boolean(share);
 }
 
 /** Keep the month row OPEN while a balance remains, and PAID only when nothing is left to pay. */
@@ -240,24 +179,13 @@ async function syncMonthInvoiceState(accountId: string, period: string, paidAt: 
   const month = canonicalPeriod(period);
   const invoice = await consolidatedInvoiceFor(accountId, null, month);
   const unpaid = invoice?.unpaidCents ?? 0;
-  const rows = await db
-    .select({
-      id: schema.corporatePeriodInvoices.id,
-      period: schema.corporatePeriodInvoices.period,
-      paidAt: schema.corporatePeriodInvoices.paidAt,
-    })
-    .from(schema.corporatePeriodInvoices)
-    .where(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId));
+  const rows = await db.select({ id: t.id, period: t.period, paidAt: t.paidAt }).from(t).where(eq(t.corporateAccountId, accountId));
   for (const row of rows) {
     if (billingMonth(row.period) !== month) continue;
     await db
-      .update(schema.corporatePeriodInvoices)
-      .set(
-        unpaid > 0
-          ? { state: "open", updatedAt: new Date() }
-          : { state: "paid", paidAt: row.paidAt ?? paidAt, lastError: null, updatedAt: new Date() },
-      )
-      .where(eq(schema.corporatePeriodInvoices.id, row.id));
+      .update(t)
+      .set(unpaid > 0 ? { state: "open", totalCents: unpaid, updatedAt: new Date() } : { state: "paid", totalCents: 0, paidAt: row.paidAt ?? paidAt, updatedAt: new Date() })
+      .where(eq(t.id, row.id));
   }
 }
 
@@ -270,136 +198,53 @@ async function refreshIntroducerClock(accountId: string) {
   if (contact?.introducerId) await syncCompanyBookings(contact.introducerId).catch(() => undefined);
 }
 
-/** Re-apply booking paidAt and paid amounts for an invoice that is already marked paid. Refunded bookings stay untouched. */
-async function repairSettledBookings(row: PeriodRow, paidAt: Date, settledId: string, mode: "test" | "live") {
-  const snapshot = row.settlement?.bookings?.filter((line) => line.requestId && line.unpaidCents > 0) ?? [];
-  if (snapshot.length === 0 || !settledId) return;
-  const lines = await stillDue(snapshot);
-  const already = snapshot.filter((line) => !lines.some((due) => due.requestId === line.requestId));
-  await db.transaction(async (tx) => {
-    for (const line of [...lines, ...already]) {
-      const booking = await bookingPayState(line.requestId);
-      if (!booking || fullyRefunded(booking) || booking.declinedAt || booking.status === "cancelled") continue;
-      const due = lines.find((item) => item.requestId === line.requestId);
-      await writeSettledBooking(tx, due ?? { ...line, unpaidCents: 0 }, paidAt, settledId, mode);
-    }
+/**
+ * Records one booking's share on its Moneybird invoices, then works the booking's payment status out again. The status is
+ * PAID only when what was received covers the booking's whole total (syncBookingPaymentStatus): a paid booking fee
+ * leaves the booking part-paid until the rest of the fare is paid too. The booking's Moneybird rows are not touched
+ * here: recordPayment stores what Moneybird answers, and the sweep refreshes the rows it could not reach.
+ */
+async function recordShare(requestId: string, reference: string, cents: number, paidAt: Date, mollieId: string) {
+  const outcome = await recordPayment(requestId, cents, paidAt, mollieId).catch((err) => {
+    console.error("[corporate] Moneybird settlement failed", reference, err instanceof Error ? err.message : err);
+    return "failed" as const;
   });
-  await recordSettledInvoices(lines, paidAt, settledId);
-  await refreshIntroducerClock(row.corporateAccountId);
-}
-
-async function recordSettledInvoices(lines: SettlementBooking[], paidAt: Date, paymentId: string) {
-  for (const line of lines) {
-    const mollieId = allocationId(paymentId, line.requestId);
-    const outcome = await recordPayment(line.requestId, line.unpaidCents, paidAt, mollieId).catch((err) => {
-      console.error("[corporate] Moneybird settlement failed", line.reference, err instanceof Error ? err.message : err);
-      return "failed" as const;
-    });
-    if (outcome === "done") {
-      await db
-        .update(schema.payments)
-        .set({ moneybirdRegisteredAt: new Date(), updatedAt: new Date() })
-        .where(and(eq(schema.payments.mollieId, mollieId), isNull(schema.payments.moneybirdRegisteredAt)));
-    }
-    const status = await syncBookingPaymentStatus(line.requestId).catch(() => null);
-    if (status !== "PAID") {
-      const booking = await bookingPayState(line.requestId);
-      if (booking && !fullyRefunded(booking) && !booking.declinedAt && booking.status !== "cancelled" && booking.paidCents > 0) {
-        await db
-          .update(schema.quoteRequests)
-          .set({ paymentStatus: "PAID", updatedAt: new Date() })
-          .where(eq(schema.quoteRequests.id, line.requestId));
-      }
-    }
-  }
-}
-
-export async function markConsolidatedPaid(
-  accountId: string,
-  period: string,
-  paidAt: Date,
-  paymentUrl?: string | null,
-  paymentId?: string | null,
-  mode?: "test" | "live",
-) {
-  const current = await periodRow(accountId, period);
-  if (!current) return;
-  const settledId = paymentId || current.molliePaymentId;
-  if (!settledId) return;
-  const settledMode = mode ?? mollieConfig()?.mode ?? "live";
-  if (await paymentAlreadySettled(settledId)) {
-    await repairSettledBookings(current, current.paidAt ?? paidAt, settledId, settledMode);
-    await syncMonthInvoiceState(accountId, period, current.paidAt ?? paidAt);
-    return;
-  }
-  const snapshot = await bookingsToSettle(current, accountId, period);
-  const lines = await stillDue(snapshot);
-  let surplusCents = 0;
-  for (const line of snapshot) {
-    const due = lines.find((item) => item.requestId === line.requestId)?.unpaidCents ?? 0;
-    if (due < line.unpaidCents) surplusCents += line.unpaidCents - due;
-  }
-  if (surplusCents > 0) {
+  if (outcome === "done") {
     await db
-      .update(schema.corporatePeriodInvoices)
-      .set({ lastError: `Surplus of ${surplusCents} cents: a booking was paid or cancelled while checkout was open.`, updatedAt: new Date() })
-      .where(eq(schema.corporatePeriodInvoices.id, current.id));
-    await notifyTeamSupersededConsolidatedPayment({
-      accountId,
-      period,
-      paymentId: settledId,
-      currentPaymentId: current.molliePaymentId,
-      status: `surplus ${surplusCents}`,
-    }).catch((err) => console.error("[corporate] settlement surplus alert failed", err instanceof Error ? err.message : err));
+      .update(schema.payments)
+      .set({ moneybirdRegisteredAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(schema.payments.mollieId, mollieId), isNull(schema.payments.moneybirdRegisteredAt)));
   }
-  await db.transaction(async (tx) => {
-    const [row] = await tx
-      .select()
-      .from(schema.corporatePeriodInvoices)
-      .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)))
-      .for("update")
-      .limit(1);
-    if (!row) return;
-    if (row.molliePaymentId && row.molliePaymentId !== settledId) return;
-    await tx
-      .update(schema.corporatePeriodInvoices)
-      .set({
-        state: "paid",
-        paidAt: row.paidAt ?? paidAt,
-        molliePaymentId: settledId,
-        lastError: null,
-        ...(paymentUrl ? { paymentUrl, url: paymentUrl } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.corporatePeriodInvoices.id, row.id));
+  await syncBookingPaymentStatus(requestId).catch((err) => console.error("[corporate] payment status failed", reference, err instanceof Error ? err.message : err));
+}
 
-    for (const line of lines) {
-      await writeSettledBooking(tx, line, paidAt, settledId, settledMode);
-    }
-  });
-
-  await recordSettledInvoices(lines, paidAt, settledId);
-  await syncMonthInvoiceState(accountId, period, paidAt);
-  await refreshIntroducerClock(accountId);
+/** Finishes the Moneybird recording of a month payment's shares that could not be recorded when it was settled. */
+async function finishRecording(paymentId: string) {
+  const shares = await db
+    .select({
+      requestId: schema.payments.requestId,
+      reference: schema.payments.reference,
+      amountCents: schema.payments.amountCents,
+      paidAt: schema.payments.paidAt,
+      mollieId: schema.payments.mollieId,
+    })
+    .from(schema.payments)
+    .where(and(sql`${schema.payments.mollieId} like ${`${paymentId}:%`}`, eq(schema.payments.status, "paid"), isNull(schema.payments.moneybirdRegisteredAt)));
+  for (const share of shares) {
+    if (!share.requestId || !share.mollieId) continue;
+    await recordShare(share.requestId, share.reference, share.amountCents, share.paidAt ?? new Date(), share.mollieId);
+  }
 }
 
 async function readPayment(id: string) {
   return mollie<MolliePayment>("GET", `payments/${encodeURIComponent(id)}`);
 }
 
-/** Cancel a checkout that no longer matches the invoice. Paid or already-cancelled payments are left alone. */
-async function cancelOpenCheckout(paymentId: string, period: string) {
-  try {
-    const stale = await readPayment(paymentId);
-    if (OPEN.has(stale.status) && stale.isCancelable) {
-      await mollie("DELETE", `payments/${encodeURIComponent(paymentId)}`);
-    }
-  } catch (err) {
-    console.error("[corporate] could not cancel a superseded consolidated checkout", period, err instanceof Error ? err.message : err);
-  }
-}
-
-function paymentMatches(payment: MolliePayment, row: PeriodRow) {
+/**
+ * Whether this Mollie payment is ours for this month row: our metadata, this account and period, the key's mode. The
+ * amount is deliberately not compared: a paid payment is recorded for what was paid, whatever the month asks for now.
+ */
+function paymentIsFor(payment: MolliePayment, row: Pick<PeriodRow, "corporateAccountId" | "period">) {
   const config = mollieConfig();
   if (!config) return false;
   const mode = expectedMode(config);
@@ -408,53 +253,186 @@ function paymentMatches(payment: MolliePayment, row: PeriodRow) {
   if (payment.metadata.requestId) return false;
   if (payment.metadata.type !== CORPORATE_CONSOLIDATED_TYPE) return false;
   if (String(payment.metadata.corporateAccountId ?? "") !== String(row.corporateAccountId)) return false;
-  if (String(payment.metadata.period ?? "") !== String(row.period)) return false;
-  if (row.totalCents == null || row.totalCents <= 0) return false;
-  const paidCents = paidCentsOf(payment);
-  return paidCents === row.totalCents;
+  return String(payment.metadata.period ?? "") === String(row.period);
 }
 
-/** Ask Mollie whether this consolidated payment is paid, using only the payment id stored on our row. */
+async function alertTeam(row: Pick<PeriodRow, "corporateAccountId" | "period">, paymentId: string, currentPaymentId: string | null, status: string) {
+  console.error("[corporate] month payment needs the team", row.period, paymentId, status);
+  await notifyTeamSupersededConsolidatedPayment({ accountId: row.corporateAccountId, period: row.period, paymentId, currentPaymentId, status }).catch((err) =>
+    console.error("[corporate] month payment alert failed", err instanceof Error ? err.message : err),
+  );
+}
+
+/**
+ * Records a PAID month payment, once. Under the month row's lock: what was actually paid is spread over the lines that
+ * are still due (the lines this checkout was opened for first, when it is the row's own checkout; then the month's other
+ * open lines; oldest first, each capped at what it has open), one payment row per booking. Then each share is recorded
+ * on Moneybird. A surplus, a payment on a checkout the row no longer points at, or an amount other than the one asked
+ * for is reported to the team and kept on the row; the money is recorded all the same.
+ */
+async function settlePaidPayment(payment: MolliePayment, row: PeriodRow): Promise<void> {
+  const accountId = row.corporateAccountId;
+  const period = row.period;
+  const paidAt = payment.paidAt ? new Date(payment.paidAt) : new Date();
+  const paidCents = paidCentsOf(payment);
+  if (paidCents == null || paidCents <= 0) {
+    if (!(await paymentAlreadySettled(payment.id, await periodRow(accountId, period)))) {
+      await db.update(t).set({ lastError: `Payment ${payment.id} is paid in ${payment.amount?.currency ?? "an unknown currency"}: record it by hand.`, updatedAt: new Date() }).where(eq(t.id, row.id));
+    }
+    await alertTeam(row, payment.id, row.molliePaymentId, "paid, but not in EUR: not recorded");
+    return;
+  }
+
+  type Outcome = { allocations: Allocation[]; surplusCents: number; currentId: string | null; askedCents: number | null; own: boolean };
+  const outcome = await db.transaction(async (tx): Promise<Outcome | null> => {
+    const [locked] = await tx.select().from(t).where(eq(t.id, row.id)).for("update").limit(1);
+    if (!locked) return null;
+    if (settledList(locked).some((item) => item.paymentId === payment.id)) return null;
+    const [share] = await tx
+      .select({ id: schema.payments.id })
+      .from(schema.payments)
+      .where(sql`${schema.payments.mollieId} like ${`${payment.id}:%`}`)
+      .limit(1);
+    if (share) return null;
+
+    const own = locked.molliePaymentId === payment.id;
+    const snapshot = own ? (locked.settlement?.bookings ?? []).filter((line) => line.requestId && line.unpaidCents > 0) : [];
+    // What is open now decides: a line of the checkout that was paid, cancelled or lowered meanwhile takes no more than that
+    const live = await stillDue(await payableLinesForPeriod(accountId, null, canonicalPeriod(period)));
+    const asked = new Map(snapshot.map((line) => [line.requestId, line.unpaidCents]));
+    const first = oldestFirst(live.filter((line) => asked.has(line.requestId)).map((line) => ({ ...line, unpaidCents: Math.min(line.unpaidCents, asked.get(line.requestId) ?? 0) })));
+    const others = oldestFirst(live.filter((line) => !asked.has(line.requestId)));
+    const { allocations, surplusCents } = allocatePaidAmount(paidCents, [...first, ...others]);
+
+    for (const share of allocations) {
+      await tx
+        .insert(schema.payments)
+        .values({
+          requestId: share.requestId,
+          reference: share.reference,
+          mollieId: allocationId(payment.id, share.requestId),
+          mode: payment.mode,
+          purpose: "pay",
+          status: "paid",
+          amountCents: share.cents,
+          method: payment.method ?? null,
+          paidAt,
+        })
+        .onConflictDoNothing();
+    }
+    const allocatedCents = allocations.reduce((sum, share) => sum + share.cents, 0);
+    const settlement: CorporatePeriodSettlement = {
+      bookings: locked.settlement?.bookings ?? [],
+      supersededPaymentIds: supersededIds(locked).filter((id) => id !== payment.id),
+      settled: [...settledList(locked), { paymentId: payment.id, paidCents, allocatedCents, surplusCents, at: paidAt.toISOString() }],
+    };
+    const note =
+      surplusCents > 0
+        ? `Payment ${payment.id}: EUR ${euro(paidCents)} paid, EUR ${euro(allocatedCents)} placed on bookings, EUR ${euro(surplusCents)} left over. Refund or place the rest by hand.`
+        : null;
+    await tx
+      .update(t)
+      .set({
+        settlement,
+        // The row points at this payment when it pointed at none. A newer checkout that is still open keeps the row.
+        ...(locked.molliePaymentId ? {} : { molliePaymentId: payment.id }),
+        ...(note ? { lastError: note } : own ? { lastError: null } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(t.id, locked.id));
+    return { allocations, surplusCents, currentId: locked.molliePaymentId, askedCents: own ? locked.totalCents : null, own };
+  });
+
+  if (!outcome) {
+    // Recorded before: only finish what Moneybird could not take then
+    await finishRecording(payment.id);
+    await syncMonthInvoiceState(accountId, period, paidAt);
+    return;
+  }
+
+  for (const share of outcome.allocations) {
+    await recordShare(share.requestId, share.reference, share.cents, paidAt, allocationId(payment.id, share.requestId));
+  }
+  await syncMonthInvoiceState(accountId, period, paidAt);
+  await refreshIntroducerClock(accountId);
+
+  const notes: string[] = [];
+  if (outcome.surplusCents > 0) notes.push(`surplus EUR ${euro(outcome.surplusCents)} of EUR ${euro(paidCents)} could not be placed on a booking: refund or place it by hand`);
+  if (!outcome.own && outcome.currentId) notes.push("paid on an earlier checkout, recorded on the bookings still open");
+  if (outcome.own && outcome.askedCents != null && outcome.askedCents !== paidCents) notes.push(`EUR ${euro(paidCents)} paid, the month asked for EUR ${euro(outcome.askedCents)} by then`);
+  if (notes.length > 0) await alertTeam(row, payment.id, outcome.currentId, `paid; ${notes.join("; ")}`);
+}
+
+/** Forgets a checkout Mollie has confirmed can never be paid. */
+async function forgetCheckout(rowId: string, paymentId: string) {
+  await db.transaction(async (tx) => {
+    const [locked] = await tx.select().from(t).where(eq(t.id, rowId)).for("update").limit(1);
+    if (!locked) return;
+    const current = locked.molliePaymentId === paymentId;
+    const listed = supersededIds(locked).includes(paymentId);
+    if (!current && !listed) return;
+    await tx
+      .update(t)
+      .set({
+        ...(current ? { molliePaymentId: null, paymentUrl: null } : {}),
+        ...(listed && locked.settlement ? { settlement: { ...locked.settlement, supersededPaymentIds: supersededIds(locked).filter((id) => id !== paymentId) } } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(t.id, locked.id));
+  });
+}
+
+/**
+ * Asks Mollie about one checkout of this month row. Paid: recorded. Canceled, expired or failed: forgotten. Anything
+ * else (still open, pending, or Mollie could not be asked): kept exactly as it is.
+ */
+async function checkCheckout(row: PeriodRow, paymentId: string): Promise<"paid" | "dead" | "open" | "unknown"> {
+  if (!/^tr_\w{4,40}$/.test(paymentId)) return "unknown";
+  if (await paymentAlreadySettled(paymentId, row)) {
+    await finishRecording(paymentId);
+    if (supersededIds(row).includes(paymentId)) await forgetCheckout(row.id, paymentId).catch(() => undefined);
+    return "paid";
+  }
+  let payment: MolliePayment;
+  try {
+    payment = await readPayment(paymentId);
+  } catch (err) {
+    console.error("[corporate] month payment could not be read", row.period, paymentId, err instanceof Error ? err.message : err);
+    return "unknown";
+  }
+  if (payment.id !== paymentId || !paymentIsFor(payment, row)) {
+    console.error("[corporate] stored month payment is not this month's", row.period, paymentId);
+    return "unknown";
+  }
+  if (payment.status === "paid") {
+    await settlePaidPayment(payment, row);
+    return "paid";
+  }
+  if (checkoutIsDead(payment.status)) {
+    await forgetCheckout(row.id, paymentId);
+    return "dead";
+  }
+  if (row.molliePaymentId === paymentId && payment._links?.checkout?.href && payment._links.checkout.href !== row.paymentUrl) {
+    await db.update(t).set({ paymentUrl: payment._links.checkout.href, updatedAt: new Date() }).where(and(eq(t.id, row.id), eq(t.molliePaymentId, paymentId)));
+  }
+  return "open";
+}
+
+/** Asks Mollie about every checkout this month row still watches: its current one, and earlier ones not confirmed dead. */
 export async function refreshConsolidatedPayment(accountId: string, period: string) {
   const row = await periodRow(accountId, period);
   if (!row) return row;
-  if (!row.molliePaymentId || !/^tr_\w{4,40}$/.test(row.molliePaymentId)) return row;
-  if (row.totalCents == null || row.totalCents <= 0) {
-    if (row.state === "paid" || row.paidAt) {
-      await markConsolidatedPaid(accountId, period, row.paidAt ?? new Date(), row.paymentUrl, row.molliePaymentId);
-      return periodRow(accountId, period);
-    }
-    return row;
+  const ids = [...new Set([row.molliePaymentId, ...supersededIds(row)].filter((id): id is string => Boolean(id)))];
+  for (const id of ids) {
+    await checkCheckout(row, id).catch((err) => console.error("[corporate] month payment refresh failed", period, id, err instanceof Error ? err.message : err));
   }
-  try {
-    const payment = await readPayment(row.molliePaymentId);
-    if (payment.id !== row.molliePaymentId) return row;
-    if (!paymentMatches(payment, row)) return row;
-    if (payment.status === "paid") {
-      await markConsolidatedPaid(
-        accountId,
-        period,
-        payment.paidAt ? new Date(payment.paidAt) : new Date(),
-        payment._links?.checkout?.href ?? row.paymentUrl,
-        payment.id,
-        payment.mode,
-      );
-    } else {
-      await db
-        .update(schema.corporatePeriodInvoices)
-        .set({
-          paymentUrl: payment._links?.checkout?.href ?? row.paymentUrl,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.corporatePeriodInvoices.id, row.id));
-    }
-  } catch (err) {
-    console.error("[corporate] consolidated Mollie refresh failed", period, err instanceof Error ? err.message : err);
-  }
-  return periodRow(accountId, period);
+  return ids.length > 0 ? periodRow(accountId, period) : row;
 }
 
-/** Rewrite the stored month row from the live booking total, and reopen it when a balance remains. */
+/**
+ * Rewrites the stored month row from the live total of what the month's invoices have open. It reads and writes only our
+ * own row: a stored checkout is never cancelled or forgotten here (Mollie decides that, see checkCheckout).
+ */
 export async function refreshCorporatePeriodInvoice(accountId: string, period: string) {
   if (!isBillingPeriod(period)) return null;
   const month = canonicalPeriod(period);
@@ -462,25 +440,17 @@ export async function refreshCorporatePeriodInvoice(accountId: string, period: s
   const existing = await periodRow(accountId, month);
   if (!invoice) {
     if (!existing) return null;
-    if (existing.molliePaymentId) await cancelOpenCheckout(existing.molliePaymentId, month);
-    if ((existing.totalCents ?? 0) !== 0 || existing.molliePaymentId || existing.paymentUrl) {
-      await db
-        .update(schema.corporatePeriodInvoices)
-        .set({
-          totalCents: 0,
-          molliePaymentId: null,
-          paymentUrl: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.corporatePeriodInvoices.id, existing.id));
+    if ((existing.totalCents ?? 0) !== 0) {
+      await db.update(t).set({ totalCents: 0, updatedAt: new Date() }).where(eq(t.id, existing.id));
+      return periodRow(accountId, month);
     }
-    return periodRow(accountId, month);
+    return existing;
   }
   const unpaid = Math.max(0, invoice.unpaidCents);
   const paid = unpaid <= 0;
   if (!existing) {
     await db
-      .insert(schema.corporatePeriodInvoices)
+      .insert(t)
       .values({
         corporateAccountId: accountId,
         period: month,
@@ -493,49 +463,46 @@ export async function refreshCorporatePeriodInvoice(accountId: string, period: s
       .onConflictDoNothing();
     return periodRow(accountId, month);
   }
-  const reopen = unpaid > 0 && (existing.state === "paid" || Boolean(existing.paidAt));
-  const amountChanged = (existing.totalCents ?? 0) !== unpaid;
-  if ((amountChanged || reopen) && existing.molliePaymentId) {
-    await cancelOpenCheckout(existing.molliePaymentId, month);
-  }
-  if (amountChanged || reopen || existing.state !== (paid ? "paid" : "open")) {
+  if ((existing.totalCents ?? 0) !== unpaid || existing.state !== (paid ? "paid" : "open") || existing.number !== invoice.invoiceNumber || existing.reference !== invoice.invoiceNumber) {
     await db
-      .update(schema.corporatePeriodInvoices)
+      .update(t)
       .set({
         totalCents: unpaid,
         state: paid ? "paid" : "open",
         number: invoice.invoiceNumber,
         reference: invoice.invoiceNumber,
         paidAt: paid ? (existing.paidAt ?? new Date()) : null,
-        ...(amountChanged || reopen ? { molliePaymentId: null, paymentUrl: null } : {}),
         updatedAt: new Date(),
       })
-      .where(eq(schema.corporatePeriodInvoices.id, existing.id));
+      .where(eq(t.id, existing.id));
+    return periodRow(accountId, month);
   }
-  return periodRow(accountId, month);
+  return existing;
 }
 
-/** Stamp the company's 3-day or 7-day terms on corporate bookings left unset or saved outside 3 and 7. */
+/**
+ * Gives a company's bookings its payment window where they have none. Only for a company that has a window (3 or 7
+ * days): one whose terms were withdrawn pays at booking, and its bookings are left alone. And only a booking without a
+ * payment plan and without a payment of its own: one made to be paid at booking keeps its plan and stays paid online.
+ */
 async function stampCorporateMonthlyTerms(accountId: string, requestId?: string) {
   const [contact] = await db
     .select({ paymentTermsDays: schema.corporateContacts.paymentTermsDays })
     .from(schema.corporateContacts)
     .where(eq(schema.corporateContacts.id, accountId))
     .limit(1);
-  const monthly = corporateMonthlyTerms(contact?.paymentTermsDays);
+  if (!contact) return;
+  const monthly = corporateMonthlyTerms(contact.paymentTermsDays);
   if (monthly !== 3 && monthly !== 7) return;
   await db
     .update(schema.quoteRequests)
-    .set({ invoiceTermsDays: monthly, paymentPlan: null, updatedAt: new Date() })
+    .set({ invoiceTermsDays: monthly, updatedAt: new Date() })
     .where(
       and(
         eq(schema.quoteRequests.corporateContactId, accountId),
-        or(
-          isNull(schema.quoteRequests.invoiceTermsDays),
-          eq(schema.quoteRequests.invoiceTermsDays, 0),
-          sql`${schema.quoteRequests.invoiceTermsDays} not in (3, 7)`,
-          sql`${schema.quoteRequests.paymentPlan} is not null`,
-        ),
+        or(isNull(schema.quoteRequests.invoiceTermsDays), sql`${schema.quoteRequests.invoiceTermsDays} not in (3, 7)`),
+        isNull(schema.quoteRequests.paymentPlan),
+        sql`not exists (select 1 from ${schema.payments} where ${schema.payments.requestId} = ${schema.quoteRequests.id})`,
         ...(requestId ? [eq(schema.quoteRequests.id, requestId)] : []),
       ),
     );
@@ -585,98 +552,89 @@ export async function refreshAllCorporateAccountInvoices() {
   }
 }
 
+/** Asks Mollie about the checkouts every month row of this company still watches. */
 export async function refreshConsolidatedPayments(accountId: string) {
+  const rows = await db.select({ period: t.period }).from(t).where(eq(t.corporateAccountId, accountId));
+  for (const row of rows) await refreshConsolidatedPayment(accountId, row.period);
+}
+
+/**
+ * The sweep (app/api/cron/moneybird): asks Mollie about every checkout a month row still watches, and finishes the
+ * Moneybird recording of shares that could not be recorded. With the webhook and the return from Mollie, this is what
+ * settles a month payment: pages only read.
+ */
+export async function refreshAllConsolidatedPayments() {
   const rows = await db
-    .select({
-      period: schema.corporatePeriodInvoices.period,
-      molliePaymentId: schema.corporatePeriodInvoices.molliePaymentId,
-    })
-    .from(schema.corporatePeriodInvoices)
-    .where(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId));
+    .select({ accountId: t.corporateAccountId, period: t.period })
+    .from(t)
+    .where(sql`${t.molliePaymentId} is not null or jsonb_array_length(coalesce(${t.settlement} -> 'supersededPaymentIds', '[]'::jsonb)) > 0`);
   for (const row of rows) {
-    if (!row.molliePaymentId) continue;
-    await refreshConsolidatedPayment(accountId, row.period);
+    await refreshConsolidatedPayment(row.accountId, row.period).catch((err) => console.error("[corporate] month payment sweep failed", row.period, err instanceof Error ? err.message : err));
+  }  // Shares of a month payment that Moneybird could not take when it was settled (no invoice yet, busy, an error)
+  if (!recordingOn()) return;
+  const waiting = await db
+    .select({
+      requestId: schema.payments.requestId,
+      reference: schema.payments.reference,
+      amountCents: schema.payments.amountCents,
+      paidAt: schema.payments.paidAt,
+      mollieId: schema.payments.mollieId,
+    })
+    .from(schema.payments)
+    .where(and(sql`${schema.payments.mollieId} like 'tr_%:%'`, eq(schema.payments.status, "paid"), isNull(schema.payments.moneybirdRegisteredAt)))
+    .limit(50);
+  for (const share of waiting) {
+    if (!share.requestId || !share.mollieId) continue;
+    await recordShare(share.requestId, share.reference, share.amountCents, share.paidAt ?? new Date(), share.mollieId);
   }
 }
 
-/** Refresh every stored invoice row for this billing month, including older supplement rows. */
+/** Asks Mollie about every checkout of this billing month, including older supplement rows. */
 export async function refreshMonthPayments(accountId: string, period: string) {
   if (!isBillingPeriod(period)) return null;
   const month = canonicalPeriod(period);
-  const rows = await db
-    .select({ period: schema.corporatePeriodInvoices.period, molliePaymentId: schema.corporatePeriodInvoices.molliePaymentId })
-    .from(schema.corporatePeriodInvoices)
-    .where(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId));
+  const rows = await db.select({ period: t.period }).from(t).where(eq(t.corporateAccountId, accountId));
   for (const row of rows) {
-    if (billingMonth(row.period) !== month || !row.molliePaymentId) continue;
+    if (billingMonth(row.period) !== month) continue;
     await refreshConsolidatedPayment(accountId, row.period);
   }
   return periodRow(accountId, month);
 }
 
-async function cancelSiblingCheckouts(accountId: string, month: string, keepPeriod: string) {
-  const rows = await db
-    .select({
-      id: schema.corporatePeriodInvoices.id,
-      period: schema.corporatePeriodInvoices.period,
-      molliePaymentId: schema.corporatePeriodInvoices.molliePaymentId,
-    })
-    .from(schema.corporatePeriodInvoices)
-    .where(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId));
-  for (const row of rows) {
-    if (billingMonth(row.period) !== month || row.period === keepPeriod || !row.molliePaymentId) continue;
-    await cancelOpenCheckout(row.molliePaymentId, row.period);
-  }
-}
-
-/** Webhook: Mollie sent only the payment id. Look the payment up and mark the matching consolidated invoice paid. */
+/**
+ * Webhook: Mollie sent only the payment id. The payment's own metadata says which company and month it is for; a paid
+ * one is recorded whatever the month row points at now.
+ */
 export async function refreshCorporatePaymentByMollieId(mollieId: string): Promise<boolean> {
-  const [byId] = await db
-    .select()
-    .from(schema.corporatePeriodInvoices)
-    .where(eq(schema.corporatePeriodInvoices.molliePaymentId, mollieId))
-    .limit(1);
   let payment: MolliePayment;
   try {
     payment = await readPayment(mollieId);
   } catch (err) {
-    if (err instanceof MollieError && err.status === 404) return Boolean(byId);
+    if (err instanceof MollieError && err.status === 404) return false;
     throw err;
   }
-  if (payment.metadata?.type !== CORPORATE_CONSOLIDATED_TYPE) return Boolean(byId);
-  const accountId = byId?.corporateAccountId || payment.metadata.corporateAccountId;
-  const period = byId?.period || payment.metadata.period;
-  if (!accountId || !period || !isBillingPeriod(period)) return false;
-  const row = byId ?? (await periodRow(accountId, period));
-  if (!row) return false;
-  if (row.corporateAccountId !== accountId || row.period !== period) return true;
-  if (row.molliePaymentId && row.molliePaymentId !== payment.id) {
-    console.error("[corporate] superseded consolidated payment", period, payment.id, payment.status);
-    if (payment.status === "paid" || payment.status === "pending" || payment.status === "authorized") {
-      await notifyTeamSupersededConsolidatedPayment({
-        accountId,
-        period,
-        paymentId: payment.id,
-        currentPaymentId: row.molliePaymentId,
-        status: payment.status,
-      }).catch((err) => console.error("[corporate] superseded payment alert failed", err instanceof Error ? err.message : err));
+  if (payment.metadata?.type !== CORPORATE_CONSOLIDATED_TYPE) return false;
+  const accountId = String(payment.metadata.corporateAccountId ?? "");
+  const period = String(payment.metadata.period ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(accountId) || !isBillingPeriod(period)) return false;
+  const row = await periodRow(accountId, period);
+  if (!row || !paymentIsFor(payment, row)) {
+    if (payment.status === "paid") {
+      await alertTeam({ corporateAccountId: accountId, period }, payment.id, row?.molliePaymentId ?? null, row ? "paid, but in another mode than this site's key: not recorded" : "paid, but the month has no row: not recorded");
     }
+    return Boolean(row);
+  }
+  if (payment.status === "paid") {
+    await settlePaidPayment(payment, row);
     return true;
   }
-  if (!paymentMatches(payment, row)) return true;
-  if (!row.molliePaymentId) {
-    await db
-      .update(schema.corporatePeriodInvoices)
-      .set({ molliePaymentId: payment.id, updatedAt: new Date() })
-      .where(
-        and(
-          eq(schema.corporatePeriodInvoices.id, row.id),
-          isNull(schema.corporatePeriodInvoices.molliePaymentId),
-          sql`${schema.corporatePeriodInvoices.totalCents} = ${row.totalCents}`,
-        ),
-      );
+  if (checkoutIsDead(payment.status)) {
+    await forgetCheckout(row.id, payment.id);
+    return true;
   }
-  await refreshConsolidatedPayment(accountId, period);
+  if (row.molliePaymentId && row.molliePaymentId !== payment.id && (payment.status === "pending" || payment.status === "authorized")) {
+    await alertTeam(row, payment.id, row.molliePaymentId, payment.status);
+  }
   return true;
 }
 
@@ -684,7 +642,29 @@ export function receiptPath(locale: string, period: string) {
   return `/${locale}/corporate-partner/account/billing/receipt/${canonicalPeriod(period)}`;
 }
 
-/** Create or reuse a Mollie checkout for this consolidated invoice. */
+/**
+ * Takes the row's current checkout out of the way of a new one. True when it can never be paid again (Mollie says it is
+ * canceled, expired or failed) or it was paid and is recorded; false when it may still be paid, so it has to be watched.
+ */
+async function retireCheckout(row: PeriodRow, paymentId: string): Promise<{ done: boolean; paid: boolean }> {
+  try {
+    let payment = await readPayment(paymentId);
+    if (payment.status === "paid") {
+      if (paymentIsFor(payment, row)) await settlePaidPayment(payment, row);
+      return { done: await paymentAlreadySettled(paymentId, await periodRow(row.corporateAccountId, row.period)), paid: true };
+    }
+    if (OPEN.has(payment.status) && payment.isCancelable) {
+      await mollie("DELETE", `payments/${encodeURIComponent(paymentId)}`);
+      payment = await readPayment(paymentId);
+    }
+    return { done: checkoutIsDead(payment.status), paid: false };
+  } catch (err) {
+    console.error("[corporate] could not retire a month checkout", row.period, paymentId, err instanceof Error ? err.message : err);
+    return { done: false, paid: false };
+  }
+}
+
+/** Create or reuse a Mollie checkout for everything this month's invoices still have open. */
 export async function startConsolidatedCheckout(
   accountId: string,
   paymentTermsDays: CorporatePaymentTerms | null,
@@ -692,74 +672,57 @@ export async function startConsolidatedCheckout(
   origin: string,
   locale: "en" | "nl",
 ): Promise<{ url: string } | { receipt: true } | { error: string; status: number }> {
-  if (!isBillingPeriod(period)) return { error: "Invoice not found", status: 404 };
+  if (!isBillingPeriod(period)) return { error: "Statement not found", status: 404 };
   period = canonicalPeriod(period);
+  // Anything already paid is recorded first, so it is not asked for again
   await refreshMonthPayments(accountId, period);
   await refreshCorporatePeriodInvoice(accountId, period);
   const invoice = await consolidatedInvoiceFor(accountId, paymentTermsDays, period);
-  if (!invoice) return { error: "Invoice not found", status: 404 };
+  if (!invoice) return { error: "Statement not found", status: 404 };
 
-  const lines = await payableLinesForPeriod(accountId, paymentTermsDays, period);
+  const lines = oldestFirst(await payableLinesForPeriod(accountId, paymentTermsDays, period));
   const chargeCents = lines.reduce((sum, line) => sum + line.unpaidCents, 0);
   const balanceDue = Math.max(0, invoice.unpaidCents);
-  if (!Number.isInteger(chargeCents) || chargeCents < 0) return { error: "Invoice amount is not valid.", status: 409 };
+  if (!Number.isInteger(chargeCents) || chargeCents < 0) return { error: "The amount is not valid.", status: 409 };
   if (invoice.status === "Paid" || chargeCents <= 0 || balanceDue <= 0) return { receipt: true };
-  // Charge only the unpaid rides. The month total includes rides that are already paid.
-  if (chargeCents !== balanceDue) {
-    console.error("[corporate] consolidated checkout balance mismatch", period, chargeCents, balanceDue);
-  }
-  if (chargeCents > balanceDue) return { error: "Invoice amount is not valid.", status: 409 };
-
-  const settlement = snapshotOf(lines);
-  let row = await ensurePeriodRow(accountId, period, invoice.invoiceNumber, chargeCents, settlement);
-  await cancelSiblingCheckouts(accountId, period, period);
-
-  const reusable = async (paymentId: string | null | undefined) => {
-    if (!paymentId) return null;
-    try {
-      const payment = await readPayment(paymentId);
-      const checkout = safeCheckoutUrl(payment._links?.checkout?.href, origin);
-      if (OPEN.has(payment.status) && checkout && paymentMatches(payment, { ...row, totalCents: chargeCents, molliePaymentId: paymentId })) {
-        return checkout;
-      }
-    } catch (err) {
-      console.error("[corporate] could not reuse Mollie checkout", period, err instanceof Error ? err.message : err);
-    }
-    return null;
-  };
-
-  if (row.molliePaymentId) {
-    const refreshed = await refreshConsolidatedPayment(accountId, period);
-    const latest = await consolidatedInvoiceFor(accountId, paymentTermsDays, period);
-    if (!latest || latest.unpaidCents <= 0) return { receipt: true };
-    const existing = await reusable(refreshed?.molliePaymentId ?? row.molliePaymentId);
-    if (existing) return { url: existing };
-    try {
-      const stale = await readPayment(row.molliePaymentId);
-      if (OPEN.has(stale.status) && stale.isCancelable) {
-        await mollie("DELETE", `payments/${encodeURIComponent(row.molliePaymentId)}`);
-      }
-    } catch (err) {
-      console.error("[corporate] could not cancel a stale consolidated checkout", period, err instanceof Error ? err.message : err);
-    }
-    await db
-      .update(schema.corporatePeriodInvoices)
-      .set({ molliePaymentId: null, paymentUrl: null, updatedAt: new Date() })
-      .where(and(eq(schema.corporatePeriodInvoices.id, row.id), eq(schema.corporatePeriodInvoices.molliePaymentId, row.molliePaymentId)));
-    row = (await periodRow(accountId, period))!;
-  }
+  if (chargeCents !== balanceDue) console.error("[corporate] month checkout balance mismatch", period, chargeCents, balanceDue);
+  if (chargeCents > balanceDue) return { error: "The amount is not valid.", status: 409 };
 
   const config = mollieConfig();
   if (!config) return { error: "Mollie is not connected. Set MOLLIE_API_KEY.", status: 503 };
   if (mollieLiveSite() && config.mode !== "live") return { error: "Live payments are required.", status: 503 };
-  if (chargeCents <= 0) return { error: "Nothing is left to pay on this invoice.", status: 409 };
+
+  let row = await ensurePeriodRow(accountId, period, invoice.invoiceNumber);
+  const watch = new Set(supersededIds(row));
+
+  // A checkout that was paid and recorded (a month that got new bookings afterwards) is simply followed by a new one
+  const currentId = row.molliePaymentId && !(await paymentAlreadySettled(row.molliePaymentId, row)) ? row.molliePaymentId : null;
+  const handledId = row.molliePaymentId;
+  if (currentId) {
+    // An open checkout is used again only when it asks for exactly what is open now, for the same lines
+    try {
+      const payment = await readPayment(currentId);
+      const checkout = safeCheckoutUrl(payment._links?.checkout?.href, origin);
+      if (OPEN.has(payment.status) && checkout && paymentIsFor(payment, row) && paidCentsOf(payment) === chargeCents && sameSnapshot(row.settlement, lines)) {
+        return { url: checkout };
+      }
+    } catch (err) {
+      console.error("[corporate] could not reuse Mollie checkout", period, err instanceof Error ? err.message : err);
+    }
+    const retired = await retireCheckout(row, currentId);
+    // Paid in the meantime: it is recorded now, and what is open has changed. The statement shows what is left.
+    if (retired.paid) return { receipt: true };
+    // Not confirmed dead (iDEAL and cards often cannot be cancelled): it may still be paid, so it stays watched
+    if (!retired.done) watch.add(currentId);
+    row = (await periodRow(accountId, period)) ?? row;
+  }
 
   const redirectUrl = `${origin}/api/corporate/invoices/${encodeURIComponent(period)}/mollie-return?locale=${locale}`;
   const webhookUrl = isLoopbackOrigin(origin) ? null : `${origin}/api/mollie/webhook`;
   const amount = amountOf(chargeCents);
   const body = {
     amount,
-    description: `Ecram Execs Consolidated Invoice ${invoice.invoiceNumber}`,
+    description: `Ecram Execs statement ${invoice.invoiceNumber}: open invoices ${period}`,
     redirectUrl,
     ...(webhookUrl ? { webhookUrl } : {}),
     metadata: {
@@ -771,16 +734,13 @@ export async function startConsolidatedCheckout(
     locale: locale === "nl" ? "nl_NL" : "en_GB",
   };
   const usableCheckout = (payment: MolliePayment) => {
-    if (!paymentMatches(payment, { ...row, totalCents: chargeCents })) return null;
+    if (!paymentIsFor(payment, row) || paidCentsOf(payment) !== chargeCents) return null;
     if (!OPEN.has(payment.status)) return null;
     return safeCheckoutUrl(payment._links?.checkout?.href, origin);
   };
   try {
     const attempt = (row.attemptCount ?? 0) + 1;
-    await db
-      .update(schema.corporatePeriodInvoices)
-      .set({ attemptCount: attempt, updatedAt: new Date() })
-      .where(eq(schema.corporatePeriodInvoices.id, row.id));
+    await db.update(t).set({ attemptCount: attempt, updatedAt: new Date() }).where(eq(t.id, row.id));
     const baseKey = `${accountId}:${period}:${chargeCents}:${attempt}`;
     let payment = await mollie<MolliePayment>("POST", "payments", body, baseKey);
     let checkout = usableCheckout(payment);
@@ -789,30 +749,35 @@ export async function startConsolidatedCheckout(
       checkout = usableCheckout(payment);
     }
     if (!checkout) {
-      return { error: paymentMatches(payment, { ...row, totalCents: chargeCents }) ? "Mollie did not return a checkout URL." : "Mollie payment did not match this invoice.", status: 502 };
+      return { error: paymentIsFor(payment, row) ? "Mollie did not return a checkout URL." : "Mollie payment did not match this statement.", status: 502 };
     }
-    await db
-      .update(schema.corporatePeriodInvoices)
-      .set({
-        molliePaymentId: payment.id,
-        paymentUrl: checkout,
-        state: "open",
-        totalCents: chargeCents,
-        settlement,
-        number: invoice.invoiceNumber,
-        lastError: null,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)));
+    const newId = payment.id;
+    await db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(t).where(eq(t.id, row.id)).for("update").limit(1);
+      if (!locked) return;
+      // A checkout another request stored meanwhile is not dropped either
+      if (locked.molliePaymentId && locked.molliePaymentId !== newId && locked.molliePaymentId !== handledId) watch.add(locked.molliePaymentId);
+      for (const id of supersededIds(locked)) watch.add(id);
+      watch.delete(newId);
+      await tx
+        .update(t)
+        .set({
+          molliePaymentId: newId,
+          paymentUrl: checkout,
+          state: "open",
+          totalCents: chargeCents,
+          settlement: { bookings: snapshotLines(lines), supersededPaymentIds: [...watch], settled: settledList(locked) },
+          number: invoice.invoiceNumber,
+          lastError: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(t.id, locked.id));
+    });
     return { url: checkout };
   } catch (err) {
     const error = err instanceof Error ? err.message.slice(0, 500) : "Payment could not be started.";
-    console.error("[corporate] consolidated Mollie checkout failed", period, amount.value, error);
-    await db
-      .update(schema.corporatePeriodInvoices)
-      .set({ lastError: error, updatedAt: new Date() })
-      .where(and(eq(schema.corporatePeriodInvoices.corporateAccountId, accountId), eq(schema.corporatePeriodInvoices.period, period)))
-      .catch(() => undefined);
+    console.error("[corporate] month Mollie checkout failed", period, amount.value, error);
+    await db.update(t).set({ lastError: error, updatedAt: new Date() }).where(eq(t.id, row.id)).catch(() => undefined);
     return { error, status: 502 };
   }
 }

@@ -372,8 +372,14 @@ export async function deleteDraft(id: string): Promise<void> {
  * account's booking made on a window has one; the account's window on the day the invoice is made counts, so a change of
  * window reaches the invoices made after it and no others.
  */
-export function invoiceTerm(r: Pick<Booking, "invoiceTermsDays">, partner: Pick<Partner, "paymentTermsDays"> | null): PaymentWindow | null {
+export function invoiceTerm(
+  r: Pick<Booking, "invoiceTermsDays"> & Partial<Pick<Booking, "paymentPlan">>,
+  partner: Pick<Partner, "paymentTermsDays"> | null,
+): PaymentWindow | null {
   if (!partner) return null;
+  // A booking made without a window is paid at booking in full when its company has no window (the team withdrew its
+  // terms, the client 30 Dec 2026), or when it was made to be paid at booking (it has a payment plan)
+  if (!paymentWindow(r.invoiceTermsDays) && (r.paymentPlan || !paymentWindow(partner.paymentTermsDays))) return null;
   return corporateTerm(partner.paymentTermsDays, r.invoiceTermsDays);
 }
 
@@ -382,7 +388,7 @@ export function invoiceTerm(r: Pick<Booking, "invoiceTermsDays">, partner: Pick<
  * rest of the fare, also when the booking's own window was taken away afterwards: the row carries the fee invoice's
  * (`termDays`, set when the row is made), and the account's window on the day counts when it still has one.
  */
-function rowTerm(r: Pick<Booking, "invoiceTermsDays">, partner: Pick<Partner, "paymentTermsDays"> | null, row: Pick<Row, "part" | "termDays">): PaymentWindow | null {
+function rowTerm(r: Pick<Booking, "invoiceTermsDays"> & Partial<Pick<Booking, "paymentPlan">>, partner: Pick<Partner, "paymentTermsDays"> | null, row: Pick<Row, "part" | "termDays">): PaymentWindow | null {
   const term = invoiceTerm(r, partner);
   if (term != null || row.part === "full" || !partner) return term;
   return corporateTerm(partner.paymentTermsDays, row.termDays ?? r.invoiceTermsDays);

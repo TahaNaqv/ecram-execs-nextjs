@@ -1,5 +1,4 @@
-import { renderConsolidatedInvoicePdf } from "@/lib/corporate/invoice-pdf";
-import { refreshCorporatePeriodInvoice, refreshMonthPayments } from "@/lib/corporate/mollie-invoice";
+import { renderMonthlyStatementPdf } from "@/lib/corporate/invoice-pdf";
 import { consolidatedInvoiceFor } from "@/lib/corporate/portal-invoices";
 import { corporateApiAccount } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
@@ -17,14 +16,12 @@ export async function GET(_request: Request, ctx: { params: Promise<{ period: st
     if (gate.account.role !== "company_admin") return json(403, "Forbidden");
 
     const { period } = await ctx.params;
-    // Query payment ids are ignored; refresh reads only the Mollie id stored on the period row.
-    await refreshMonthPayments(gate.account.accountId, period);
-    await refreshCorporatePeriodInvoice(gate.account.accountId, period);
+    // Reading only: a month payment is recorded by Mollie's webhook, the return from Mollie and the sweep
     const invoice = await consolidatedInvoiceFor(gate.account.accountId, gate.account.paymentTermsDays, period);
-    if (!invoice) return json(404, "Invoice not found");
+    if (!invoice) return json(404, "Statement not found");
 
-    const pdf = await renderConsolidatedInvoicePdf(gate.account.accountId, gate.account.paymentTermsDays, invoice);
-    const filename = `ecram-invoice-${invoice.period}.pdf`;
+    const pdf = await renderMonthlyStatementPdf(gate.account.accountId, gate.account.paymentTermsDays, invoice);
+    const filename = `ecram-execs-statement-${invoice.period}.pdf`;
     return new Response(Buffer.from(pdf), {
       headers: {
         ...NO_STORE,
@@ -34,7 +31,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ period: st
     });
   } catch (err) {
     rethrowControlFlow(err);
-    console.error("[corporate] invoice PDF failed", err);
-    return json(500, "Invoice could not be prepared");
+    console.error("[corporate] statement PDF failed", err);
+    return json(500, "The statement could not be prepared");
   }
 }

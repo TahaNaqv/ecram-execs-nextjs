@@ -3,10 +3,9 @@ import { connection } from "next/server";
 import { billingDetails } from "@/lib/corporate/billing";
 import { requirePartner } from "@/lib/corporate/portal";
 import { companyBillingProfile } from "@/lib/corporate/portal-data";
-import { refreshConsolidatedPayments, refreshCorporateAccountInvoices } from "@/lib/corporate/mollie-invoice";
 import { listConsolidatedInvoices } from "@/lib/corporate/portal-invoices";
 import { localizedPath } from "@/lib/i18n/pathnames";
-import { corporateMonthlyTerms, requireCompanyAdmin } from "@/lib/corporate/portal-session";
+import { requireCompanyAdmin } from "@/lib/corporate/portal-session";
 import { rethrowControlFlow } from "@/lib/errors/report";
 import { getDict } from "@/lib/i18n/get-dictionary";
 import { interpolate } from "@/lib/i18n/interpolate";
@@ -41,8 +40,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
   let profile: Awaited<ReturnType<typeof companyBillingProfile>> = null;
   let details: Awaited<ReturnType<typeof billingDetails>> = null;
   try {
-    await refreshConsolidatedPayments(admin.id);
-    await refreshCorporateAccountInvoices(admin.id);
+    // Reading only: a month payment is recorded by Mollie's webhook, the return from Mollie and the sweep
     [invoices, profile, details] = await Promise.all([listConsolidatedInvoices(), companyBillingProfile(), billingDetails(contact.id)]);
   } catch (err) {
     rethrowControlFlow(err);
@@ -50,7 +48,8 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
   }
   const copy = d.corporatePartner;
   const p = d.portal;
-  const terms = corporateMonthlyTerms(profile?.paymentTermsDays ?? admin.paymentTermsDays);
+  // Null: the company has no payment window, it pays at booking
+  const terms = profile ? profile.paymentTermsDays : admin.paymentTermsDays;
   const open = invoices.filter((invoice) => invoice.status === "Open");
   const openTotal = open.reduce((sum, invoice) => sum + invoice.unpaidCents, 0);
   const billingEmail = profile?.billingEmail || details?.invoiceEmail || p.notAvailable;
@@ -61,7 +60,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <article className="border border-solid border-[#ffffff]/15 bg-[#ffffff]/[0.04] p-5">
           <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.paymentTerms}</p>
-          <p className={summaryValue}>{interpolate(p.paymentTermsNet, { days: terms })}</p>
+          <p className={summaryValue}>{terms == null ? p.paymentTermsAtBooking : interpolate(p.paymentTermsNet, { days: terms })}</p>
         </article>
         <article className="border border-solid border-[#ffffff]/15 bg-[#ffffff]/[0.04] p-5">
           <p className="m-0 font-sans text-[11px] tracking-[0.2em] text-[#d4bc7d] uppercase">{copy.billingEmail}</p>
@@ -92,6 +91,7 @@ async function Billing({ searchParams }: { searchParams: Promise<{ pay?: string;
             )}
           </div>
         </div>
+        <p className="mt-3 mb-0 max-w-3xl text-[13px] leading-relaxed text-slate-300">{copy.statementNotInvoice}</p>
         {payState === "failed" ? <p className="mt-4 mb-0 text-[14px] text-[#ffffff]">{copy.invoicePayFailed}</p> : null}
         {receiptPeriod ? (
           <p id={`invoice-receipt-${receiptPeriod}`} className="mt-4 mb-0 border-l-4 border-[#d4bc7d] bg-[#ffffff]/10 px-4 py-3 text-[15px] text-[#ffffff]">

@@ -8,7 +8,7 @@ import { bookingTotalEuros } from "@/lib/pricing/rates";
 import { mollieConfig } from "@/lib/mollie/config";
 import { getCorporateContact } from "./access";
 import { partnerOwns } from "./bookings";
-import { corporatePaymentTerms, corporatePortalAccount, getCorporatePortalUser } from "./portal-session";
+import { corporateMonthlyTerms, corporatePortalAccount, getCorporatePortalUser } from "./portal-session";
 
 const q = schema.quoteRequests;
 const pay = schema.payments;
@@ -271,7 +271,8 @@ export async function companyBillingProfile() {
     .from(schema.corporateUsers)
     .where(and(eq(schema.corporateUsers.corporateAccountId, accountId), sql`${schema.corporateUsers.status} <> 'removed'`))
     .orderBy(asc(schema.corporateUsers.name));
-  const terms = corporatePaymentTerms(user?.paymentTermsDays ?? contact?.paymentTermsDays);
+  // Null: the company's terms were withdrawn, it pays at booking
+  const terms = user ? user.paymentTermsDays : corporateMonthlyTerms(contact?.paymentTermsDays);
   return {
     companyName: user?.companyName ?? contact?.companyName ?? null,
     kvkNumber: user?.kvkNumber ?? contact?.kvkNumber ?? null,

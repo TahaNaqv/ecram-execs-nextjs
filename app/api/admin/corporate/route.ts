@@ -29,7 +29,8 @@ export async function POST(request: Request) {
     vatNumber: String(formData.get("vatNumber") ?? ""),
     billingEmail: String(formData.get("billingEmail") ?? ""),
     billingCountry: String(formData.get("billingCountry") ?? "NL"),
-    paymentTermsDays: String(formData.get("paymentTermsDays") ?? ""),
+    // A new company starts on 3 days when the form sends nothing
+    paymentTermsDays: String(formData.get("paymentTermsDays") ?? "").trim() || "3",
   });
   if (!parsed.success) return apiError(firstIssue(parsed.error), fieldIssues(parsed.error));
   const result = await addCorporatePartner(formData);

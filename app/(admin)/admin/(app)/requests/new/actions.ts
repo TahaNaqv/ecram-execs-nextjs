@@ -176,7 +176,8 @@ export async function createBookingForPartner(_prev: NewBookingState, formData: 
         source: "admin",
         // Paid at booking too (the client, 15 Nov 2026): the customer consents and pays on the booking's page, which the
         // email links to; the team has already seen it, so the payment announces nothing
-        ...(partner ? { paymentPlan: null } : planForNewBooking(input.pickupAt, priceEstimate)),
+        // A company on a payment window is invoiced instead; one whose terms were withdrawn pays at booking like anyone else
+        ...(partner && corporateMonthlyTerms(partner.paymentTermsDays) != null ? { paymentPlan: null } : planForNewBooking(input.pickupAt, priceEstimate)),
       },
       [
         { adminId: admin.id, event: "received", params: { by: "team" } },
